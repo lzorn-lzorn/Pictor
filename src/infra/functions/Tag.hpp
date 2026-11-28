@@ -61,7 +61,7 @@ public:
         return Tags[N];
     }
 
-    PICTOR_NODISCARD std::string at(size_t N) const {
+    NODISCARD std::string at(size_t N) const {
         return Tags.at(N);
     }
 
@@ -73,11 +73,11 @@ public:
         return Tags.end();
     }
 
-    PICTOR_NODISCARD const_iterator begin() const noexcept {
+    NODISCARD const_iterator begin() const noexcept {
         return Tags.begin();
     }
 
-    PICTOR_NODISCARD const_iterator end() const noexcept {
+    NODISCARD const_iterator end() const noexcept {
         return Tags.end();
     }
 
@@ -89,27 +89,27 @@ public:
         return Tags.rend();
     }
 
-    PICTOR_NODISCARD const_reverse_iterator rbegin() const noexcept {
+    NODISCARD const_reverse_iterator rbegin() const noexcept {
         return Tags.rbegin();
     }
 
-    PICTOR_NODISCARD const_reverse_iterator rend() const noexcept {
+    NODISCARD const_reverse_iterator rend() const noexcept {
         return Tags.rend();
     }
 
-    PICTOR_NODISCARD const_iterator cbegin() const noexcept {
+    NODISCARD const_iterator cbegin() const noexcept {
         return Tags.cbegin();
     }
 
-    PICTOR_NODISCARD const_iterator cend() const noexcept {
+    NODISCARD const_iterator cend() const noexcept {
         return Tags.cend();
     }
 
-    PICTOR_NODISCARD const_reverse_iterator crbegin() const noexcept {
+    NODISCARD const_reverse_iterator crbegin() const noexcept {
         return Tags.crbegin();
     }
 
-    PICTOR_NODISCARD const_reverse_iterator crend() const noexcept {
+    NODISCARD const_reverse_iterator crend() const noexcept {
         return Tags.crend();
     }
 
@@ -117,7 +117,7 @@ public:
         return Tags.front();
     }
 
-    PICTOR_NODISCARD const_reference front() const {
+    NODISCARD const_reference front() const {
         return Tags.front();
     }
 
@@ -125,7 +125,7 @@ public:
         return Tags.back();
     }
 
-    PICTOR_NODISCARD const_reference back() const {
+    NODISCARD const_reference back() const {
         return Tags.back();
     }
 
@@ -133,12 +133,12 @@ public:
         return Tags == Other.Tags;
     }
 
-    PICTOR_NODISCARD bool has(const std::string &OneTag) const noexcept {
+    NODISCARD bool has(const std::string &OneTag) const noexcept {
         return std::find(Tags.begin(), Tags.end(), OneTag) != Tags.end();
     }
 
 
-    PICTOR_NODISCARD std::string get() const noexcept {
+    NODISCARD std::string get() const noexcept {
         std::string Result;
         // 预分配：各段长度之和 + 分隔符数量（段数 - 1）
         size_t Total = Tags.empty() ? 0 : Tags.size() - 1;
@@ -161,7 +161,7 @@ public:
      * @usage this: "AAAA.BBBB.CCCC" other: "AAAA.BBBB.DDDD" 返回 1
      * @return 返回第一个根节点 Tag 的序号
      */
-    PICTOR_NODISCARD infra::compat::Optional<int32_t> getFirstSameRoot(PICTOR_MAYBE_UNUSED const Tag &InTag) const noexcept {
+    NODISCARD infra::compat::Optional<int32_t> getFirstSameRoot(PICTOR_MAYBE_UNUSED const Tag &InTag) const noexcept {
         return infra::compat::nullopt;
     }
 

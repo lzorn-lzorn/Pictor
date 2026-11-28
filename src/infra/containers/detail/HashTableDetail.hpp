@@ -6,7 +6,7 @@
  *        2 的幂取整与分组运算），避免两份实现各自重复维护。
  *
  * @notice 全部函数遵循 infra 的 C++11 约束：布尔查询用 ::value，多语句函数用
- *         PICTOR_CONSTEXPR14（C++11 下退化为普通 inline 函数）。
+ *         CONSTEXPR（C++11 下退化为普通 inline 函数）。
  */
 
 #include <cstddef>
@@ -28,7 +28,7 @@ constexpr std::size_t GroupSize = SIMDControlByte::GroupSize;
 // 哈希终结器：扩散熵，使弱哈希（恒等、步进等）在 2 的幂桶数下仍能良好分布。
 // 按 sizeof(size_t) 做标签分派，替代 C++17 的 if constexpr。
 // --------------------------------------------------------------------------
-PICTOR_CONSTEXPR14 inline size_t mixHashImpl(size_t X, std::true_type) noexcept {
+CONSTEXPR inline size_t mixHashImpl(size_t X, std::true_type) noexcept {
     // splitmix64
     X += 0x9e3779b97f4a7c15ULL;
     X = (X ^ (X >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -36,7 +36,7 @@ PICTOR_CONSTEXPR14 inline size_t mixHashImpl(size_t X, std::true_type) noexcept 
     return X ^ (X >> 31);
 }
 
-PICTOR_CONSTEXPR14 inline size_t mixHashImpl(size_t X, std::false_type) noexcept {
+CONSTEXPR inline size_t mixHashImpl(size_t X, std::false_type) noexcept {
     // murmur3 fmix32
     X ^= X >> 16;
     X *= 0x85ebca6bU;
@@ -46,7 +46,7 @@ PICTOR_CONSTEXPR14 inline size_t mixHashImpl(size_t X, std::false_type) noexcept
     return X;
 }
 
-PICTOR_CONSTEXPR14 inline size_t mixHash(size_t X) noexcept {
+CONSTEXPR inline size_t mixHash(size_t X) noexcept {
     return mixHashImpl(X, std::integral_constant<bool, sizeof(size_t) == 8>());
 }
 
@@ -61,7 +61,7 @@ constexpr MaskType tailMask(size_t From) noexcept {
 }
 
 // 2 的幂向上取整（下限 16，上限为最高位）。
-PICTOR_CONSTEXPR14 inline size_t roundupPowerOfTwo(size_t Value) noexcept {
+CONSTEXPR inline size_t roundupPowerOfTwo(size_t Value) noexcept {
     if (Value <= 16) {
         return 16;
     }

@@ -31,7 +31,7 @@ public:
     SIMDControlByte() noexcept { std::memset(Bytes, EmptyByte, GroupSize); }
 
     // @brief 返回与指纹匹配的槽位掩码
-    PICTOR_NODISCARD MaskType matchFingerprint(std::uint8_t fingerprint) const noexcept {
+    NODISCARD MaskType matchFingerprint(std::uint8_t fingerprint) const noexcept {
 #if G_HAS_SSE2
         const __m128i Vec    = _mm_load_si128(reinterpret_cast<const __m128i*>(Bytes));
         const __m128i Target = _mm_set1_epi8(static_cast<char>(fingerprint));
@@ -54,10 +54,10 @@ public:
 #endif
     }
 
-    PICTOR_NODISCARD MaskType matchEmpty() const noexcept { return matchFingerprint(EmptyByte); }
+    NODISCARD MaskType matchEmpty() const noexcept { return matchFingerprint(EmptyByte); }
 
     void set(std::size_t index, std::uint8_t value) noexcept { Bytes[index] = value; }
-    PICTOR_NODISCARD std::uint8_t get(std::size_t index) const noexcept { return Bytes[index]; }
+    NODISCARD std::uint8_t get(std::size_t index) const noexcept { return Bytes[index]; }
 
 private:
     alignas(16) std::uint8_t Bytes[GroupSize];

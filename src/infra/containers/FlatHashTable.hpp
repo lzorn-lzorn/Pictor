@@ -103,7 +103,7 @@ public:
         }
 
         void skipEmptyForward() noexcept {
-            if (!Owner->Slots) PICTOR_UNLIKELY {
+            if (!Owner->Slots) UNLIKELY {
                 return;
             }
             const SlotPtr End = Owner->Slots + Owner->BucketCount;
@@ -114,7 +114,7 @@ public:
         }
 
         void skipEmptyBackward() noexcept {
-            if (!Owner->Slots) PICTOR_UNLIKELY {
+            if (!Owner->Slots) UNLIKELY {
                 return;
             }
             while (Current != Owner->Slots &&
@@ -210,7 +210,7 @@ public:
         }
 
         void advanceToMatch() noexcept {
-            if (!Owner->Slots) PICTOR_UNLIKELY {
+            if (!Owner->Slots) UNLIKELY {
                 return;
             }
             const SlotPtr End = Owner->Slots + Owner->BucketCount;
@@ -385,15 +385,15 @@ public:
     }
 
     // ------------------------------------------------------------- 容量
-    PICTOR_NODISCARD bool empty() const noexcept {
+    NODISCARD bool empty() const noexcept {
         return ElementCount == 0;
     }
 
-    PICTOR_NODISCARD size_type size() const noexcept {
+    NODISCARD size_type size() const noexcept {
         return ElementCount;
     }
 
-    PICTOR_NODISCARD size_type getMaxSize() const noexcept {
+    NODISCARD size_type getMaxSize() const noexcept {
         return SlotAllocTraits::max_size(SlotAllocator{Alloc});
     }
 
@@ -462,7 +462,7 @@ public:
     }
 
     iterator erase(const_iterator Pos) {
-        if (Pos == cend()) PICTOR_UNLIKELY {
+        if (Pos == cend()) UNLIKELY {
             return end();
         }
         const auto Slot = static_cast<size_type>(Pos.Current - Slots);
@@ -474,7 +474,7 @@ public:
 
     size_type erase(const key_type &KeyValue) {
         SlotPair *Found = findSlot(KeyValue);
-        if (!Found) PICTOR_UNLIKELY {
+        if (!Found) UNLIKELY {
             return 0;
         }
         eraseSlot(static_cast<size_type>(Found - Slots));
@@ -485,7 +485,7 @@ public:
     // 都不受影响，因此每次删除都命中区间内原本的元素。
     iterator erase(const_iterator First, const_iterator Last) {
         // 空区间（包括移动后空表上的 begin()==end()）直接返回，避免空指针减法。
-        if (First == Last) PICTOR_UNLIKELY {
+        if (First == Last) UNLIKELY {
             return iterator(this, const_cast<SlotPair *>(Last.Current));
         }
         const auto FirstPos = static_cast<size_type>(First.Current - Slots);
@@ -525,13 +525,13 @@ public:
         return Found ? const_iterator(this, Found) : cend();
     }
 
-    PICTOR_NODISCARD bool contains(const key_type &KeyValue) const {
+    NODISCARD bool contains(const key_type &KeyValue) const {
         return findSlot(KeyValue) != nullptr;
     }
 
     mapped_type &at(const key_type &KeyValue) {
         SlotPair *Found = findSlot(KeyValue);
-        if (!Found) PICTOR_UNLIKELY {
+        if (!Found) UNLIKELY {
             throw std::out_of_range("FlatHashTable::at");
         }
         return Found->second;
@@ -539,7 +539,7 @@ public:
 
     const mapped_type &at(const key_type &KeyValue) const {
         const SlotPair *Found = findSlot(KeyValue);
-        if (!Found) PICTOR_UNLIKELY {
+        if (!Found) UNLIKELY {
             throw std::out_of_range("FlatHashTable::at");
         }
         return Found->second;
@@ -554,18 +554,18 @@ public:
     }
 
     // ---------------------------------------------------------- 哈希策略
-    PICTOR_NODISCARD float getLoadFactor() const noexcept {
+    NODISCARD float getLoadFactor() const noexcept {
         return BucketCount
                    ? static_cast<float>(ElementCount) / static_cast<float>(BucketCount)
                    : 0.f;
     }
 
-    PICTOR_NODISCARD float getMaxLoadFactor() const noexcept {
+    NODISCARD float getMaxLoadFactor() const noexcept {
         return MaxLoadFactor;
     }
 
     void setMaxLoadFactor(float ML) {
-        if (!(ML > 0.f && ML <= 1.f)) PICTOR_UNLIKELY {
+        if (!(ML > 0.f && ML <= 1.f)) UNLIKELY {
             throw std::out_of_range("FlatHashTable::setMaxLoadFactor");
         }
         MaxLoadFactor = ML;
@@ -585,19 +585,19 @@ public:
         rehash(static_cast<size_type>(static_cast<double>(Count) / MaxLoadFactor) + 1);
     }
 
-    PICTOR_NODISCARD size_type getBucketCount() const noexcept {
+    NODISCARD size_type getBucketCount() const noexcept {
         return BucketCount;
     }
 
-    PICTOR_NODISCARD size_type getMaxBucketCount() const noexcept {
+    NODISCARD size_type getMaxBucketCount() const noexcept {
         return size_type{1} << (std::numeric_limits<size_type>::digits - 1);
     }
 
-    PICTOR_NODISCARD size_type getBucket(const key_type &KeyValue) const {
+    NODISCARD size_type getBucket(const key_type &KeyValue) const {
         return hashKey(KeyValue) & (BucketCount - 1);
     }
 
-    PICTOR_NODISCARD size_type getBucketSize(size_type N) const {
+    NODISCARD size_type getBucketSize(size_type N) const {
         size_type Count = 0;
         for (size_type I = 0; I < BucketCount; ++I) {
             if (isOccupiedSlot(I) && homeOfSlot(I) == N) {
@@ -635,15 +635,15 @@ public:
         return end(N);
     }
 
-    PICTOR_NODISCARD hasher getHasher() const {
+    NODISCARD hasher getHasher() const {
         return Hasher;
     }
 
-    PICTOR_NODISCARD key_equal getKeyEqual() const {
+    NODISCARD key_equal getKeyEqual() const {
         return Equal;
     }
 
-    PICTOR_NODISCARD allocator_type getAllocator() const noexcept {
+    NODISCARD allocator_type getAllocator() const noexcept {
         return Alloc;
     }
 
@@ -652,15 +652,15 @@ private:
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
     // <infra/containers/detail/HashTableDetail.hpp>（infra::hashtable_detail）。
 
-    PICTOR_NODISCARD size_type hashKey(const key_type &KeyValue) const {
+    NODISCARD size_type hashKey(const key_type &KeyValue) const {
         return infra::hashtable_detail::mixHash(Hasher(KeyValue));
     }
 
-    PICTOR_NODISCARD bool isOccupiedSlot(size_type I) const noexcept {
+    NODISCARD bool isOccupiedSlot(size_type I) const noexcept {
         return Groups[I / GroupSize].get(I % GroupSize) != SIMDControlByte::EmptyByte;
     }
 
-    PICTOR_NODISCARD size_type homeOfSlot(size_type I) const {
+    NODISCARD size_type homeOfSlot(size_type I) const {
         return hashKey(Slots[I].first) & (BucketCount - 1);
     }
 
@@ -771,7 +771,7 @@ private:
     // 查找/插入 --------------------------------------------------------------
     SlotPair *findSlot(const key_type &KeyValue) const {
         // 移动后（BucketCount == 0）表为合法空状态：所有查询都应等价于空表。
-        if (BucketCount == 0) PICTOR_UNLIKELY {
+        if (BucketCount == 0) UNLIKELY {
             return nullptr;
         }
         const size_type H          = hashKey(KeyValue);
@@ -790,13 +790,13 @@ private:
             while (Match) {
                 const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(Match));
                 const size_type Slot = Group * GroupSize + Bit;
-                if (Equal(Slots[Slot].first, KeyValue)) PICTOR_LIKELY {
+                if (Equal(Slots[Slot].first, KeyValue)) LIKELY {
                     return Slots + Slot;
                 }
                 Match &= static_cast<MaskType>(Match - 1);
             }
 
-            if (G.matchEmpty() & Tail) PICTOR_UNLIKELY {
+            if (G.matchEmpty() & Tail) UNLIKELY {
                 break;
             }
 
@@ -947,7 +947,7 @@ private:
     }
 
     void ensureCapacityForInsert() {
-        if (ElementCount + 1 > GrowthThreshold) PICTOR_UNLIKELY {
+        if (ElementCount + 1 > GrowthThreshold) UNLIKELY {
             rehashImpl(BucketCount >= (std::numeric_limits<size_type>::max() >> 1)
                            ? BucketCount
                            : BucketCount * 2);

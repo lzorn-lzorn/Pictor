@@ -8,8 +8,11 @@
  * - infra 全部代码在 C++11 下可编译；C++20 为主要使用场景，可用时自动启用
  *   标准库设施（std::launder、std::construct_at、std::to_chars 等），不可用时
  *   退化为等价的手写实现。
- * - 所有跨版本组件（语言级别宏、属性宏、std 垫片）集中在本文件，各模块统一
+ * - 跨版本组件（语言级别宏、属性宏、std 垫片）集中在本文件，各模块统一
  *   通过 infra::compat 命名空间与 PICTOR_* 宏使用，避免各自零散的特性探测。
+ * - 例外：std::optional 的完整实现体量较大，独立于
+ *   <infra/functions/Optional.hpp>（C++11 语法、完整 C++23 API）；本文件末尾
+ *   包含它，infra::compat::Optional 等别名由该文件末尾提供。
  *
  * 约定
  * - 布尔型 trait 查询统一使用 C++11 风格的 std::xxx<T>::value；
@@ -24,7 +27,7 @@
 #include <limits>       // numeric_limits（to/from_chars 垫片）
 #include <memory>       // unique_ptr / construct_at
 #include <new>          // placement new / std::launder
-#include <stdexcept>    // logic_error（Optional 垫片）
+#include <stdexcept>    // logic_error（serde 层降级路径）
 #include <string>       // char_traits / string
 #include <system_error> // errc（to/from_chars 结果）
 #include <tuple>        // index_sequence 垫片
@@ -68,57 +71,67 @@
 
 // [[nodiscard]]（C++17）
 #if PICTOR_HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(nodiscard) >= 201907L
+#  define NODISCARD [[nodiscard]]
 #  define PICTOR_NODISCARD [[nodiscard]]
 #else
+#  define NODISCARD
 #  define PICTOR_NODISCARD
 #endif
 
 // [[maybe_unused]]（C++17）
 #if PICTOR_HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(maybe_unused) >= 201603L
+#  define MAYBE_UNUSED [[maybe_unused]]
 #  define PICTOR_MAYBE_UNUSED [[maybe_unused]]
 #else
+#  define MAYBE_UNUSED
 #  define PICTOR_MAYBE_UNUSED
 #endif
 
 // [[no_unique_address]]（C++20）
 #if PICTOR_HAS_CPP20 && PICTOR_HAS_ATTRIBUTE(no_unique_address) >= 201803L
+#  define NO_UNIQUE_ADDRESS [[no_unique_address]]
 #  define PICTOR_NO_UNIQUE_ADDRESS [[no_unique_address]]
 #else
+#  define NO_UNIQUE_ADDRESS
 #  define PICTOR_NO_UNIQUE_ADDRESS
 #endif
 
 // [[likely]] / [[unlikely]]（C++20）
 #if PICTOR_HAS_CPP20 && PICTOR_HAS_ATTRIBUTE(likely) >= 201803L
-#  define PICTOR_LIKELY [[likely]]
-#  define PICTOR_UNLIKELY [[unlikely]]
+#  define LIKELY [[likely]]
+#  define UNLIKELY [[unlikely]]
 #else
-#  define PICTOR_LIKELY
-#  define PICTOR_UNLIKELY
+#  define LIKELY
+#  define UNLIKELY
 #endif
 
 // [[fallthrough]]（C++17）
 #if PICTOR_HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(fallthrough) >= 201603L
-#  define PICTOR_FALLTHROUGH [[fallthrough]]
+#  define FALLTHROUGH [[fallthrough]]
 #else
-#  define PICTOR_FALLTHROUGH
+#  define FALLTHROUGH
 #endif
 
 // ========================================================================== //
 // 关键字宏                                                                   //
 // ========================================================================== //
 // @notice C++11 的 constexpr 只能单 return、成员函数隐式 const，无法表达循环体
-//         与多语句，因此此类函数用 PICTOR_CONSTEXPR14（C++11 下退化为普通函数）。
+//         与多语句，因此此类函数用 CONSTEXPR（C++11 下退化为普通函数）。
 #if PICTOR_HAS_CPP14
+#  define CONSTEXPR constexpr
 #  define PICTOR_CONSTEXPR14 constexpr
 #else
+#  define CONSTEXPR
 #  define PICTOR_CONSTEXPR14
 #endif
 
 // @notice C++17 起 constexpr 静态数据成员隐式 inline；C++11/14 若被 odr-use
 //         需要类外定义（配合使用）。
 #if PICTOR_HAS_CPP17
+#  define INLINE_VARIABLE inline
 #  define PICTOR_INLINE_VARIABLE inline
 #else
+#  define INLINE_VARIABLE
 #  define PICTOR_INLINE_VARIABLE
 #endif
 
@@ -329,7 +342,7 @@ using bool_constant = std::integral_constant<bool, B>;
 // --------------------------------------------------------------------------
 // C++17 std::string_view 垫片（C++11 提供等价实现）
 // @notice C++11 下 constexpr 函数仅支持单 return，故查找/子串类操作非 constexpr；
-//         需要编译期执行的调用方请配合 PICTOR_CONSTEXPR14。
+//         需要编译期执行的调用方请配合 CONSTEXPR。
 // --------------------------------------------------------------------------
 #if PICTOR_HAS_CPP17
 template <typename CharT, typename Traits = std::char_traits<CharT>>
@@ -404,123 +417,12 @@ using string_view = basic_string_view<char>;
 #endif
 
 // --------------------------------------------------------------------------
-// C++17 std::optional 垫片（C++11 提供等价实现）
+// C++23 std::optional 兼容层
+// @notice 完整实现位于 <infra/functions/Optional.hpp>（C++11 语法书写、API 与
+//         C++23 标准完全一致）；本文件末尾包含该头文件，infra::compat 下的
+//         Optional / nullopt / make_optional 等别名由该文件末尾提供
+//         （C++23 起为标准库 std::optional，其余语言级别为 infra::Optional）。
 // --------------------------------------------------------------------------
-#if PICTOR_HAS_CPP17
-using nullopt_t = std::nullopt_t;
-// @notice std::nullopt_t 不可直接默认构造（实现定义为私密标记构造），
-//         因此从标准常量 std::nullopt 拷贝初始化。
-constexpr std::nullopt_t nullopt = std::nullopt;
-
-template <typename Ty>
-using Optional = std::optional<Ty>;
-#else
-struct nullopt_t {
-    explicit constexpr nullopt_t(int) {}
-};
-constexpr nullopt_t nullopt = nullopt_t(0);
-
-template <typename Ty>
-class Optional {
-public:
-    Optional() : Has_(false) {}
-
-    Optional(nullopt_t) : Has_(false) {}
-
-    Optional(Ty const &Value) : Has_(false) { emplace(Value); }
-
-    Optional(Ty &&Value) : Has_(false) { emplace(std::move(Value)); }
-
-    Optional(Optional const &Other) : Has_(false) {
-        if (Other.Has_)
-            emplace(*Other.ptr());
-    }
-
-    Optional(Optional &&Other) : Has_(false) {
-        if (Other.Has_)
-            emplace(std::move(*Other.ptr()));
-        Other.reset();
-    }
-
-    ~Optional() { reset(); }
-
-    Optional &operator=(Optional const &Other) {
-        if (this != &Other) {
-            reset();
-            if (Other.Has_)
-                emplace(*Other.ptr());
-        }
-        return *this;
-    }
-
-    Optional &operator=(Optional &&Other) {
-        if (this != &Other) {
-            reset();
-            if (Other.Has_)
-                emplace(std::move(*Other.ptr()));
-            Other.reset();
-        }
-        return *this;
-    }
-
-    Optional &operator=(Ty const &Value) {
-        emplace(Value);
-        return *this;
-    }
-
-    Optional &operator=(Ty &&Value) {
-        emplace(std::move(Value));
-        return *this;
-    }
-
-    Optional &operator=(nullopt_t) {
-        reset();
-        return *this;
-    }
-
-    bool has_value() const { return Has_; }
-    explicit operator bool() const { return Has_; }
-
-    Ty &operator*() { return value(); }
-    Ty const &operator*() const { return value(); }
-    Ty *operator->() { return ptr(); }
-    Ty const *operator->() const { return ptr(); }
-
-    Ty &value() {
-        if (!Has_)
-            throw std::logic_error("infra::compat::Optional::value: 空值");
-        return *ptr();
-    }
-
-    Ty const &value() const {
-        if (!Has_)
-            throw std::logic_error("infra::compat::Optional::value: 空值");
-        return *ptr();
-    }
-
-    template <typename... Args>
-    Ty &emplace(Args &&...Arguments) {
-        reset();
-        ::new (static_cast<void *>(ptr())) Ty(std::forward<Args>(Arguments)...);
-        Has_ = true;
-        return value();
-    }
-
-    void reset() {
-        if (Has_) {
-            ptr()->~Ty();
-            Has_ = false;
-        }
-    }
-
-private:
-    Ty *ptr() { return reinterpret_cast<Ty *>(Storage_); }
-    Ty const *ptr() const { return reinterpret_cast<Ty const *>(Storage_); }
-
-    alignas(Ty) unsigned char Storage_[sizeof(Ty)];
-    bool Has_;
-};
-#endif
 
 // --------------------------------------------------------------------------
 // C++17 std::to_chars / std::from_chars 垫片（C++11 手写等价实现）
@@ -668,3 +570,12 @@ to_chars(char *First, char *Last, Float Value) {
 
 } // namespace compat
 } // namespace infra
+
+// ========================================================================== //
+// C++23 std::optional                                                        //
+// ========================================================================== //
+// 完整实现位于 <infra/functions/Optional.hpp>（该文件包含本文件、复用 compat
+// 垫片，并在自身末尾定义 infra::compat 的 Optional / nullopt / make_optional
+// 等别名：C++23 起别名到标准库 std::optional，其余语言级别别名到
+// infra::Optional —— 基于 C++11 语法完整实现 C++23 标准 API 的等价类型）。
+#include <infra/functions/Optional.hpp>

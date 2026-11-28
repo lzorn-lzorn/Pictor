@@ -46,7 +46,7 @@ namespace
         return Character == ' ' || Character == '\t' || Character == '\r';
     }
 
-    PICTOR_NODISCARD TrimmedRange trimRange(infra::compat::string_view Text) noexcept
+    NODISCARD TrimmedRange trimRange(infra::compat::string_view Text) noexcept
     {
         std::size_t Begin = 0;
         std::size_t End = Text.size();
@@ -61,7 +61,7 @@ namespace
         return TrimmedRange{ Begin, End - Begin };
     }
 
-    PICTOR_NODISCARD infra::compat::string_view applyTrim(infra::compat::string_view Text, TrimmedRange Range) noexcept
+    NODISCARD infra::compat::string_view applyTrim(infra::compat::string_view Text, TrimmedRange Range) noexcept
     {
         return infra::compat::string_view(Text.data() + Range.Offset, Range.Length);
     }
@@ -93,7 +93,7 @@ namespace
     }
 
     /** @brief UTF-8 合法性校验(拒绝过长编码/代理区/超范围码点)。 */
-    PICTOR_NODISCARD bool isValidUtf8(infra::compat::string_view Text) noexcept
+    NODISCARD bool isValidUtf8(infra::compat::string_view Text) noexcept
     {
         const std::size_t N = Text.size();
         std::size_t I = 0;
@@ -218,7 +218,7 @@ namespace
     }
 
     /** @brief 列表内部 "[a, "b,c", d]" -> {"a", "b,c", "d"}(失败返回 false, 整体按字符串)。 */
-    PICTOR_NODISCARD bool parseListElements(infra::compat::string_view Inner, IniStringList& Out)
+    NODISCARD bool parseListElements(infra::compat::string_view Inner, IniStringList& Out)
     {
         const TrimmedRange Whole = trimRange(Inner);
         if (Whole.Length == 0)
@@ -380,7 +380,7 @@ namespace
     }
 
     /** @brief Section 名是否需要引号包裹(含策略附加字符集)。 */
-    PICTOR_NODISCARD bool needsSectionQuoting(infra::compat::string_view Name,
+    NODISCARD bool needsSectionQuoting(infra::compat::string_view Name,
                                               infra::compat::string_view ExtraSectionNameChars) noexcept
     {
         if (Name.empty())

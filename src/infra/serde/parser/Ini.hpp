@@ -134,7 +134,7 @@ struct IniError {
     }
 
     /** @brief 把错误格式化为人类可读文本(提示信息为英文)。 */
-    PICTOR_NODISCARD static std::string asString(const IniError &Error);
+    NODISCARD static std::string asString(const IniError &Error);
 };
 
 // ============================================================================
@@ -200,24 +200,24 @@ public:
     explicit IniChecker(IniPolicy Policy) : Policy(Policy) {
     }
 
-    PICTOR_NODISCARD const IniPolicy &policy() const noexcept {
+    NODISCARD const IniPolicy &policy() const noexcept {
         return Policy;
     }
 
     /** @brief 行分类(仅看首字符)。 */
-    PICTOR_NODISCARD IniLineKind classify(infra::compat::string_view Line) const noexcept;
+    NODISCARD IniLineKind classify(infra::compat::string_view Line) const noexcept;
 
     /** @brief 检查 Section 名: 空名 / 非法字符。 */
-    PICTOR_NODISCARD infra::compat::Optional<IniError> checkSectionName(infra::compat::string_view Name) const;
+    NODISCARD infra::compat::Optional<IniError> checkSectionName(infra::compat::string_view Name) const;
 
     /** @brief 检查 Key-Value: 禁止字符 / 键名校验 / 键内空白 / 严格模式。 */
-    PICTOR_NODISCARD infra::compat::Optional<IniError> checkKeyValue(const IniKeyValueRaw &Raw) const;
+    NODISCARD infra::compat::Optional<IniError> checkKeyValue(const IniKeyValueRaw &Raw) const;
 
     /** @brief 应用策略修正: 非严格模式的默认键名与默认值、键名大小写折叠。 */
     void finalize(IniKeyValueRaw &Raw) const;
 
     /** @brief 按 KeyCaseMode 规范化键名(供查找使用, 与 finalize 的折叠一致)。 */
-    PICTOR_NODISCARD std::string normalizeKey(infra::compat::string_view Key) const;
+    NODISCARD std::string normalizeKey(infra::compat::string_view Key) const;
 
 private:
     IniPolicy Policy;
@@ -227,7 +227,7 @@ private:
  * @brief 纯解析: 只做语法切分(找分隔符、切键值、处理引号与转义),
  *        不做任何策略判断。策略检查交给 IniChecker。
  */
-PICTOR_NODISCARD infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(
+NODISCARD infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(
     infra::compat::string_view Line,
     infra::compat::string_view DelimiterChars  = "=:",
     infra::compat::string_view AnnotationChars = "#;");
@@ -610,89 +610,89 @@ public:
     Ini &operator=(Ini &&) noexcept = default;
 
     // ---------- 工厂 ----------
-    PICTOR_NODISCARD static infra::serde_detail::Expected<Ini, IniError> fromString(infra::compat::string_view IniContent);
+    NODISCARD static infra::serde_detail::Expected<Ini, IniError> fromString(infra::compat::string_view IniContent);
 
-    PICTOR_NODISCARD static infra::serde_detail::Expected<Ini, IniError> fromFile(infra::compat::string_view FilePath);
+    NODISCARD static infra::serde_detail::Expected<Ini, IniError> fromFile(infra::compat::string_view FilePath);
 
     // ---------- 加载与解析 ----------
     /** @brief 从文件加载并解析(读取委托文件层)。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> load(infra::compat::string_view FilePath);
+    NODISCARD infra::serde_detail::Expected<void, IniError> load(infra::compat::string_view FilePath);
 
     /** @brief mmap 文件后解析(Windows: 文件映射; 其他平台退化为普通读取)。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> loadMapped(infra::compat::string_view FilePath);
+    NODISCARD infra::serde_detail::Expected<void, IniError> loadMapped(infra::compat::string_view FilePath);
 
     /** @brief 解析内存中的 INI 内容。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> parse(infra::compat::string_view IniContent);
+    NODISCARD infra::serde_detail::Expected<void, IniError> parse(infra::compat::string_view IniContent);
 
     /** @brief 流式解析: 从输入流逐行解析, 不要求一次性持有全部内容。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> parse(std::istream &Stream);
+    NODISCARD infra::serde_detail::Expected<void, IniError> parse(std::istream &Stream);
 
     /** @brief 写回: 把当前内容序列化后保存(无参数时写回 load 的来源文件)。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> save(infra::compat::string_view FilePath) const;
+    NODISCARD infra::serde_detail::Expected<void, IniError> save(infra::compat::string_view FilePath) const;
 
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> save() const;
+    NODISCARD infra::serde_detail::Expected<void, IniError> save() const;
 
-    PICTOR_NODISCARD bool isLoaded() const noexcept;
+    NODISCARD bool isLoaded() const noexcept;
 
     /** @brief 最近一次失败的结构化错误; 成功后为 Code::None。 */
-    PICTOR_NODISCARD const IniError &lastError() const noexcept;
+    NODISCARD const IniError &lastError() const noexcept;
 
     // ---------- 行缓冲区 ----------
     /** @brief 行缓冲区: 解析时逐行保存原文(已去掉行尾 \r), 含注释与空行;
      *         任何写入/删除都会使其失效, 需经 flash 重建。 */
-    PICTOR_NODISCARD const std::vector<std::string> &lineBuffer() const noexcept;
+    NODISCARD const std::vector<std::string> &lineBuffer() const noexcept;
 
     /** @brief 释放行缓冲区: 以移动语义取出全部行, 本对象缓冲区置空。 */
-    PICTOR_NODISCARD std::vector<std::string> releaseLineBuffer();
+    NODISCARD std::vector<std::string> releaseLineBuffer();
 
     /** @brief 把当前 Sections 反序列化回 std::string, 逐行写回缓冲区并返回全文。 */
-    PICTOR_NODISCARD std::string flash();
+    NODISCARD std::string flash();
 
     /** @brief 把 Sections 反序列化回 std::string(不动缓冲区)。 */
-    PICTOR_NODISCARD std::string serialize() const;
+    NODISCARD std::string serialize() const;
 
     // ---------- 策略与检查器 ----------
-    PICTOR_NODISCARD const IniChecker &checker() const noexcept {
+    NODISCARD const IniChecker &checker() const noexcept {
         return Checker;
     }
 
     // ---------- 结构查询 ----------
     /** @brief 所有 Section 名, 按文件出现顺序。 */
-    PICTOR_NODISCARD std::vector<std::string> sections() const;
+    NODISCARD std::vector<std::string> sections() const;
 
     /** @brief 指定 Section 自身(不含继承)的 Key, 按文件出现顺序。 */
-    PICTOR_NODISCARD std::vector<std::string> keys(infra::compat::string_view SectionName) const;
+    NODISCARD std::vector<std::string> keys(infra::compat::string_view SectionName) const;
 
     /** @brief 指定 Section 的结构; 不存在返回 nullptr。 */
-    PICTOR_NODISCARD const IniSection *section(infra::compat::string_view SectionName) const noexcept;
+    NODISCARD const IniSection *section(infra::compat::string_view SectionName) const noexcept;
 
-    PICTOR_NODISCARD bool hasSection(infra::compat::string_view SectionName) const noexcept;
+    NODISCARD bool hasSection(infra::compat::string_view SectionName) const noexcept;
 
     /** @brief 是否含 Key(沿 [Child : Parent] 继承链查找)。 */
-    PICTOR_NODISCARD bool hasKey(infra::compat::string_view SectionName, infra::compat::string_view Key) const noexcept;
+    NODISCARD bool hasKey(infra::compat::string_view SectionName, infra::compat::string_view Key) const noexcept;
 
     // ---------- 取值 ----------
     /** @brief 模板取值: 内建类型(bool/整数/浮点/字符串/字符串列表/算术 vector)
      *         直接转换; 已注册的自定义类型经 registerType 的转换函数取值。
      *         失败返回 Default。 */
     template<typename T>
-    PICTOR_NODISCARD T get(infra::compat::string_view SectionName,
+    NODISCARD T get(infra::compat::string_view SectionName,
                            infra::compat::string_view Key,
                            T Default = {}) const;
 
     /** @brief 取原始 variant 值; 不存在返回 nullopt。 */
-    PICTOR_NODISCARD infra::compat::Optional<IniVariant> getVariant(infra::compat::string_view SectionName,
+    NODISCARD infra::compat::Optional<IniVariant> getVariant(infra::compat::string_view SectionName,
                                                                     infra::compat::string_view Key) const;
 
     // ---------- 写入与删除 ----------
     /** @brief 写入/覆盖一个 Key-Value(字符串形式, 值与解析走同一类型推断)。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> set(infra::compat::string_view SectionName,
+    NODISCARD infra::serde_detail::Expected<void, IniError> set(infra::compat::string_view SectionName,
                                                                 infra::compat::string_view Key,
                                                                 infra::compat::string_view Value);
 
     /** @brief 写入/覆盖: 内建类型直接字符串化; 自定义类型经 registerType 转换。 */
     template<typename T>
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> set(infra::compat::string_view SectionName,
+    NODISCARD infra::serde_detail::Expected<void, IniError> set(infra::compat::string_view SectionName,
                                                                 infra::compat::string_view Key,
                                                                 const T &Value);
 
@@ -784,33 +784,33 @@ private:
             ini_detail::Priority<0>);
 
     /** @brief 按 Section 名查找, 找不到返回 nullptr。 */
-    PICTOR_NODISCARD const IniSection *findSection(infra::compat::string_view SectionName) const noexcept;
+    NODISCARD const IniSection *findSection(infra::compat::string_view SectionName) const noexcept;
 
     IniSection *findSection(infra::compat::string_view SectionName) noexcept;
 
     /** @brief 在 Entries 中按策略折叠后的键名查找下标, 找不到返回 npos。 */
-    PICTOR_NODISCARD std::size_t findKeyIndex(const KeyValueType &Entries,
+    NODISCARD std::size_t findKeyIndex(const KeyValueType &Entries,
                                               infra::compat::string_view Key) const noexcept;
 
     /** @brief 沿继承链查找条目(带环保护)。 */
-    PICTOR_NODISCARD const IniEntry *findEntry(infra::compat::string_view SectionName,
+    NODISCARD const IniEntry *findEntry(infra::compat::string_view SectionName,
                                                infra::compat::string_view Key) const noexcept;
 
     /** @brief 单行处理(parse 文本/流共用)。 */
-    PICTOR_NODISCARD infra::compat::Optional<IniError> feedLine(infra::compat::string_view RawLine,
+    NODISCARD infra::compat::Optional<IniError> feedLine(infra::compat::string_view RawLine,
                                                                 std::size_t LineNumber,
                                                                 ParseState &State);
 
     /** @brief 提交一条已解析的键值对(检查/修正/插值/类型推断/存储)。 */
-    PICTOR_NODISCARD infra::compat::Optional<IniError> commitEntry(IniKeyValueRaw &Raw,
+    NODISCARD infra::compat::Optional<IniError> commitEntry(IniKeyValueRaw &Raw,
                                                                    std::size_t LineNumber,
                                                                    ParseState &State);
 
     /** @brief 收尾: 提交残留续行与尾注, 标记加载完成。 */
-    PICTOR_NODISCARD infra::compat::Optional<IniError> finishParse(ParseState &State);
+    NODISCARD infra::compat::Optional<IniError> finishParse(ParseState &State);
 
     /** @brief 记录错误并返回 unexpected。 */
-    PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> fail(IniError Error);
+    NODISCARD infra::serde_detail::Expected<void, IniError> fail(IniError Error);
 
     IniChecker Checker;                                          // 策略检查器(策略随对象构造注入)
     SectionType Sections;                                        // Section 名 -> 内容
@@ -944,7 +944,7 @@ inline std::string scalarToString(const char *Value) {
 }
 
 /** @brief 值是否需要引号包裹。 */
-PICTOR_NODISCARD inline bool needsQuoting(infra::compat::string_view Value) noexcept {
+NODISCARD inline bool needsQuoting(infra::compat::string_view Value) noexcept {
     if (Value.empty()) {
         return false;
     }
@@ -974,7 +974,7 @@ PICTOR_NODISCARD inline bool needsQuoting(infra::compat::string_view Value) noex
 }
 
 /** @brief 引号包裹并转义(与解析端成对)。 */
-PICTOR_NODISCARD inline std::string escapeValue(infra::compat::string_view Value) {
+NODISCARD inline std::string escapeValue(infra::compat::string_view Value) {
     std::string Out;
     Out.reserve(Value.size() + 2);
     Out.push_back('"');
@@ -1029,12 +1029,12 @@ PICTOR_NODISCARD inline std::string escapeValue(infra::compat::string_view Value
 }
 
 /** @brief 值 -> 可写入文本(必要时引号包裹)。 */
-PICTOR_NODISCARD inline std::string valueToText(infra::compat::string_view Value) {
+NODISCARD inline std::string valueToText(infra::compat::string_view Value) {
     return needsQuoting(Value) ? escapeValue(Value) : viewToString(Value);
 }
 
 /** @brief 列表 -> "[a, b, c]" 文本。 */
-PICTOR_NODISCARD inline std::string listToString(const IniStringList &List) {
+NODISCARD inline std::string listToString(const IniStringList &List) {
     std::string Out = "[";
     for (std::size_t I = 0; I < List.size(); ++I) {
         if (I != 0) {
@@ -1047,7 +1047,7 @@ PICTOR_NODISCARD inline std::string listToString(const IniStringList &List) {
 }
 
 /** @brief variant -> 文本(标量转字符串, 列表加方括号)。 */
-PICTOR_NODISCARD inline std::string variantToString(const IniVariant &Value) {
+NODISCARD inline std::string variantToString(const IniVariant &Value) {
     if (const bool *P = getIf<bool>(&Value)) {
         return scalarToString(*P);
     }

@@ -53,6 +53,13 @@ struct IsStdOptional<std::optional<Ty> > : std::true_type {
 };
 #endif
 
+// infra::Optional: C++11 起始终可用的完整等价实现(< C++23 时 compat::Optional
+// 即该类型; C++23 起 compat::Optional == std::optional, 由上面的特化覆盖)。
+template<typename Ty>
+struct IsStdOptional<infra::Optional<Ty> > : std::true_type {
+    static constexpr bool Value = true;
+};
+
 template<typename Ty>
 struct IsStringMap : std::false_type {
     static constexpr bool Value = false;
@@ -212,22 +219,21 @@ fromAdtImpl(const SerdeADT &Value, SerdePriority<3>) {
     return Vec;
 }
 
-// std::optional(该分支依赖 std::nullopt, 仅 C++17 起存在)
-#if PICTOR_HAS_CPP17
+// std::optional / infra::Optional(默认构造即空值, 对两种实现均成立;
+// compat::Optional 在所有语言级别下都可用)
 template<typename Ty>
 infra::compat::enable_if_t<!IsReflected<Ty>::Value && !IsStdVector<Ty>::Value &&
                                IsStdOptional<Ty>::Value,
                            serde_detail::Expected<Ty, std::string> >
 fromAdtImpl(const SerdeADT &Value, SerdePriority<2>) {
     if (Value.isNull())
-        return Ty{std::nullopt};
+        return Ty{};
     serde_detail::Expected<typename Ty::value_type, std::string> R =
         fromAdt<typename Ty::value_type>(Value);
     if (!R)
         return serde_detail::unexpected(R.error());
     return Ty{std::move(*R)};
 }
-#endif
 
 // 字符串键映射(map / unordered_map)
 template<typename Ty>

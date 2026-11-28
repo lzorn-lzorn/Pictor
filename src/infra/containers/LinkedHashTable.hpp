@@ -366,15 +366,15 @@ public:
     }
 
     // ------------------------------------------------------------- 容量
-    PICTOR_NODISCARD bool empty() const noexcept {
+    NODISCARD bool empty() const noexcept {
         return ElementCount == 0;
     }
 
-    PICTOR_NODISCARD size_type size() const noexcept {
+    NODISCARD size_type size() const noexcept {
         return ElementCount;
     }
 
-    PICTOR_NODISCARD size_type getMaxSize() const noexcept {
+    NODISCARD size_type getMaxSize() const noexcept {
         return NodeAllocTraits::max_size(NodeAllocator{Alloc});
     }
 
@@ -446,7 +446,7 @@ public:
     }
 
     iterator erase(const_iterator Pos) {
-        if (Pos == cend()) PICTOR_UNLIKELY {
+        if (Pos == cend()) UNLIKELY {
             return end();
         }
         Node *Target = static_cast<Node *>(const_cast<NodeBase *>(Pos.Current));
@@ -457,7 +457,7 @@ public:
 
     size_type erase(const key_type &KeyValue) {
         Node *Found = findNode(KeyValue);
-        if (!Found) PICTOR_UNLIKELY {
+        if (!Found) UNLIKELY {
             return 0;
         }
         eraseNode(Found);
@@ -497,13 +497,13 @@ public:
         return Found ? const_iterator(Found) : cend();
     }
 
-    PICTOR_NODISCARD bool contains(const key_type &KeyValue) const {
+    NODISCARD bool contains(const key_type &KeyValue) const {
         return findNode(KeyValue) != nullptr;
     }
 
     mapped_type &at(const key_type &KeyValue) {
         Node *Found = findNode(KeyValue);
-        if (!Found) PICTOR_UNLIKELY {
+        if (!Found) UNLIKELY {
             throw std::out_of_range("LinkedHashTable::at");
         }
         return Found->Value.second;
@@ -511,7 +511,7 @@ public:
 
     const mapped_type &at(const key_type &KeyValue) const {
         const Node *Found = findNode(KeyValue);
-        if (!Found) PICTOR_UNLIKELY {
+        if (!Found) UNLIKELY {
             throw std::out_of_range("LinkedHashTable::at");
         }
         return Found->Value.second;
@@ -526,18 +526,18 @@ public:
     }
 
     // 哈希策略 ----------------------------------------------------------
-    PICTOR_NODISCARD float getLoadFactor() const noexcept {
+    NODISCARD float getLoadFactor() const noexcept {
         return BucketCount
                    ? static_cast<float>(ElementCount) / static_cast<float>(BucketCount)
                    : 0.f;
     }
 
-    PICTOR_NODISCARD float getMaxLoadFactor() const noexcept {
+    NODISCARD float getMaxLoadFactor() const noexcept {
         return MaxLoadFactor;
     }
 
     void setMaxLoadFactor(float ML) {
-        if (!(ML > 0.f && ML <= 1.f)) PICTOR_UNLIKELY {
+        if (!(ML > 0.f && ML <= 1.f)) UNLIKELY {
             throw std::out_of_range("LinkedHashTable::setMaxLoadFactor");
         }
         MaxLoadFactor = ML;
@@ -556,19 +556,19 @@ public:
         rehash(static_cast<size_type>(static_cast<double>(Count) / MaxLoadFactor) + 1);
     }
 
-    PICTOR_NODISCARD size_type getBucketCount() const noexcept {
+    NODISCARD size_type getBucketCount() const noexcept {
         return BucketCount;
     }
 
-    PICTOR_NODISCARD size_type getMaxBucketCount() const noexcept {
+    NODISCARD size_type getMaxBucketCount() const noexcept {
         return size_type{1} << (std::numeric_limits<size_type>::digits - 1);
     }
 
-    PICTOR_NODISCARD size_type getBucket(const key_type &KeyValue) const {
+    NODISCARD size_type getBucket(const key_type &KeyValue) const {
         return hashKey(KeyValue) & (BucketCount - 1);
     }
 
-    PICTOR_NODISCARD size_type getBucketSize(size_type N) const {
+    NODISCARD size_type getBucketSize(size_type N) const {
         size_type Count = 0;
         for (const NodeBase *C = Sentinel.Next; C != &Sentinel; C = C->Next) {
             if (bucketOfNode(static_cast<const Node *>(C)) == N) {
@@ -606,15 +606,15 @@ public:
         return end(N);
     }
 
-    PICTOR_NODISCARD hasher getHasher() const {
+    NODISCARD hasher getHasher() const {
         return Hasher;
     }
 
-    PICTOR_NODISCARD key_equal getKeyEqual() const {
+    NODISCARD key_equal getKeyEqual() const {
         return Equal;
     }
 
-    PICTOR_NODISCARD allocator_type getAllocator() const noexcept {
+    NODISCARD allocator_type getAllocator() const noexcept {
         return Alloc;
     }
 
@@ -623,12 +623,12 @@ private:
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
     // <infra/containers/detail/HashTableDetail.hpp>（infra::hashtable_detail）。
 
-    PICTOR_NODISCARD size_type hashKey(const key_type &KeyValue) const {
+    NODISCARD size_type hashKey(const key_type &KeyValue) const {
         return infra::hashtable_detail::mixHash(Hasher(KeyValue));
     }
 
     // 存活节点的 home slot（供 getBucketSize / 桶迭代器使用）。
-    PICTOR_NODISCARD size_type bucketOfNode(const Node *N) const {
+    NODISCARD size_type bucketOfNode(const Node *N) const {
         return hashKey(N->Value.first) & (BucketCount - 1);
     }
 
@@ -697,7 +697,7 @@ private:
     // -------------------------------------------------------------- 查找/插入
     Node *findNode(const key_type &KeyValue) const {
         // 移动后（BucketCount == 0）表为合法空状态：所有查询都应等价于空表。
-        if (BucketCount == 0) PICTOR_UNLIKELY {
+        if (BucketCount == 0) UNLIKELY {
             return nullptr;
         }
         const size_type H          = hashKey(KeyValue);
@@ -716,13 +716,13 @@ private:
                 const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(Match));
                 const size_type Slot = Group * GroupSize + Bit;
                 Node *Candidate      = Buckets[Slot];
-                if (Candidate && Equal(Candidate->Value.first, KeyValue)) PICTOR_LIKELY {
+                if (Candidate && Equal(Candidate->Value.first, KeyValue)) LIKELY {
                     return Candidate;
                 }
                 Match &= static_cast<MaskType>(Match - 1);
             }
 
-            if (G.matchEmpty() & Tail) PICTOR_UNLIKELY {
+            if (G.matchEmpty() & Tail) UNLIKELY {
                 break;
             }
 
@@ -875,7 +875,7 @@ private:
     }
 
     void ensureCapacityForInsert() {
-        if (ElementCount + 1 > GrowthThreshold) PICTOR_UNLIKELY {
+        if (ElementCount + 1 > GrowthThreshold) UNLIKELY {
             rehashImpl(BucketCount >= (std::numeric_limits<size_type>::max() >> 1)
                            ? BucketCount
                            : BucketCount * 2);

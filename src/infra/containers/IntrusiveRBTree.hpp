@@ -62,17 +62,17 @@ public:
      * @brief 返回父节点指针（已剥离颜色位）。
      * @return 父节点指针；空树中的 header 或独立节点可能为 nullptr。
      */
-    PICTOR_NODISCARD RBNodeBase *Parent() const noexcept {
+    NODISCARD RBNodeBase *Parent() const noexcept {
         return reinterpret_cast<RBNodeBase *>(ParentColor & ~static_cast<std::uintptr_t>(1));
     }
 
     /** @brief 是否为黑色节点。 @return true 表示黑色。 */
-    PICTOR_NODISCARD bool isBlack() const noexcept {
+    NODISCARD bool isBlack() const noexcept {
         return (ParentColor & 1) != 0;
     }
 
     /** @brief 是否为红色节点。 @return true 表示红色。 */
-    PICTOR_NODISCARD bool isRed() const noexcept {
+    NODISCARD bool isRed() const noexcept {
         return !isBlack();
     }
 
@@ -322,7 +322,7 @@ public:
     // ---- 容量 ----
 
     /** @brief 是否为空。 @return true 表示不含任何元素。 */
-    PICTOR_NODISCARD bool empty() const noexcept {
+    NODISCARD bool empty() const noexcept {
         return root() == nullptr;
     }
 
@@ -331,7 +331,7 @@ public:
      * @return 当前树中元素数量。
      * @notice ConstantTimeSize=false 时退化为 O(n) 遍历计数。
      */
-    PICTOR_NODISCARD size_type size() const noexcept {
+    NODISCARD size_type size() const noexcept {
         return sizeImpl(std::integral_constant<bool, ConstantTimeSize>());
     }
 
@@ -823,7 +823,7 @@ public:
      * @return true 表示结构合法。
      * @notice 校验根黑、无红红、黑高相等、父子指针一致、size 与实际节点数一致。
      */
-    PICTOR_NODISCARD bool validate() const noexcept {
+    NODISCARD bool validate() const noexcept {
         RBNodeBase const *R = root();
         if (R && R->isRed()) {
             return false;
@@ -1262,9 +1262,9 @@ private:
 
 private:
     RBNodeBase Header;
-    PICTOR_NO_UNIQUE_ADDRESS CompareCallable Compare;
-    PICTOR_NO_UNIQUE_ADDRESS KeyOfValue KeyOfValue_;
-    PICTOR_NO_UNIQUE_ADDRESS rbtree_detail::SizeTracker<ConstantTimeSize> SizeTracker_;
+    NO_UNIQUE_ADDRESS CompareCallable Compare;
+    NO_UNIQUE_ADDRESS KeyOfValue KeyOfValue_;
+    NO_UNIQUE_ADDRESS rbtree_detail::SizeTracker<ConstantTimeSize> SizeTracker_;
 };
 
 /**

@@ -15,7 +15,7 @@
 #include <typeinfo>
 #include <utility>
 
-// 统一跨版本兼容层: PICTOR_NODISCARD / infra::compat::launder 等(C++11 ~ C++23)。
+// 统一跨版本兼容层: NODISCARD / infra::compat::launder 等(C++11 ~ C++23)。
 #include <infra/common/VersionCompatibility.hpp>
 
 // std::bad_cast / std::type_info 声明于 <typeinfo>, 该头文件在任何 RTTI 设置下都可用;
@@ -448,13 +448,13 @@ public:
         Other = std::move(Tmp);
     }
 
-    PICTOR_NODISCARD bool hasValue() const noexcept { return VTable != nullptr; }
+    NODISCARD bool hasValue() const noexcept { return VTable != nullptr; }
     explicit operator bool() const noexcept { return hasValue(); }
 
-    PICTOR_NODISCARD TypeId_t getTypeId() const noexcept { return VTable ? VTable->GetTypeId() : nullptr; }
+    NODISCARD TypeId_t getTypeId() const noexcept { return VTable ? VTable->GetTypeId() : nullptr; }
 
 #if HAS_RTTI
-    PICTOR_NODISCARD const std::type_info& type() const noexcept
+    NODISCARD const std::type_info& type() const noexcept
     {
         return VTable ? VTable->GetTypeInfo() : typeid(void);
     }
@@ -480,7 +480,7 @@ public:
     }
 
 private:
-    PICTOR_NODISCARD bool CanMemcpySwap() const noexcept
+    NODISCARD bool CanMemcpySwap() const noexcept
     {
         // 空 Any 的 Storage 只是 null 指针, 字节交换安全; 否则看该类型对应的存储策略。
         return !VTable || VTable->CanMemcpy;

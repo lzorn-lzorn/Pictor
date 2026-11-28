@@ -21,12 +21,12 @@
  * @return 文件内容(已剥离 UTF-8 BOM); 打开/读取失败返回 IniError。
  * @notice 本层不关心内容是否为合法 INI, 也不做任何行级解析。
  */
-PICTOR_NODISCARD infra::serde_detail::Expected<std::string, IniError> readIniFile(infra::compat::string_view FilePath);
+NODISCARD infra::serde_detail::Expected<std::string, IniError> readIniFile(infra::compat::string_view FilePath);
 
 /**
  * @brief 把文本写入文件(二进制模式, 不转换换行)。
  */
-PICTOR_NODISCARD infra::serde_detail::Expected<void, IniError> writeIniFile(infra::compat::string_view FilePath,
+NODISCARD infra::serde_detail::Expected<void, IniError> writeIniFile(infra::compat::string_view FilePath,
                                                                      infra::compat::string_view Content);
 
 /**
@@ -46,9 +46,9 @@ public:
     ~IniMappedFile();
 
     /** @brief 映射内容视图(可能为空, 例如空文件)。 */
-    PICTOR_NODISCARD infra::compat::string_view view() const noexcept;
+    NODISCARD infra::compat::string_view view() const noexcept;
     /** @brief 是否持有有效映射。 */
-    PICTOR_NODISCARD bool valid() const noexcept { return Valid; }
+    NODISCARD bool valid() const noexcept { return Valid; }
 
 private:
     void close() noexcept;
@@ -74,6 +74,6 @@ private:
  * @brief 把文件映射进内存(不拷贝)。
  * @return 文件视图; 失败返回 IniError。空文件返回空视图(valid() == true)。
  */
-PICTOR_NODISCARD infra::serde_detail::Expected<IniMappedFile, IniError> mapIniFile(infra::compat::string_view FilePath);
+NODISCARD infra::serde_detail::Expected<IniMappedFile, IniError> mapIniFile(infra::compat::string_view FilePath);
 
 #endif //HELLOVULKAN_INI_FILE_H

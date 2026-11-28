@@ -23,6 +23,7 @@ add_executable(InfraTests
     containers/FlatHashTableTests.cpp
     containers/LinkedHashTableTests.cpp
     containers/IntrusiveRBTreeTests.cpp
+    functions/OptionalTests.cpp
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     benchmark/BenchmarkMain.cpp

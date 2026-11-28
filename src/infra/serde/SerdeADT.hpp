@@ -325,7 +325,8 @@ using SerdeArray  = std::vector<SerdeADT>;
 using SerdeObject = std::vector<std::pair<std::string, SerdeADT> >; // 保持插入顺序
 using SerdeBinary = std::vector<serde_detail::Byte>;
 
-// 格式特定 / 值级覆盖信息（Optional 统一走兼容层，C++17 起即 std::optional）
+// 格式特定 / 值级覆盖信息（Optional 统一走兼容层：C++23 起即 std::optional，
+// 其余语言级别为 infra::Optional —— 与 C++23 标准 API 一致的等价实现）
 struct SerdeMetadata {
     infra::compat::Optional<std::string> Tag;            // 类型标签（YAML/CBOR）
     std::vector<std::string> Comments;                   // 注释
@@ -421,80 +422,80 @@ public:
     ~SerdeADT() = default;
 
     // ---------- 类型判断 ----------
-    PICTOR_NODISCARD bool isNull() const {
+    NODISCARD bool isNull() const {
         return std::holds_alternative<std::monostate>(Data);
     }
 
-    PICTOR_NODISCARD bool isBool() const {
+    NODISCARD bool isBool() const {
         return std::holds_alternative<bool>(Data);
     }
 
-    PICTOR_NODISCARD bool isInt() const {
+    NODISCARD bool isInt() const {
         return std::holds_alternative<std::int64_t>(Data);
     }
 
-    PICTOR_NODISCARD bool isUint() const {
+    NODISCARD bool isUint() const {
         return std::holds_alternative<std::uint64_t>(Data);
     }
 
-    PICTOR_NODISCARD bool isDouble() const {
+    NODISCARD bool isDouble() const {
         return std::holds_alternative<double>(Data);
     }
 
-    PICTOR_NODISCARD bool isNumber() const {
+    NODISCARD bool isNumber() const {
         return isInt() || isUint() || isDouble();
     }
 
-    PICTOR_NODISCARD bool isString() const {
+    NODISCARD bool isString() const {
         return std::holds_alternative<std::string>(Data);
     }
 
-    PICTOR_NODISCARD bool isBinary() const {
+    NODISCARD bool isBinary() const {
         return std::holds_alternative<SerdeBinary>(Data);
     }
 
-    PICTOR_NODISCARD bool isDatetime() const {
+    NODISCARD bool isDatetime() const {
         return std::holds_alternative<std::chrono::system_clock::time_point>(Data);
     }
 
-    PICTOR_NODISCARD bool isArray() const {
+    NODISCARD bool isArray() const {
         return std::holds_alternative<std::unique_ptr<SerdeArray> >(Data);
     }
 
-    PICTOR_NODISCARD bool isObject() const {
+    NODISCARD bool isObject() const {
         return std::holds_alternative<std::unique_ptr<SerdeObject> >(Data);
     }
 
     // ---------- 取值 ----------
-    PICTOR_NODISCARD bool asBool() const {
+    NODISCARD bool asBool() const {
         return std::get<bool>(Data);
     }
 
-    PICTOR_NODISCARD std::int64_t asInt() const {
+    NODISCARD std::int64_t asInt() const {
         return std::get<std::int64_t>(Data);
     }
 
-    PICTOR_NODISCARD std::uint64_t asUint() const {
+    NODISCARD std::uint64_t asUint() const {
         return std::get<std::uint64_t>(Data);
     }
 
-    PICTOR_NODISCARD double asDouble() const {
+    NODISCARD double asDouble() const {
         return std::get<double>(Data);
     }
 
-    PICTOR_NODISCARD const std::string &asString() const {
+    NODISCARD const std::string &asString() const {
         return std::get<std::string>(Data);
     }
 
-    PICTOR_NODISCARD const SerdeBinary &asBinary() const {
+    NODISCARD const SerdeBinary &asBinary() const {
         return std::get<SerdeBinary>(Data);
     }
 
-    PICTOR_NODISCARD const std::chrono::system_clock::time_point &asDatetime() const {
+    NODISCARD const std::chrono::system_clock::time_point &asDatetime() const {
         return std::get<std::chrono::system_clock::time_point>(Data);
     }
 
-    PICTOR_NODISCARD const SerdeArray &asArray() const {
+    NODISCARD const SerdeArray &asArray() const {
         return *std::get<std::unique_ptr<SerdeArray> >(Data);
     }
 
@@ -502,7 +503,7 @@ public:
         return *std::get<std::unique_ptr<SerdeArray> >(Data);
     }
 
-    PICTOR_NODISCARD const SerdeObject &asObject() const {
+    NODISCARD const SerdeObject &asObject() const {
         return *std::get<std::unique_ptr<SerdeObject> >(Data);
     }
 
@@ -511,7 +512,7 @@ public:
     }
 
     // ---------- 便捷访问 ----------
-    PICTOR_NODISCARD const SerdeADT *find(infra::compat::string_view Key) const {
+    NODISCARD const SerdeADT *find(infra::compat::string_view Key) const {
         if (!isObject())
             return nullptr;
         for (const auto &[K, V]: asObject())
@@ -536,12 +537,12 @@ public:
         return *Metadata;
     }
 
-    PICTOR_NODISCARD const SerdeMetadata &metadata() const {
+    NODISCARD const SerdeMetadata &metadata() const {
         static const SerdeMetadata Empty{};
         return Metadata ? *Metadata : Empty;
     }
 
-    PICTOR_NODISCARD bool hasMetadata() const {
+    NODISCARD bool hasMetadata() const {
         return Metadata != nullptr;
     }
 
@@ -633,80 +634,80 @@ public:
     ~SerdeADT() = default;
 
     // ---------- 类型判断（恒为 false） ----------
-    PICTOR_NODISCARD bool isNull() const {
+    NODISCARD bool isNull() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isBool() const {
+    NODISCARD bool isBool() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isInt() const {
+    NODISCARD bool isInt() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isUint() const {
+    NODISCARD bool isUint() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isDouble() const {
+    NODISCARD bool isDouble() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isNumber() const {
+    NODISCARD bool isNumber() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isString() const {
+    NODISCARD bool isString() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isBinary() const {
+    NODISCARD bool isBinary() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isDatetime() const {
+    NODISCARD bool isDatetime() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isArray() const {
+    NODISCARD bool isArray() const {
         return false;
     }
 
-    PICTOR_NODISCARD bool isObject() const {
+    NODISCARD bool isObject() const {
         return false;
     }
 
     // ---------- 取值（无存储可用，一律抛错） ----------
-    PICTOR_NODISCARD bool asBool() const {
+    NODISCARD bool asBool() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD std::int64_t asInt() const {
+    NODISCARD std::int64_t asInt() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD std::uint64_t asUint() const {
+    NODISCARD std::uint64_t asUint() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD double asDouble() const {
+    NODISCARD double asDouble() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD const std::string &asString() const {
+    NODISCARD const std::string &asString() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD const SerdeBinary &asBinary() const {
+    NODISCARD const SerdeBinary &asBinary() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD const std::chrono::system_clock::time_point &asDatetime() const {
+    NODISCARD const std::chrono::system_clock::time_point &asDatetime() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD const SerdeArray &asArray() const {
+    NODISCARD const SerdeArray &asArray() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
@@ -714,7 +715,7 @@ public:
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD const SerdeObject &asObject() const {
+    NODISCARD const SerdeObject &asObject() const {
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
@@ -723,7 +724,7 @@ public:
     }
 
     // ---------- 便捷访问 ----------
-    PICTOR_NODISCARD const SerdeADT *find(infra::compat::string_view Key) const {
+    NODISCARD const SerdeADT *find(infra::compat::string_view Key) const {
         (void) Key;
         return nullptr;
     }
@@ -738,12 +739,12 @@ public:
         throw std::logic_error("SerdeADT requires C++17 (serde 层在 C++11 下优雅降级)");
     }
 
-    PICTOR_NODISCARD const SerdeMetadata &metadata() const {
+    NODISCARD const SerdeMetadata &metadata() const {
         static const SerdeMetadata Empty{};
         return Empty;
     }
 
-    PICTOR_NODISCARD bool hasMetadata() const {
+    NODISCARD bool hasMetadata() const {
         return false;
     }
 };
