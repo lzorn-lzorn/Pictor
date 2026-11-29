@@ -39,7 +39,7 @@
  *   哈希        infra::hash :: fnv1a64/foldCaseAscii/TransparentHash
  *               + std::hash<U8String/U8StringView/FixedString/InternedString> 特化
  *   数值        infra::parse :: parseInt/parseUInt/parseFloat/appendInt/appendFloat/
- *               toString(任意进制 2..36, 失败返回 compat::Optional 空值)
+ *               toString(任意进制 2..36, 失败返回 std::optional 空值)
  *   驻留        InternTable :: internOrFind/find/internBulk/getViewOf/
  *               dump/load(槽号稳定序列化) + getGlobalInternTable()
  *   1. 接口参数一律用视图(U8StringView), 返回优先视图; 拥有权显式物化

@@ -21,8 +21,8 @@
 #define PICTOR_FLATHASHTABLE_H
 
 #include <infra/common/SIMDControlByte.hpp>
-#include <infra/common/VersionCompatibility.hpp>
-#include <infra/containers/detail/HashTableDetail.hpp>
+#include <infra/common/Exception.hpp>
+#include <infra/containers/detail/HashTableCommon.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +34,15 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <memory>
+#include <bit>
+#include <utility>
+#include <type_traits>
+#include <functional>
+#include <limits>
+#include <stdexcept>
+#include <cstddef>
+#include <algorithm>
 
 template<
     typename Key,
@@ -56,9 +65,6 @@ class FlatHashTable {
     using PropagateOnCopyAssignment = typename SlotAllocTraits::propagate_on_container_copy_assignment;
     using PropagateOnMoveAssignment = typename SlotAllocTraits::propagate_on_container_move_assignment;
     using PropagateOnSwap           = typename SlotAllocTraits::propagate_on_container_swap;
-    // 拷贝赋值策略：分配器传播或恒等时可直接拷贝构造再交换（强异常保证）。
-    using CopyAssignPolicy          = std::integral_constant<bool,
-        PropagateOnCopyAssignment::value || SlotAllocTraits::is_always_equal::value>;
 
     static constexpr size_t GroupSize = SIMDControlByte::GroupSize; // 16
     using MaskType                    = SIMDControlByte::MaskType;
@@ -90,9 +96,9 @@ public:
         template<bool>
         friend class Iterator;
 
-        using OwnerPtr = infra::compat::conditional_t<IsConst, const FlatHashTable *, FlatHashTable *>;
-        using SlotPtr  = infra::compat::conditional_t<IsConst, const SlotPair *, SlotPair *>;
-        using ValuePtr = infra::compat::conditional_t<IsConst, const value_type *, value_type *>;
+        using OwnerPtr = std::conditional_t<IsConst, const FlatHashTable *, FlatHashTable *>;
+        using SlotPtr  = std::conditional_t<IsConst, const SlotPair *, SlotPair *>;
+        using ValuePtr = std::conditional_t<IsConst, const value_type *, value_type *>;
 
         OwnerPtr Owner  = nullptr;
         SlotPtr Current = nullptr;
@@ -103,7 +109,7 @@ public:
         }
 
         void skipEmptyForward() noexcept {
-            if (!Owner->Slots) UNLIKELY {
+            if (!Owner->Slots) [[unlikely]] {
                 return;
             }
             const SlotPtr End = Owner->Slots + Owner->BucketCount;
@@ -114,7 +120,7 @@ public:
         }
 
         void skipEmptyBackward() noexcept {
-            if (!Owner->Slots) UNLIKELY {
+            if (!Owner->Slots) [[unlikely]] {
                 return;
             }
             while (Current != Owner->Slots &&
@@ -128,12 +134,13 @@ public:
         using iterator_concept  = std::bidirectional_iterator_tag;
         using value_type        = typename FlatHashTable::value_type;
         using difference_type   = typename FlatHashTable::difference_type;
-        using pointer           = infra::compat::conditional_t<IsConst, const value_type *, value_type *>;
-        using reference         = infra::compat::conditional_t<IsConst, const value_type &, value_type &>;
+        using pointer           = std::conditional_t<IsConst, const value_type *, value_type *>;
+        using reference         = std::conditional_t<IsConst, const value_type &, value_type &>;
 
         Iterator() = default;
 
-        template<bool OtherConst, infra::compat::enable_if_t<IsConst && !OtherConst, int> = 0>
+        template<bool OtherConst>
+            requires (IsConst && !OtherConst)
         Iterator(const Iterator<OtherConst> &Other) noexcept
             : Owner(Other.Owner),
               Current(Other.Current) {
@@ -195,9 +202,9 @@ public:
         template<bool>
         friend class LocalIterator;
 
-        using OwnerPtr = infra::compat::conditional_t<IsConst, const FlatHashTable *, FlatHashTable *>;
-        using SlotPtr  = infra::compat::conditional_t<IsConst, const SlotPair *, SlotPair *>;
-        using ValuePtr = infra::compat::conditional_t<IsConst, const value_type *, value_type *>;
+        using OwnerPtr = std::conditional_t<IsConst, const FlatHashTable *, FlatHashTable *>;
+        using SlotPtr  = std::conditional_t<IsConst, const SlotPair *, SlotPair *>;
+        using ValuePtr = std::conditional_t<IsConst, const value_type *, value_type *>;
 
         OwnerPtr Owner        = nullptr;
         SlotPtr Current       = nullptr;
@@ -210,7 +217,7 @@ public:
         }
 
         void advanceToMatch() noexcept {
-            if (!Owner->Slots) UNLIKELY {
+            if (!Owner->Slots) [[unlikely]] {
                 return;
             }
             const SlotPtr End = Owner->Slots + Owner->BucketCount;
@@ -228,12 +235,13 @@ public:
         using iterator_concept  = std::forward_iterator_tag;
         using value_type        = typename FlatHashTable::value_type;
         using difference_type   = typename FlatHashTable::difference_type;
-        using pointer           = infra::compat::conditional_t<IsConst, const value_type *, value_type *>;
-        using reference         = infra::compat::conditional_t<IsConst, const value_type &, value_type &>;
+        using pointer           = std::conditional_t<IsConst, const value_type *, value_type *>;
+        using reference         = std::conditional_t<IsConst, const value_type &, value_type &>;
 
         LocalIterator() = default;
 
-        template<bool OtherConst, infra::compat::enable_if_t<IsConst && !OtherConst, int> = 0>
+        template<bool OtherConst>
+            requires (IsConst && !OtherConst)
         LocalIterator(const LocalIterator<OtherConst> &Other) noexcept
             : Owner(Other.Owner),
               Current(Other.Current),
@@ -314,7 +322,7 @@ public:
         if (this == &Other) {
             return *this;
         }
-        copyAssignImpl(Other, CopyAssignPolicy());
+        copyAssignImpl(Other);
         return *this;
     }
 
@@ -325,7 +333,9 @@ public:
             deallocateStorage();
             Hasher = std::move(Other.Hasher);
             Equal  = std::move(Other.Equal);
-            moveAssignAlloc(std::move(Other), PropagateOnMoveAssignment());
+            if constexpr (PropagateOnMoveAssignment::value) {
+                Alloc = std::move(Other.Alloc);
+            }
             stealFrom(std::move(Other));
         }
         return *this;
@@ -385,15 +395,15 @@ public:
     }
 
     // ------------------------------------------------------------- 容量
-    NODISCARD bool empty() const noexcept {
+    [[nodiscard]] bool empty() const noexcept {
         return ElementCount == 0;
     }
 
-    NODISCARD size_type size() const noexcept {
+    [[nodiscard]] size_type size() const noexcept {
         return ElementCount;
     }
 
-    NODISCARD size_type getMaxSize() const noexcept {
+    [[nodiscard]] size_type getMaxSize() const noexcept {
         return SlotAllocTraits::max_size(SlotAllocator{Alloc});
     }
 
@@ -418,7 +428,8 @@ public:
         return tryEmplace(Value.first, std::move(Value.second));
     }
 
-    template<typename P, infra::compat::enable_if_t<std::is_constructible<value_type, P &&>::value, int> = 0>
+    template<typename P>
+        requires std::is_constructible_v<value_type, P &&>
     std::pair<iterator, bool> insert(P &&Value) {
         value_type Tmp(std::forward<P>(Value));
         return tryEmplace(Tmp.first, std::move(Tmp.second));
@@ -443,8 +454,7 @@ public:
 
     template<typename M>
     std::pair<iterator, bool> insertOrAssign(const key_type &KeyValue, M &&Obj) {
-        iterator It = find(KeyValue);
-        if (It != end()) {
+        if (iterator It = find(KeyValue); It != end()) {
             It->second = std::forward<M>(Obj);
             return {It, false};
         }
@@ -453,8 +463,7 @@ public:
 
     template<typename M>
     std::pair<iterator, bool> insertOrAssign(key_type &&KeyValue, M &&Obj) {
-        iterator It = find(KeyValue);
-        if (It != end()) {
+        if (iterator It = find(KeyValue); It != end()) {
             It->second = std::forward<M>(Obj);
             return {It, false};
         }
@@ -462,7 +471,7 @@ public:
     }
 
     iterator erase(const_iterator Pos) {
-        if (Pos == cend()) UNLIKELY {
+        if (Pos == cend()) [[unlikely]] {
             return end();
         }
         const auto Slot = static_cast<size_type>(Pos.Current - Slots);
@@ -474,7 +483,7 @@ public:
 
     size_type erase(const key_type &KeyValue) {
         SlotPair *Found = findSlot(KeyValue);
-        if (!Found) UNLIKELY {
+        if (!Found) [[unlikely]] {
             return 0;
         }
         eraseSlot(static_cast<size_type>(Found - Slots));
@@ -485,7 +494,7 @@ public:
     // 都不受影响，因此每次删除都命中区间内原本的元素。
     iterator erase(const_iterator First, const_iterator Last) {
         // 空区间（包括移动后空表上的 begin()==end()）直接返回，避免空指针减法。
-        if (First == Last) UNLIKELY {
+        if (First == Last) [[unlikely]] {
             return iterator(this, const_cast<SlotPair *>(Last.Current));
         }
         const auto FirstPos = static_cast<size_type>(First.Current - Slots);
@@ -505,7 +514,9 @@ public:
         using std::swap;
         swap(Hasher, Other.Hasher);
         swap(Equal, Other.Equal);
-        swapAlloc(Other, PropagateOnSwap());
+        if constexpr (PropagateOnSwap::value) {
+            swap(Alloc, Other.Alloc);
+        }
         swap(Slots, Other.Slots);
         swap(Groups, Other.Groups);
         swap(BucketCount, Other.BucketCount);
@@ -525,22 +536,22 @@ public:
         return Found ? const_iterator(this, Found) : cend();
     }
 
-    NODISCARD bool contains(const key_type &KeyValue) const {
+    [[nodiscard]] bool contains(const key_type &KeyValue) const {
         return findSlot(KeyValue) != nullptr;
     }
 
     mapped_type &at(const key_type &KeyValue) {
         SlotPair *Found = findSlot(KeyValue);
-        if (!Found) UNLIKELY {
-            throw std::out_of_range("FlatHashTable::at");
+        if (!Found) [[unlikely]] {
+            throwOutOfRangeException("FlatHashTable::at");
         }
         return Found->second;
     }
 
     const mapped_type &at(const key_type &KeyValue) const {
         const SlotPair *Found = findSlot(KeyValue);
-        if (!Found) UNLIKELY {
-            throw std::out_of_range("FlatHashTable::at");
+        if (!Found) [[unlikely]] {
+            throwOutOfRangeException("FlatHashTable::at");
         }
         return Found->second;
     }
@@ -554,19 +565,19 @@ public:
     }
 
     // ---------------------------------------------------------- 哈希策略
-    NODISCARD float getLoadFactor() const noexcept {
+    [[nodiscard]] float getLoadFactor() const noexcept {
         return BucketCount
                    ? static_cast<float>(ElementCount) / static_cast<float>(BucketCount)
                    : 0.f;
     }
 
-    NODISCARD float getMaxLoadFactor() const noexcept {
+    [[nodiscard]] float getMaxLoadFactor() const noexcept {
         return MaxLoadFactor;
     }
 
     void setMaxLoadFactor(float ML) {
-        if (!(ML > 0.f && ML <= 1.f)) UNLIKELY {
-            throw std::out_of_range("FlatHashTable::setMaxLoadFactor");
+        if (!(ML > 0.f && ML <= 1.f)) [[unlikely]] {
+            throwOutOfRangeException("FlatHashTable::setMaxLoadFactor");
         }
         MaxLoadFactor = ML;
         updateGrowthThreshold();
@@ -585,19 +596,19 @@ public:
         rehash(static_cast<size_type>(static_cast<double>(Count) / MaxLoadFactor) + 1);
     }
 
-    NODISCARD size_type getBucketCount() const noexcept {
+    [[nodiscard]] size_type getBucketCount() const noexcept {
         return BucketCount;
     }
 
-    NODISCARD size_type getMaxBucketCount() const noexcept {
+    [[nodiscard]] size_type getMaxBucketCount() const noexcept {
         return size_type{1} << (std::numeric_limits<size_type>::digits - 1);
     }
 
-    NODISCARD size_type getBucket(const key_type &KeyValue) const {
+    [[nodiscard]] size_type getBucket(const key_type &KeyValue) const {
         return hashKey(KeyValue) & (BucketCount - 1);
     }
 
-    NODISCARD size_type getBucketSize(size_type N) const {
+    [[nodiscard]] size_type getBucketSize(size_type N) const {
         size_type Count = 0;
         for (size_type I = 0; I < BucketCount; ++I) {
             if (isOccupiedSlot(I) && homeOfSlot(I) == N) {
@@ -635,15 +646,15 @@ public:
         return end(N);
     }
 
-    NODISCARD hasher getHasher() const {
+    [[nodiscard]] hasher getHasher() const {
         return Hasher;
     }
 
-    NODISCARD key_equal getKeyEqual() const {
+    [[nodiscard]] key_equal getKeyEqual() const {
         return Equal;
     }
 
-    NODISCARD allocator_type getAllocator() const noexcept {
+    [[nodiscard]] allocator_type getAllocator() const noexcept {
         return Alloc;
     }
 
@@ -652,30 +663,33 @@ private:
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
     // <infra/containers/detail/HashTableDetail.hpp>（infra::hashtable_detail）。
 
-    NODISCARD size_type hashKey(const key_type &KeyValue) const {
+    [[nodiscard]] size_type hashKey(const key_type &KeyValue) const {
         return infra::hashtable_detail::mixHash(Hasher(KeyValue));
     }
 
-    NODISCARD bool isOccupiedSlot(size_type I) const noexcept {
+    [[nodiscard]] bool isOccupiedSlot(size_type I) const noexcept {
         return Groups[I / GroupSize].get(I % GroupSize) != SIMDControlByte::EmptyByte;
     }
 
-    NODISCARD size_type homeOfSlot(size_type I) const {
+    [[nodiscard]] size_type homeOfSlot(size_type I) const {
         return hashKey(Slots[I].first) & (BucketCount - 1);
     }
 
     // ------------------------------------------------------------ 分配
     // 分配槽位数组（值在插入时惰性原地构造）与控制字节组；二者均来自用户分配器。
-    void allocateStorage(size_type Count) {
+    void allocateStorage(size_type Count) noexcept(!GHasExceptionsFeature) {
         BucketCount                = infra::hashtable_detail::roundupPowerOfTwo(Count);
         const size_type GroupCount = BucketCount / GroupSize;
 
         SlotAllocator SA{Alloc};
         GroupAllocator GA{Alloc};
 
-        SlotPair *NewSlots         = SlotAllocTraits::allocate(SA, BucketCount);
+        SlotPair *NewSlots         = nullptr;
         SIMDControlByte *NewGroups = nullptr;
+
+#if HAS_EXCEPTIONS
         try {
+            NewSlots = SlotAllocTraits::allocate(SA, BucketCount);
             NewGroups = GroupAllocTraits::allocate(GA, GroupCount);
             for (size_type I = 0; I < GroupCount; ++I) {
                 GroupAllocTraits::construct(GA, NewGroups + I); // 默认构造 => 空
@@ -685,9 +699,28 @@ private:
             if (NewGroups) {
                 GroupAllocTraits::deallocate(GA, NewGroups, GroupCount);
             }
-            SlotAllocTraits::deallocate(SA, NewSlots, BucketCount);
+            if (NewSlots) {
+                SlotAllocTraits::deallocate(SA, NewSlots, BucketCount);
+            }
             throw;
         }
+#else
+        // 无异常模式: 分配失败即终止(构造阶段没有可恢复路径)。
+        static_assert(std::is_nothrow_default_constructible_v<SIMDControlByte>);
+
+        NewSlots = tryAllocate(SA, BucketCount);
+        if (!NewSlots) {
+            throwBadAllocException();
+        }
+        NewGroups = tryAllocate(GA, GroupCount);
+        if (!NewGroups) {
+            SlotAllocTraits::deallocate(SA, NewSlots, BucketCount);
+            throwBadAllocException();
+        }
+        for (size_type I = 0; I < GroupCount; ++I) {
+            GroupAllocTraits::construct(GA, NewGroups + I);
+        }
+#endif
 
         Slots  = NewSlots;
         Groups = NewGroups;
@@ -741,41 +774,29 @@ private:
         SlotAllocTraits::destroy(SA, Slots + Slot);
     }
 
-    // 分配器传播策略（C++11 标签分派替代 if constexpr） ------------------
-    void copyAssignImpl(const FlatHashTable &Other, std::true_type) {
-        // 分配器传播或恒等：直接拷贝构造再交换（强异常保证）。
-        FlatHashTable Tmp(Other);
-        swap(Tmp);
+    // 分配器传播策略（经 if constexpr 编译期分派） ------------------
+    void copyAssignImpl(const FlatHashTable &Other) {
+        if constexpr (PropagateOnCopyAssignment::value || SlotAllocTraits::is_always_equal::value) {
+            // 分配器传播或恒等：直接拷贝构造再交换（强异常保证）。
+            FlatHashTable Tmp(Other);
+            swap(Tmp);
+        }
+        else {
+            // 保留自身分配器；把 Other 的策略与元素拷贝进临时对象。
+            FlatHashTable Tmp(0, Other.Hasher, Other.Equal, Alloc);
+            Tmp.copyFrom(Other);
+            swap(Tmp);
+        }
     }
-
-    void copyAssignImpl(const FlatHashTable &Other, std::false_type) {
-        // 保留自身分配器；把 Other 的策略与元素拷贝进临时对象。
-        FlatHashTable Tmp(0, Other.Hasher, Other.Equal, Alloc);
-        Tmp.copyFrom(Other);
-        swap(Tmp);
-    }
-
-    void moveAssignAlloc(FlatHashTable &&Other, std::true_type) {
-        Alloc = std::move(Other.Alloc);
-    }
-
-    void moveAssignAlloc(FlatHashTable &&, std::false_type) {}
-
-    void swapAlloc(FlatHashTable &Other, std::true_type) {
-        using std::swap;
-        swap(Alloc, Other.Alloc);
-    }
-
-    void swapAlloc(FlatHashTable &, std::false_type) {}
 
     // 查找/插入 --------------------------------------------------------------
     SlotPair *findSlot(const key_type &KeyValue) const {
         // 移动后（BucketCount == 0）表为合法空状态：所有查询都应等价于空表。
-        if (BucketCount == 0) UNLIKELY {
+        if (BucketCount == 0) [[unlikely]] {
             return nullptr;
         }
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = infra::hashtable_detail::fingerprintOf(H);
+        const auto FP              = infra::hashtable_detail::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -783,20 +804,20 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             const SIMDControlByte &G = Groups[Group];
-            const MaskType Tail      = infra::hashtable_detail::tailMask(Start);
+            const MaskType Tail      = infra::hashtable_detail::getTailMask(Start);
 
             // 指纹匹配即意味着槽位被占用，因此无需判空。
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
-                const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(Match));
+                const auto Bit       = static_cast<size_t>(std::countr_zero(Match));
                 const size_type Slot = Group * GroupSize + Bit;
-                if (Equal(Slots[Slot].first, KeyValue)) LIKELY {
+                if (Equal(Slots[Slot].first, KeyValue)) [[likely]] {
                     return Slots + Slot;
                 }
                 Match &= static_cast<MaskType>(Match - 1);
             }
 
-            if (G.matchEmpty() & Tail) UNLIKELY {
+            if (G.matchEmpty() & Tail) [[unlikely]] {
                 break;
             }
 
@@ -807,9 +828,9 @@ private:
     }
 
     template<typename K, typename... Args>
-    std::pair<iterator, bool> tryEmplaceImpl(K &&KeyValue, Args &&... Args_) {
+    std::pair<iterator, bool> tryEmplaceImpl(K &&KeyValue, Args &&... Args_) noexcept(!GHasExceptionsFeature) {
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = infra::hashtable_detail::fingerprintOf(H);
+        const auto FP              = infra::hashtable_detail::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -817,11 +838,11 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             SIMDControlByte &G  = Groups[Group];
-            const MaskType Tail = infra::hashtable_detail::tailMask(Start);
+            const MaskType Tail = infra::hashtable_detail::getTailMask(Start);
 
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
-                const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(Match));
+                const auto Bit       = static_cast<size_t>(std::countr_zero(Match));
                 const size_type Slot = Group * GroupSize + Bit;
                 if (Equal(Slots[Slot].first, KeyValue)) {
                     return {iterator{this, Slots + Slot}, false};
@@ -831,7 +852,7 @@ private:
 
             const MaskType EmptyMask = G.matchEmpty() & Tail;
             if (EmptyMask) {
-                const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(EmptyMask));
+                const auto Bit       = static_cast<size_t>(std::countr_zero(EmptyMask));
                 const size_type Slot = Group * GroupSize + Bit;
                 constructSlot(Slot, std::forward<K>(KeyValue), std::forward<Args>(Args_)...);
                 G.set(Bit, FP);
@@ -842,7 +863,7 @@ private:
             Group = (Group + 1) & (GroupCount - 1);
             Start = 0;
         }
-        throw std::overflow_error("FlatHashTable: no empty slot");
+        throwOverFlowException("FlatHashTable: no empty slot");
     }
 
     // --------------------------------------------------------------- 删除
@@ -858,27 +879,30 @@ private:
             const size_type Home = JH & Mask;
             if (((I - Home) & Mask) < ((J - Home) & Mask)) {
                 Slots[I] = std::move_if_noexcept(Slots[J]);
-                Groups[infra::hashtable_detail::groupIndexOf(I)].set(infra::hashtable_detail::slotInGroup(I), infra::hashtable_detail::fingerprintOf(JH));
+                Groups[infra::hashtable_detail::getGroupIndexOf(I)].set(infra::hashtable_detail::getSlotInGroup(I), infra::hashtable_detail::getFingerprintOf(JH));
                 I = J;
             }
             J = (J + 1) & Mask;
         }
         destroySlot(I);
-        Groups[infra::hashtable_detail::groupIndexOf(I)].set(infra::hashtable_detail::slotInGroup(I), SIMDControlByte::EmptyByte);
+        Groups[infra::hashtable_detail::getGroupIndexOf(I)].set(infra::hashtable_detail::getSlotInGroup(I), SIMDControlByte::EmptyByte);
         --ElementCount;
     }
 
     // ---------------------------------------------------------------- 重哈希
-    void rehashImpl(size_type NewBucketCount) {
+    void rehashImpl(size_type NewBucketCount) noexcept(!GHasExceptionsFeature) {
         NewBucketCount                = infra::hashtable_detail::roundupPowerOfTwo(NewBucketCount);
         const size_type NewGroupCount = NewBucketCount / GroupSize;
 
         SlotAllocator SA{Alloc};
         GroupAllocator GA{Alloc};
 
-        SlotPair *NewSlots         = SlotAllocTraits::allocate(SA, NewBucketCount);
-        SIMDControlByte *NewGroups = nullptr;
+        SlotPair *NewSlots            = nullptr;
+        SIMDControlByte *NewGroups    = nullptr;
+
+#if HAS_EXCEPTIONS
         try {
+            NewSlots = SlotAllocTraits::allocate(SA, NewBucketCount);
             NewGroups = GroupAllocTraits::allocate(GA, NewGroupCount);
             for (size_type I = 0; I < NewGroupCount; ++I) {
                 GroupAllocTraits::construct(GA, NewGroups + I);
@@ -888,7 +912,9 @@ private:
             if (NewGroups) {
                 GroupAllocTraits::deallocate(GA, NewGroups, NewGroupCount);
             }
-            SlotAllocTraits::deallocate(SA, NewSlots, NewBucketCount);
+            if (NewSlots) {
+                SlotAllocTraits::deallocate(SA, NewSlots, NewBucketCount);
+            }
             throw;
         }
 
@@ -904,7 +930,7 @@ private:
                     S = (S + 1) & NewMask;
                 }
                 SlotAllocTraits::construct(SA, NewSlots + S, std::move_if_noexcept(Slots[I]));
-                NewGroups[S / GroupSize].set(S % GroupSize, infra::hashtable_detail::fingerprintOf(H));
+                NewGroups[S / GroupSize].set(S % GroupSize, infra::hashtable_detail::getFingerprintOf(H));
             }
         }
         catch (...) {
@@ -921,6 +947,41 @@ private:
             SlotAllocTraits::deallocate(SA, NewSlots, NewBucketCount);
             throw;
         }
+#else
+        // 无异常模式：所有可能失败的依赖必须在编译期 nothrow。
+        static_assert(std::is_nothrow_invocable_v<Hash &, const Key &>,
+                      "rehash requires noexcept hashKey when exceptions are disabled");
+        static_assert(std::is_nothrow_default_constructible_v<SIMDControlByte>);
+
+        size_type ConstructedGroups = 0;
+
+        NewSlots = tryAllocate(SA, NewBucketCount);
+        if (!NewSlots) {
+            throwBadAllocException();
+        }
+        NewGroups = tryAllocate(GA, NewGroupCount);
+        if (!NewGroups) {
+            SlotAllocTraits::deallocate(SA, NewSlots, NewBucketCount);
+            throwBadAllocException();
+        }
+        for (; ConstructedGroups < NewGroupCount; ++ConstructedGroups) {
+            GroupAllocTraits::construct(GA, NewGroups + ConstructedGroups);
+        }
+
+        const size_type NewMask = NewBucketCount - 1;
+        for (size_type I = 0; I < BucketCount; ++I) {
+            if (!isOccupiedSlot(I)) {
+                continue;
+            }
+            const size_type H = hashKey(Slots[I].first); // static_assert 已保证 nothrow
+            size_type S       = H & NewMask;
+            while (NewGroups[S / GroupSize].get(S % GroupSize) != SIMDControlByte::EmptyByte) {
+                S = (S + 1) & NewMask;
+            }
+            SlotAllocTraits::construct(SA, NewSlots + S, std::move_if_noexcept(Slots[I]));
+            NewGroups[S / GroupSize].set(S % GroupSize, infra::hashtable_detail::getFingerprintOf(H));
+        }
+#endif
 
         // 提交：销毁旧值、交换数组、释放旧存储。
         SlotPair *OldSlots            = Slots;
@@ -947,7 +1008,7 @@ private:
     }
 
     void ensureCapacityForInsert() {
-        if (ElementCount + 1 > GrowthThreshold) UNLIKELY {
+        if (ElementCount + 1 > GrowthThreshold) [[unlikely]] {
             rehashImpl(BucketCount >= (std::numeric_limits<size_type>::max() >> 1)
                            ? BucketCount
                            : BucketCount * 2);
@@ -956,8 +1017,12 @@ private:
 
     // ------------------------------------------------------------- 所有权
     void copyFrom(const FlatHashTable &Other) {
+#if !HAS_EXCEPTIONS
+        static_assert(std::is_nothrow_invocable_v<Hash &, const Key &>,
+                      "copyFrom requires noexcept hashKey when exceptions are disabled");
+#endif
         allocateStorage(Other.BucketCount == 0 ? 16 : Other.BucketCount);
-        try {
+        PICTOR_TRY {
             SlotAllocator SA{Alloc};
             for (size_type I = 0; I < Other.BucketCount; ++I) {
                 if (!Other.isOccupiedSlot(I)) {
@@ -969,14 +1034,14 @@ private:
                     Slot = (Slot + 1) & (BucketCount - 1);
                 }
                 SlotAllocTraits::construct(SA, Slots + Slot, Other.Slots[I]);
-                Groups[infra::hashtable_detail::groupIndexOf(Slot)].set(infra::hashtable_detail::slotInGroup(Slot), infra::hashtable_detail::fingerprintOf(H));
+                Groups[infra::hashtable_detail::getGroupIndexOf(Slot)].set(infra::hashtable_detail::getSlotInGroup(Slot), infra::hashtable_detail::getFingerprintOf(H));
                 ++ElementCount;
             }
         }
-        catch (...) {
+        PICTOR_CATCH_ALL {
             clear();
             deallocateStorage();
-            throw;
+            PICTOR_RETHROW;
         }
     }
 

@@ -15,12 +15,12 @@
  * 数据: unicode_data 重表(见 unicode_tables/), 单 TU 冷数据。
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/StringView.hpp>
 #include <infra/string/detail/Unicode.hpp>
@@ -186,7 +186,8 @@ inline BasicString<CharType> normalize(BasicStringView<CharType> View, ENormaliz
     std::vector<char32_t> Buffer;
     Buffer.reserve(View.size());
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
         normalize_detail::decompose(CodePoint, Compatible, &Buffer);
         P = unicode::Advance<CharType>::next(P, End);
@@ -197,15 +198,15 @@ inline BasicString<CharType> normalize(BasicStringView<CharType> View, ENormaliz
     }
     // 精确容量后编码回 CharType
     std::size_t UnitTotal = 0;
-    for (char32_t & I : Buffer) {
+    for (const char32_t CodePoint : Buffer) {
         CharType EncodeBuffer[4];
-        UnitTotal += unicode::Encoder<CharType>::encode(I, EncodeBuffer);
+        UnitTotal += unicode::Encoder<CharType>::encode(CodePoint, EncodeBuffer);
     }
     BasicString<CharType> Result;
     Result.reserve(UnitTotal);
-    for (char32_t & I : Buffer) {
+    for (const char32_t CodePoint : Buffer) {
         CharType EncodeBuffer[4];
-        const std::uint32_t Units = unicode::Encoder<CharType>::encode(I, EncodeBuffer);
+        const std::uint32_t Units = unicode::Encoder<CharType>::encode(CodePoint, EncodeBuffer);
         Result.append(EncodeBuffer, Units);
     }
     return Result;

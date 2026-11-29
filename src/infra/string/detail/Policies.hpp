@@ -19,9 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <type_traits>
-
-#include <infra/common/VersionCompatibility.hpp>
 
 namespace infra{
 // ---------------------------------------------------------------------------
@@ -47,8 +46,8 @@ struct SingleThreadedRefCount {
  */
 template<typename RefCountMode>
 struct CopyOnWrite {
-    static_assert(std::is_same<RefCountMode, ThreadSafeRefCount>::value ||
-                  std::is_same<RefCountMode, SingleThreadedRefCount>::value,
+    static_assert(std::is_same_v<RefCountMode, ThreadSafeRefCount> ||
+                  std::is_same_v<RefCountMode, SingleThreadedRefCount>,
                   "CopyOnWrite: 引用计数模式必须是 ThreadSafeRefCount 或 SingleThreadedRefCount");
 };
 
@@ -65,8 +64,7 @@ struct DisableSso {
  * @tparam T 被搬迁的元素类型
  */
 template<typename T>
-struct IsTriviallyRelocatable : std::is_trivially_copyable<T> {
-};
+inline constexpr bool IsTriviallyRelocatable = std::is_trivially_copyable_v<T>;
 
 template<typename CharType, typename CowPolicy, typename SsoPolicy>
 class BasicString;
@@ -77,48 +75,38 @@ namespace string_detail{
 // ---------------------------------------------------------------------------
 
 template<typename CowPolicy>
-struct IsCowPolicy : std::false_type {
-};
+inline constexpr bool IsCowPolicy = false;
 
 template<typename RefCountMode>
-struct IsCowPolicy<CopyOnWrite<RefCountMode> > : std::true_type {
-};
+inline constexpr bool IsCowPolicy<CopyOnWrite<RefCountMode> > = true;
 
 template<typename RefCountMode>
-struct IsThreadSafeRefCount : std::false_type {
-};
+inline constexpr bool IsThreadSafeRefCount = false;
 
 template<>
-struct IsThreadSafeRefCount<ThreadSafeRefCount> : std::true_type {
-};
+inline constexpr bool IsThreadSafeRefCount<ThreadSafeRefCount> = true;
 
 template<typename SsoPolicy>
-struct IsSsoEnabled : std::true_type {
-};
+inline constexpr bool IsSsoEnabled = true;
 
 template<>
-struct IsSsoEnabled<DisableSso> : std::false_type {
-};
+inline constexpr bool IsSsoEnabled<DisableSso> = false;
 
 // ---------------------------------------------------------------------------
 // 支持的字符类型
 // ---------------------------------------------------------------------------
 
 template<typename CharType>
-struct IsSupportedCharType : std::false_type {
-};
+inline constexpr bool IsSupportedCharType = false;
 
 template<>
-struct IsSupportedCharType<char> : std::true_type {
-};
+inline constexpr bool IsSupportedCharType<char> = true;
 
 template<>
-struct IsSupportedCharType<char16_t> : std::true_type {
-};
+inline constexpr bool IsSupportedCharType<char16_t> = true;
 
 template<>
-struct IsSupportedCharType<char32_t> : std::true_type {
-};
+inline constexpr bool IsSupportedCharType<char32_t> = true;
 
 // ---------------------------------------------------------------------------
 // SSO 容量: 24 字节联合 = 内容 K 单元 + 空终止 1 单元 + 长度字节 + 标志字节
@@ -131,19 +119,13 @@ struct SsoCapacityOf;
 
 template<typename CharType>
 struct SsoCapacityOf<CharType, true> {
-    static const std::size_t Value = 22u / sizeof(CharType) - 1u;
+    static constexpr std::size_t Value = 22u / sizeof(CharType) - 1u;
 };
 
 template<typename CharType>
 struct SsoCapacityOf<CharType, false> {
-    static const std::size_t Value = 0u;
+    static constexpr std::size_t Value = 0u;
 };
-
-// 按 C++11 规则给出类外定义(被 odr-use 时需要)
-template<typename CharType>
-const std::size_t SsoCapacityOf<CharType, true>::Value;
-template<typename CharType>
-const std::size_t SsoCapacityOf<CharType, false>::Value;
 
 // 堆容量上限: 末字节判别位复用 cap 最高字节(小端) → cap <= 2^56 - 1
 constexpr std::size_t MaxHeapCapacity = (std::size_t(1) << 56) - 1;
@@ -268,8 +250,7 @@ inline std::uint32_t getCowRefCountOf(CowControl<SingleThreadedRefCount> *Contro
 
 // BasicString 任何策略组合下都可 memcpy 搬迁: 对象内不存自指针, 无析构副作用
 template<typename CharType, typename CowPolicy, typename SsoPolicy>
-struct IsTriviallyRelocatable<BasicString<CharType, CowPolicy, SsoPolicy> > : std::true_type {
-};
+inline constexpr bool IsTriviallyRelocatable<BasicString<CharType, CowPolicy, SsoPolicy> > = true;
 } // namespace infra
 
 #endif //PICTOR_INFRA_POLICIES_HPP

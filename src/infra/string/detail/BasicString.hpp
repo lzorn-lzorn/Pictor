@@ -1,4 +1,4 @@
-﻿//
+//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -36,18 +36,21 @@
  * 迭代器失效: 任何非 const 操作(除 operator[]/at 外)都可能使全部失效。
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/Allocator.hpp>
 #include <infra/string/detail/Policies.hpp>
 #include <infra/string/detail/StringView.hpp>
+#include <infra/common/Exception.hpp>
 
 // 大端平台不支持末字节判别技巧
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
@@ -106,7 +109,7 @@ inline void setModeByte(Rep &R, std::uint8_t Flag) noexcept {
  */
 template<typename CharType, typename CowPolicy = UniqueOwnership, typename SsoPolicy = EnableSso>
 class BasicString {
-    static_assert(string_detail::IsSupportedCharType<CharType>::value,
+    static_assert(string_detail::IsSupportedCharType<CharType>,
                   "BasicString: CharType 仅支持 char / char16_t / char32_t");
 
 public:
@@ -123,18 +126,18 @@ public:
     using code_point_range = CodePointRange<CharType>;
 
 private:
-    using IsCow        = string_detail::IsCowPolicy<CowPolicy>;
+    static constexpr bool IsCow               = string_detail::IsCowPolicy<CowPolicy>;
     using RefCountMode = typename string_detail::RefCountModeOf<CowPolicy>::type;
     using CowControl   = string_detail::CowControl<RefCountMode>;
     using CowBlock     = string_detail::CowBlock<RefCountMode>;
 
-    static constexpr bool EnableSSO          = string_detail::IsSsoEnabled<SsoPolicy>::value;
+    static constexpr bool EnableSSO          = string_detail::IsSsoEnabled<SsoPolicy>;
     static constexpr std::size_t SSOCapacity = string_detail::SsoCapacityOf<CharType, EnableSSO>::Value;
     using StorageType = string_detail::StringStorage<CharType, SSOCapacity>;
 
     // ------------------------------------------------------------------ 布局契约
     static_assert(sizeof(StorageType) == 24, "BasicString: 对象必须是 24 字节三态布局");
-    static_assert(std::is_trivially_copyable<StorageType>::value,
+    static_assert(std::is_trivially_copyable_v<StorageType>,
                   "BasicString: 布局必须平凡可复制(swap/搬迁依赖字节交换)");
     static_assert(offsetof(StorageType, Sso) == 0 && offsetof(StorageType, Unique) == 0 && offsetof(StorageType, Cow) ==
                   0,
@@ -160,7 +163,7 @@ private:
     StorageType InnerStorage;
 
     // ------------------------------------------------------------------ 模式与访问
-    NODISCARD string_detail::EStringMode mode() const noexcept {
+    [[nodiscard]] string_detail::EStringMode mode() const noexcept {
         return string_detail::getModeOf(InnerStorage);
     }
 
@@ -172,7 +175,7 @@ private:
         return mode() == string_detail::EStringMode::SSO ? InnerStorage.Sso.Buffer : InnerStorage.Unique.Data;
     }
 
-    NODISCARD size_type getSizeOf() const noexcept {
+    [[nodiscard]] size_type getSizeOf() const noexcept {
         return mode() == string_detail::EStringMode::SSO
                    ? static_cast<size_type>(InnerStorage.Sso.Length)
                    : InnerStorage.Unique.Size;
@@ -187,19 +190,20 @@ private:
         }
     }
 
-    NODISCARD size_type getCapacityImpl(std::false_type) const noexcept {
-        return mode() == string_detail::EStringMode::SSO ? SSOCapacity : InnerStorage.Unique.Capacity;
-    }
-
-    NODISCARD size_type getCapacityImpl(std::true_type) const noexcept {
-        const string_detail::EStringMode M = mode();
-        if (M == string_detail::EStringMode::SSO) {
-            return SSOCapacity;
+    [[nodiscard]] size_type getCapacity() const noexcept {
+        if constexpr (IsCow) {
+            const string_detail::EStringMode M = mode();
+            if (M == string_detail::EStringMode::SSO) {
+                return SSOCapacity;
+            }
+            if (M == string_detail::EStringMode::UniqueHeap) {
+                return InnerStorage.Unique.Capacity; // 防御分支: COW 策略常规下不出现
+            }
+            return getCowControlPtr()->Capacity;
         }
-        if (M == string_detail::EStringMode::UniqueHeap) {
-            return InnerStorage.Unique.Capacity; // 防御分支: COW 策略常规下不出现
+        else {
+            return mode() == string_detail::EStringMode::SSO ? SSOCapacity : InnerStorage.Unique.Capacity;
         }
-        return getCowControlPtr()->Capacity;
     }
 
     static string_detail::UniqueBlock *getUniquePrefixOf(CharType *Data) noexcept {
@@ -226,56 +230,44 @@ private:
 
     // 堆块类型随策略分派: Unique 策略 = 唯一块; COW 策略 = COW 块(初始计数 1)
     CharType *allocateHeap(size_type InCapacity, const AllocatorOps &Ops, bool IsNoThrow) {
-        return allocateHeapImpl(IsCow(), InCapacity, Ops, IsNoThrow);
-    }
-
-    CharType *allocateHeapImpl(std::false_type, size_type InCapacity, const AllocatorOps &Ops, bool IsNoThrow) {
         if (InCapacity > string_detail::MaxHeapCapacity) {
             if (!IsNoThrow) {
                 reportAllocFailure();
             }
             return nullptr;
         }
-        const std::size_t Bytes = sizeof(string_detail::UniqueBlock) + (InCapacity + 1) * sizeof(CharType);
-        void *Raw               = Ops.Allocate(Ops.Self, Bytes, string_detail::BlockAlignment);
-        if (!Raw) {
-            if (!IsNoThrow) {
-                reportAllocFailure();
+        if constexpr (IsCow) {
+            const std::size_t Bytes = sizeof(CowBlock) + (InCapacity + 1) * sizeof(CharType);
+            void *Raw               = Ops.Allocate(Ops.Self, Bytes, string_detail::BlockAlignment);
+            if (!Raw) {
+                if (!IsNoThrow) {
+                    reportAllocFailure();
+                }
+                return nullptr;
             }
-            return nullptr;
+            auto *Prefix = static_cast<CowBlock *>(Raw);
+            std::construct_at(&Prefix->Control, InCapacity);
+            Prefix->Ops = Ops;
+            return reinterpret_cast<CharType *>(Prefix + 1);
         }
-        auto *Prefix = static_cast<string_detail::UniqueBlock *>(Raw);
-        Prefix->Capacity  = InCapacity;
-        Prefix->Ops  = Ops;
-        return reinterpret_cast<CharType *>(Prefix + 1);
+        else {
+            const std::size_t Bytes = sizeof(string_detail::UniqueBlock) + (InCapacity + 1) * sizeof(CharType);
+            void *Raw               = Ops.Allocate(Ops.Self, Bytes, string_detail::BlockAlignment);
+            if (!Raw) {
+                if (!IsNoThrow) {
+                    reportAllocFailure();
+                }
+                return nullptr;
+            }
+            auto *Prefix = static_cast<string_detail::UniqueBlock *>(Raw);
+            Prefix->Capacity = InCapacity;
+            Prefix->Ops      = Ops;
+            return reinterpret_cast<CharType *>(Prefix + 1);
+        }
     }
 
-    CharType *allocateHeapImpl(std::true_type, size_type InCapacity, const AllocatorOps &Ops, bool IsNoThrow) {
-        if (InCapacity > string_detail::MaxHeapCapacity) {
-            if (!IsNoThrow) {
-                reportAllocFailure();
-            }
-            return nullptr;
-        }
-        const std::size_t Bytes = sizeof(CowBlock) + (InCapacity + 1) * sizeof(CharType);
-        void *Raw               = Ops.Allocate(Ops.Self, Bytes, string_detail::BlockAlignment);
-        if (!Raw) {
-            if (!IsNoThrow) {
-                reportAllocFailure();
-            }
-            return nullptr;
-        }
-        auto *Prefix = static_cast<CowBlock *>(Raw);
-        infra::compat::construct_at(&Prefix->Control, InCapacity);
-        Prefix->Ops = Ops;
-        return reinterpret_cast<CharType *>(Prefix + 1);
-    }
-
-    void deallocateHeap(CharType *Data) noexcept {
-        deallocateHeapImpl(IsCow(), Data);
-    }
-
-    void deallocateHeapImpl(std::false_type, CharType *Data) noexcept {
+    // 按唯一块表示回收(与策略无关; COW 策略的防御分支也显式走本路径)
+    void deallocateUniqueRep(CharType *Data) noexcept {
         string_detail::UniqueBlock *Prefix = getUniquePrefixOf(Data);
         const std::size_t Bytes            =
             sizeof(string_detail::UniqueBlock) + (Prefix->Capacity + 1) * sizeof(CharType);
@@ -283,51 +275,44 @@ private:
         Ops.Deallocate(Ops.Self, Prefix, Bytes, string_detail::BlockAlignment);
     }
 
-    void deallocateHeapImpl(std::true_type, CharType *Data) noexcept {
-        CowBlock *Prefix        = getCowPrefixOf(Data);
-        const std::size_t Bytes = sizeof(CowBlock) + (Prefix->Control.Capacity + 1) * sizeof(CharType);
-        const AllocatorOps Ops  = Prefix->Ops;
-        infra::compat::destroy_at(&Prefix->Control);
-        Ops.Deallocate(Ops.Self, Prefix, Bytes, string_detail::BlockAlignment);
+    void deallocateHeap(CharType *Data) noexcept {
+        if constexpr (IsCow) {
+            CowBlock *Prefix        = getCowPrefixOf(Data);
+            const std::size_t Bytes = sizeof(CowBlock) + (Prefix->Control.Capacity + 1) * sizeof(CharType);
+            const AllocatorOps Ops  = Prefix->Ops;
+            std::destroy_at(&Prefix->Control);
+            Ops.Deallocate(Ops.Self, Prefix, Bytes, string_detail::BlockAlignment);
+        }
+        else {
+            deallocateUniqueRep(Data);
+        }
     }
 
     // 当前堆块的分配器(调用方保证处于堆模式)
-    NODISCARD AllocatorOps getHeapOpsOf() const noexcept {
-        return getHeapOpsOfImpl(IsCow());
-    }
-
-    NODISCARD AllocatorOps getHeapOpsOfImpl(std::false_type) const noexcept {
-        return getUniquePrefixOf(InnerStorage.Unique.Data)->Ops;
-    }
-
-    NODISCARD AllocatorOps getHeapOpsOfImpl(std::true_type) const noexcept {
-        return getCowPrefixOf(InnerStorage.Cow.Data)->Ops;
+    [[nodiscard]] AllocatorOps getHeapOpsOf() const noexcept {
+        if constexpr (IsCow) {
+            return getCowPrefixOf(InnerStorage.Cow.Data)->Ops;
+        }
+        else {
+            return getUniquePrefixOf(InnerStorage.Unique.Data)->Ops;
+        }
     }
 
     // 以堆模式安装新块(随策略选择 Unique/Cow 表示)
-    void installHeapRep(CharType *Data, size_type InSize, size_type InCapacity) noexcept {
-        installHeapRepImpl(IsCow(), Data, InSize, InCapacity);
-    }
-
-    void installHeapRepImpl(std::false_type,
-                            CharType *InData,
-                            size_type InSize,
-                            size_type InCapacity) noexcept {
+    void installHeapRep(CharType *InData, size_type InSize, size_type InCapacity) noexcept {
         StorageType NewRep;
-        NewRep.Unique.Data     = InData;
-        NewRep.Unique.Size     = InSize;
-        NewRep.Unique.Capacity = InCapacity;
-        std::memcpy(&InnerStorage, &NewRep, sizeof(InnerStorage));
-    }
-
-    void installHeapRepImpl(std::true_type,
-                            CharType *InData,
-                            size_type InSize,
-                            size_type /*Capacity*/) noexcept {
-        StorageType NewRep;
-        NewRep.Cow.Data    = InData;
-        NewRep.Cow.Size    = InSize;
-        NewRep.Cow.Control = string_detail::tagControlPointer(reinterpret_cast<std::uintptr_t>(&getCowPrefixOf(InData)->Control));
+        if constexpr (IsCow) {
+            (void) InCapacity; // COW 表示不存容量, 容量随控制块
+            NewRep.Cow.Data    = InData;
+            NewRep.Cow.Size    = InSize;
+            NewRep.Cow.Control = string_detail::tagControlPointer(
+                reinterpret_cast<std::uintptr_t>(&getCowPrefixOf(InData)->Control));
+        }
+        else {
+            NewRep.Unique.Data     = InData;
+            NewRep.Unique.Size     = InSize;
+            NewRep.Unique.Capacity = InCapacity;
+        }
         std::memcpy(&InnerStorage, &NewRep, sizeof(InnerStorage));
     }
 
@@ -341,98 +326,91 @@ private:
     bool releaseCowRef() noexcept {
         CowBlock *Prefix = getCowPrefixOf(InnerStorage.Cow.Data);
         if (string_detail::isCowRelease(&Prefix->Control)) {
-            deallocateHeapImpl(std::true_type(), InnerStorage.Cow.Data);
+            deallocateHeap(InnerStorage.Cow.Data);
             return true;
         }
         return false;
     }
 
-    void destroyImpl(std::false_type) noexcept {
-        if (mode() != string_detail::EStringMode::SSO) {
-            deallocateHeapImpl(std::false_type(), InnerStorage.Unique.Data);
-        }
-    }
-
-    void destroyImpl(std::true_type) noexcept {
-        const string_detail::EStringMode M = mode();
-        if (M == string_detail::EStringMode::COWHeap) {
-            releaseCowRef();
-        }
-        else if (M == string_detail::EStringMode::UniqueHeap) {
-            deallocateHeapImpl(std::false_type(), InnerStorage.Unique.Data); // 防御分支
-        }
-    }
-
     void destroy() noexcept {
-        destroyImpl(IsCow());
+        if constexpr (IsCow) {
+            const string_detail::EStringMode M = mode();
+            if (M == string_detail::EStringMode::COWHeap) {
+                releaseCowRef();
+            }
+            else if (M == string_detail::EStringMode::UniqueHeap) {
+                deallocateUniqueRep(InnerStorage.Unique.Data); // 防御分支: 恒按唯一块表示回收
+            }
+        }
+        else {
+            if (mode() != string_detail::EStringMode::SSO) {
+                deallocateHeap(InnerStorage.Unique.Data);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 拷贝
-    void copyFromImpl(const BasicString &Other, std::false_type) {
-        if (Other.mode() == string_detail::EStringMode::SSO) {
-            std::memcpy(&InnerStorage, &Other.InnerStorage, sizeof(InnerStorage));
-            return;
-        }
-        const size_type OtherSize     = Other.getSizeOf();
-        const size_type OtherCapacity = Other.InnerStorage.Unique.Capacity;
-        CharType *NewData             = allocateHeapImpl(std::false_type(),
-                                                         OtherCapacity,
-                                                         Other.getHeapOpsOfImpl(std::false_type()),
-                                                         false);
-        std::char_traits<CharType>::copy(NewData, Other.InnerStorage.Unique.Data, OtherSize);
-        NewData[OtherSize] = CharType(0);
-        installHeapRepImpl(std::false_type(), NewData, OtherSize, OtherCapacity);
-    }
-
-    void copyFromImpl(const BasicString &Other, std::true_type) {
-        if (Other.mode() == string_detail::EStringMode::COWHeap) {
-            string_detail::doCowAcquire(Other.getCowControlPtr());
-            std::memcpy(&InnerStorage, &Other.InnerStorage, sizeof(InnerStorage));
-            return;
-        }
-        // COW 策略下其余堆模式不出现(所有堆块都是 COW 块); SSO 直接字节拷贝
-        std::memcpy(&InnerStorage, &Other.InnerStorage, sizeof(InnerStorage));
-    }
-
     void copyFrom(const BasicString &Other) {
-        copyFromImpl(Other, IsCow());
+        if constexpr (IsCow) {
+            if (Other.mode() == string_detail::EStringMode::COWHeap) {
+                string_detail::doCowAcquire(Other.getCowControlPtr());
+                std::memcpy(&InnerStorage, &Other.InnerStorage, sizeof(InnerStorage));
+                return;
+            }
+            // COW 策略下其余堆模式不出现(所有堆块都是 COW 块); SSO 直接字节拷贝
+            std::memcpy(&InnerStorage, &Other.InnerStorage, sizeof(InnerStorage));
+        }
+        else {
+            if (Other.mode() == string_detail::EStringMode::SSO) {
+                std::memcpy(&InnerStorage, &Other.InnerStorage, sizeof(InnerStorage));
+                return;
+            }
+            const size_type OtherSize     = Other.getSizeOf();
+            const size_type OtherCapacity = Other.InnerStorage.Unique.Capacity;
+            CharType *NewData             = allocateHeap(OtherCapacity, Other.getHeapOpsOf(), false);
+            std::char_traits<CharType>::copy(NewData, Other.InnerStorage.Unique.Data, OtherSize);
+            NewData[OtherSize] = CharType(0);
+            installHeapRep(NewData, OtherSize, OtherCapacity);
+        }
     }
 
     // ------------------------------------------------------------------ COW detach
-    bool detachImpl(std::false_type, bool) noexcept {
-        return true;
-    }
-
-    bool detachImpl(std::true_type, bool IsNoThrow) {
-        if (mode() != string_detail::EStringMode::COWHeap) {
+    bool detachImpl(bool IsNoThrow) {
+        if constexpr (!IsCow) {
+            (void) IsNoThrow;
             return true;
         }
-        CowControl *Control = getCowControlPtr();
-        if (string_detail::getCowRefCountOf(Control) == 1) {
-            return true; // 已独占, 无需动作
-        }
-        const size_type CurrentSize = InnerStorage.Cow.Size;
-        // 短内容回落 SSO(仅启用 SSO 时)
-        if (EnableSSO && CurrentSize <= SSOCapacity) {
-            StorageType NewRep;
-            std::char_traits<CharType>::copy(NewRep.Sso.Buffer, InnerStorage.Cow.Data, CurrentSize);
-            NewRep.Sso.Buffer[CurrentSize] = CharType(0);
-            NewRep.Sso.Length              = static_cast<std::uint8_t>(CurrentSize);
-            string_detail::setModeByte(NewRep, 1);
+        else {
+            if (mode() != string_detail::EStringMode::COWHeap) {
+                return true;
+            }
+            CowControl *Control = getCowControlPtr();
+            if (string_detail::getCowRefCountOf(Control) == 1) {
+                return true; // 已独占, 无需动作
+            }
+            const size_type CurrentSize = InnerStorage.Cow.Size;
+            // 短内容回落 SSO(仅启用 SSO 时)
+            if (EnableSSO && CurrentSize <= SSOCapacity) {
+                StorageType NewRep;
+                std::char_traits<CharType>::copy(NewRep.Sso.Buffer, InnerStorage.Cow.Data, CurrentSize);
+                NewRep.Sso.Buffer[CurrentSize] = CharType(0);
+                NewRep.Sso.Length              = static_cast<std::uint8_t>(CurrentSize);
+                string_detail::setModeByte(NewRep, 1);
+                releaseCowRef();
+                std::memcpy(&InnerStorage, &NewRep, sizeof(InnerStorage));
+                return true;
+            }
+            // 堆拷贝分离: 新 COW 块(计数 1), 沿用源块分配器
+            CharType *NewData = allocateHeap(Control->Capacity, getHeapOpsOf(), IsNoThrow);
+            if (!NewData) {
+                return false;
+            }
+            std::char_traits<CharType>::copy(NewData, InnerStorage.Cow.Data, CurrentSize);
+            NewData[CurrentSize] = CharType(0);
             releaseCowRef();
-            std::memcpy(&InnerStorage, &NewRep, sizeof(InnerStorage));
+            installHeapRep(NewData, CurrentSize, Control->Capacity);
             return true;
         }
-        // 堆拷贝分离: 新 COW 块(计数 1), 沿用源块分配器
-        CharType *NewData = allocateHeapImpl(std::true_type(), Control->Capacity, getHeapOpsOf(), IsNoThrow);
-        if (!NewData) {
-            return false;
-        }
-        std::char_traits<CharType>::copy(NewData, InnerStorage.Cow.Data, CurrentSize);
-        NewData[CurrentSize] = CharType(0);
-        releaseCowRef();
-        installHeapRepImpl(std::true_type(), NewData, CurrentSize, Control->Capacity);
-        return true;
     }
 
     // ------------------------------------------------------------------ 增长
@@ -444,7 +422,7 @@ private:
                 break;
             }
             // DisableSso 下初始容量为 1, NewCap/2 == 0 会停滞 → 步长至少为 1
-            const size_type Growth = NewCap / 2 > 0 ? NewCap / 2 : 1;
+            const size_type Growth = std::max(NewCap / 2, size_type(1));
             NewCap                 += Growth;
         }
         return NewCap > string_detail::MaxHeapCapacity ? Needed : NewCap;
@@ -452,7 +430,7 @@ private:
 
     // 前置: 已 detach, 且 Needed > capacity()
     CharType *growTo(size_type Needed, const AllocatorOps &Ops, bool IsNoThrow) {
-        const size_type NewCap = grownCap(getCapacityImpl(IsCow()), Needed);
+        const size_type NewCap = grownCap(getCapacity(), Needed);
         CharType *NewData      = allocateHeap(NewCap, Ops, IsNoThrow);
         if (!NewData) {
             return nullptr;
@@ -468,7 +446,7 @@ private:
     }
 
     bool reserveImpl(size_type NewCap, const AllocatorOps &Ops, bool IsNoThrow) {
-        if (!detachImpl(IsCow(), IsNoThrow)) {
+        if (!detachImpl(IsNoThrow)) {
             return false;
         }
         if (NewCap > string_detail::MaxHeapCapacity) {
@@ -477,7 +455,7 @@ private:
             }
             return false;
         }
-        if (NewCap <= getCapacityImpl(IsCow())) {
+        if (NewCap <= getCapacity()) {
             return true;
         }
         return growTo(NewCap, Ops, IsNoThrow) != nullptr;
@@ -485,7 +463,7 @@ private:
 
     CharType *ensureWritableCapacity(size_type Needed) {
         detach();
-        if (Needed > getCapacityImpl(IsCow())) {
+        if (Needed > getCapacity()) {
             const AllocatorOps Ops = mode() == string_detail::EStringMode::SSO
                                          ? defaultAllocatorOps()
                                          : getHeapOpsOf();
@@ -555,11 +533,9 @@ public:
         append(View.data(), View.size());
     }
 
-#if HAS_CPP17
-    /** @brief 从标准库 string_view 构造(C++17+ 互操作) */
+    /** @brief 从标准库 string_view 构造 */
     BasicString(std::basic_string_view<CharType> View) : BasicString(view_type(View)) {
     }
-#endif
 
     ~BasicString() {
         destroy();
@@ -597,32 +573,30 @@ public:
         return *this;
     }
 
-#if HAS_CPP17
     BasicString &operator=(std::basic_string_view<CharType> View) {
         return operator=(view_type(View));
     }
-#endif
 
     // ================================================================== 容量
     /** @return code unit 数(与 std::string 惯例一致; 内容可含 '\0') */
-    NODISCARD size_type size() const noexcept {
+    [[nodiscard]] size_type size() const noexcept {
         return getSizeOf();
     }
 
-    NODISCARD bool isEmpty() const noexcept {
+    [[nodiscard]] bool isEmpty() const noexcept {
         return getSizeOf() == 0;
     }
 
     /** @return 当前容量; SSO 时报告 SSO 上限 */
-    NODISCARD size_type capacity() const noexcept {
-        return getCapacityImpl(IsCow());
+    [[nodiscard]] size_type capacity() const noexcept {
+        return getCapacity();
     }
 
-    static CONSTEXPR size_type maxSize() noexcept {
+    static constexpr size_type maxSize() noexcept {
         return static_cast<size_type>(string_detail::MaxHeapCapacity);
     }
 
-    static CONSTEXPR size_type ssoCapacity() noexcept {
+    static constexpr size_type ssoCapacity() noexcept {
         return static_cast<size_type>(SSOCapacity);
     }
 
@@ -669,7 +643,7 @@ public:
             std::memcpy(&InnerStorage, &NewRep, sizeof(InnerStorage));
             return;
         }
-        if (getCapacityImpl(IsCow()) == CurrentSize) {
+        if (getCapacity() == CurrentSize) {
             return;
         }
         CharType *NewData = allocateHeap(CurrentSize, getHeapOpsOf(), false);
@@ -705,14 +679,14 @@ public:
      */
     CharType &at(size_type Index) {
         if (Index >= getSizeOf()) {
-            throw std::out_of_range("BasicString::at: 下标越界");
+            throwOutOfRangeException("BasicString::at: 下标越界");
         }
         return (*this)[Index];
     }
 
     const CharType &at(size_type Index) const {
         if (Index >= getSizeOf()) {
-            throw std::out_of_range("BasicString::at: 下标越界");
+            throwOutOfRangeException("BasicString::at: 下标越界");
         }
         return getDataPtr()[Index];
     }
@@ -755,28 +729,28 @@ public:
     }
 
     /** @return 首码点; 空串为未定义行为 */
-    NODISCARD char32_t getFrontCodePoint() const noexcept {
+    [[nodiscard]] char32_t getFrontCodePoint() const noexcept {
         return unicode::Decoder<CharType>::decode(getDataPtr(), nullptr);
     }
 
     /** @return 末码点; 空串为未定义行为 */
-    NODISCARD char32_t getBackCodePoint() const noexcept {
+    [[nodiscard]] char32_t getBackCodePoint() const noexcept {
         const CharType *P = unicode::Advance<CharType>::prev(getDataPtr(), getDataPtr() + getSizeOf());
         return unicode::Decoder<CharType>::decode(P, nullptr);
     }
 
     // ================================================================== 视图
     /** @brief 隐式退化为非拥有视图(比较矩阵的统一入口) */
-    NODISCARD operator view_type() const noexcept {
+    [[nodiscard]] operator view_type() const noexcept {
         return view_type(getDataPtr(), getSizeOf());
     }
 
-    NODISCARD view_type view() const noexcept {
+    [[nodiscard]] view_type view() const noexcept {
         return view_type(getDataPtr(), getSizeOf());
     }
 
     /** @brief 码点范围(解码代价显式化: 分类见 CodePointIterator.hpp) */
-    NODISCARD code_point_range chars() const noexcept {
+    [[nodiscard]] code_point_range chars() const noexcept {
         return code_point_range(getDataPtr(), getDataPtr() + getSizeOf());
     }
 
@@ -785,7 +759,7 @@ public:
      * @param Pos 起始单元偏移; 越界抛 std::out_of_range
      * @param Count 单元数; NPos 表示到末尾
      */
-    NODISCARD view_type subview(size_type Pos, size_type Count = view_type::NPos) const {
+    [[nodiscard]] view_type subview(size_type Pos, size_type Count = view_type::NPos) const {
         return view().subview(Pos, Count);
     }
 
@@ -796,7 +770,7 @@ public:
      */
     BasicString substr(size_type Pos, size_type Count = view_type::NPos) const {
         if (Pos > getSizeOf()) {
-            throw std::out_of_range("BasicString::substr: 起始位置越界");
+            throwOutOfRangeException("BasicString::substr: 起始位置越界");
         }
         return BasicString(view_type(getDataPtr() + Pos,
                                      Count < getSizeOf() - Pos ? Count : getSizeOf() - Pos));
@@ -869,30 +843,29 @@ public:
     template<typename... Views>
     BasicString &appendAll(view_type First, Views &&... ViewList) {
         const view_type Arr[] = {First, view_type(static_cast<Views &&>(ViewList))...};
-        const size_type Count = sizeof...(Views) + 1;
         bool SelfAlias        = false;
-        for (size_type I = 0; I < Count; ++I) {
-            if (overlapsSelf(Arr[I].data(), Arr[I].size())) {
+        for (const view_type &V : Arr) {
+            if (overlapsSelf(V.data(), V.size())) {
                 SelfAlias = true;
                 break;
             }
         }
         if (SelfAlias) {
-            for (size_type I = 0; I < Count; ++I) {
-                append(Arr[I]);
+            for (const view_type &V : Arr) {
+                append(V);
             }
             return *this;
         }
         size_type Total = 0;
-        for (size_type I = 0; I < Count; ++I) {
-            Total += Arr[I].size();
+        for (const view_type &V : Arr) {
+            Total += V.size();
         }
         const size_type OldSize = getSizeOf();
         CharType *P             = ensureWritableCapacity(OldSize + Total);
         size_type Offset        = OldSize;
-        for (size_type I = 0; I < Count; ++I) {
-            std::char_traits<CharType>::copy(P + Offset, Arr[I].data(), Arr[I].size());
-            Offset += Arr[I].size();
+        for (const view_type &V : Arr) {
+            std::char_traits<CharType>::copy(P + Offset, V.data(), V.size());
+            Offset += V.size();
         }
         setSize(Offset);
         P[Offset] = CharType(0);
@@ -918,7 +891,7 @@ public:
      */
     BasicString &insert(size_type Pos, view_type View) {
         if (Pos > getSizeOf()) {
-            throw std::out_of_range("BasicString::insert: 位置越界");
+            throwOutOfRangeException("BasicString::insert: 位置越界");
         }
         if (overlapsSelf(View.data(), View.size())) {
             BasicString Tmp(View);
@@ -936,7 +909,7 @@ public:
     /** @brief 在指定位置插入 Count 个相同单元 */
     BasicString &insert(size_type Pos, size_type Count, CharType C) {
         if (Pos > getSizeOf()) {
-            throw std::out_of_range("BasicString::insert: 位置越界");
+            throwOutOfRangeException("BasicString::insert: 位置越界");
         }
         const size_type OldSize = getSizeOf();
         CharType *P             = ensureWritableCapacity(OldSize + Count);
@@ -954,7 +927,7 @@ public:
      */
     BasicString &erase(size_type Pos = 0, size_type Count = view_type::NPos) {
         if (Pos > getSizeOf()) {
-            throw std::out_of_range("BasicString::erase: 位置越界");
+            throwOutOfRangeException("BasicString::erase: 位置越界");
         }
         const size_type EraseCount = Count < getSizeOf() - Pos ? Count : getSizeOf() - Pos;
         if (EraseCount == 0) {
@@ -976,7 +949,7 @@ public:
      */
     BasicString &replace(size_type Pos, size_type Count, view_type View) {
         if (Pos > getSizeOf()) {
-            throw std::out_of_range("BasicString::replace: 位置越界");
+            throwOutOfRangeException("BasicString::replace: 位置越界");
         }
         const size_type ReplaceCount = Count < getSizeOf() - Pos ? Count : getSizeOf() - Pos;
         if (overlapsSelf(View.data(), View.size())) {
@@ -1067,12 +1040,18 @@ public:
      * @note 唯一所有权策略下为空操作; 跨线程共享时先 detach 再写是安全用法
      */
     void detach() {
-        detachImpl(IsCow(), false);
+        detachImpl(false);
     }
 
     /** @return 是否与其他实例共享底层缓冲(仅 COW 策略有意义) */
-    NODISCARD bool isCowShared() const noexcept {
-        return isCowSharedImpl(IsCow());
+    [[nodiscard]] bool isCowShared() const noexcept {
+        if constexpr (IsCow) {
+            return mode() == string_detail::EStringMode::COWHeap &&
+                   string_detail::getCowRefCountOf(getCowControlPtr()) > 1;
+        }
+        else {
+            return false;
+        }
     }
 
     // ================================================================== 交换
@@ -1215,24 +1194,7 @@ public:
     friend bool operator>=(const CharType *L, const BasicString &R) noexcept {
         return !(L < R);
     }
-
-private:
-    NODISCARD bool isCowSharedImpl(std::false_type) const noexcept {
-        return false;
-    }
-
-    NODISCARD bool isCowSharedImpl(std::true_type) const noexcept {
-        return mode() == string_detail::EStringMode::COWHeap &&
-               string_detail::getCowRefCountOf(getCowControlPtr()) > 1;
-    }
 };
-
-// 模板静态 constexpr 成员按 C++11 规则给出类外定义
-template<typename CharType, typename CowPolicy, typename SsoPolicy>
-constexpr bool BasicString<CharType, CowPolicy, SsoPolicy>::EnableSSO;
-
-template<typename CharType, typename CowPolicy, typename SsoPolicy>
-constexpr std::size_t BasicString<CharType, CowPolicy, SsoPolicy>::SSOCapacity;
 
 /** @brief 自由交换函数(配合 std::swap / 容器) */
 template<typename CharType, typename CowPolicy, typename SsoPolicy>

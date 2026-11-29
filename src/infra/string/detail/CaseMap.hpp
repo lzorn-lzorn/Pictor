@@ -16,10 +16,11 @@
  * - 默认区域(非土耳其/立陶宛区域)的通用规则; 区域专用无条件规则不采用。
  */
 
+#include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/Classify.hpp>
 #include <infra/string/detail/StringView.hpp>
@@ -193,9 +194,8 @@ inline BasicString<CharType> transform(BasicStringView<CharType> View, ECaseOper
     // ASCII 快路径: 字节级转换
     if (View.isAscii()) {
         BasicString<CharType> Result(View);
-        CharType *P = Result.data();
-        for (std::size_t I = 0; I < Result.size(); ++I) {
-            const auto Unit = static_cast<char32_t>(static_cast<typename std::make_unsigned<CharType>::type>(P[I]));
+        for (CharType &C : std::span<CharType>(Result.data(), Result.size())) {
+            const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
             char32_t Mapped = Unit;
             if (Op == ECaseOperation::Lower) {
                 Mapped = Unit >= 'A' && Unit <= 'Z' ? Unit + 32 : Unit;
@@ -203,14 +203,15 @@ inline BasicString<CharType> transform(BasicStringView<CharType> View, ECaseOper
             else if (Op == ECaseOperation::Upper) {
                 Mapped = Unit >= 'a' && Unit <= 'z' ? Unit - 32 : Unit;
             }
-            P[I] = static_cast<CharType>(Mapped);
+            C = static_cast<CharType>(Mapped);
         }
         return Result;
     }
     std::vector<char32_t> Cps;
     Cps.reserve(View.size());
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         Cps.push_back(unicode::Decoder<CharType>::decode(P, nullptr));
         P = unicode::Advance<CharType>::next(P, End);
     }
@@ -260,12 +261,10 @@ inline BasicString<CharType> toCasefold(BasicStringView<CharType> View) {
     // ASCII 快路径: 折叠 = 小写化(其余 ASCII 不变)
     if (View.isAscii()) {
         BasicString<CharType> Result(View);
-        CharType *P = Result.data();
-        for (std::size_t I = 0; I < Result.size(); ++I) {
-            const char32_t Unit = static_cast<char32_t>(
-                static_cast<typename std::make_unsigned<CharType>::type>(P[I]));
+        for (CharType &C : std::span<CharType>(Result.data(), Result.size())) {
+            const char32_t Unit = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
             if (Unit >= 'A' && Unit <= 'Z') {
-                P[I] = static_cast<CharType>(Unit + 32);
+                C = static_cast<CharType>(Unit + 32);
             }
         }
         return Result;
@@ -273,7 +272,8 @@ inline BasicString<CharType> toCasefold(BasicStringView<CharType> View) {
     std::vector<char32_t> Out;
     Out.reserve(View.size());
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
         std::uint32_t Count      = 0;
         if (const char32_t *Mapping  = unicode_data::caseFoldOf(CodePoint, &Count)) {
@@ -300,9 +300,8 @@ inline BasicString<CharType> toSwapCase(BasicStringView<CharType> View) {
     }
     if (View.isAscii()) {
         BasicString<CharType> Result(View);
-        CharType *P = Result.data();
-        for (std::size_t I = 0; I < Result.size(); ++I) {
-            const auto Unit = static_cast<char32_t>(static_cast<typename std::make_unsigned<CharType>::type>(P[I]));
+        for (CharType &C : std::span<CharType>(Result.data(), Result.size())) {
+            const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
             char32_t Mapped = Unit;
             if (Unit >= 'A' && Unit <= 'Z') {
                 Mapped = Unit + 32;
@@ -310,14 +309,15 @@ inline BasicString<CharType> toSwapCase(BasicStringView<CharType> View) {
             else if (Unit >= 'a' && Unit <= 'z') {
                 Mapped = Unit - 32;
             }
-            P[I] = static_cast<CharType>(Mapped);
+            C = static_cast<CharType>(Mapped);
         }
         return Result;
     }
     std::vector<char32_t> Cps;
     Cps.reserve(View.size());
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         Cps.push_back(unicode::Decoder<CharType>::decode(P, nullptr));
         P = unicode::Advance<CharType>::next(P, End);
     }
@@ -366,12 +366,11 @@ inline BasicString<CharType> toTitle(BasicStringView<CharType> View) {
     }
     if (View.isAscii()) {
         BasicString<CharType> Result(View);
-        CharType *P    = Result.data();
         bool PrevCased = false;
-        for (std::size_t I = 0; I < Result.size(); ++I) {
-            const auto Unit = static_cast<char32_t>(static_cast<typename std::make_unsigned<CharType>::type>(P[I]));
-            const bool Cased = (Unit >= 'A' && Unit <= 'Z') || (Unit >= 'a' && Unit <= 'z');
-            char32_t Mapped  = Unit;
+        for (CharType &C : std::span<CharType>(Result.data(), Result.size())) {
+            const auto Unit   = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
+            const bool Cased  = (Unit >= 'A' && Unit <= 'Z') || (Unit >= 'a' && Unit <= 'z');
+            char32_t Mapped   = Unit;
             if (Cased) {
                 if (!PrevCased && Unit >= 'a' && Unit <= 'z') {
                     Mapped = Unit - 32; // 词首转大写
@@ -380,7 +379,7 @@ inline BasicString<CharType> toTitle(BasicStringView<CharType> View) {
                     Mapped = Unit + 32; // 词中转小写
                 }
             }
-            P[I]      = static_cast<CharType>(Mapped);
+            C         = static_cast<CharType>(Mapped);
             PrevCased = Cased;
         }
         return Result;
@@ -388,7 +387,8 @@ inline BasicString<CharType> toTitle(BasicStringView<CharType> View) {
     std::vector<char32_t> Cps;
     Cps.reserve(View.size());
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         Cps.push_back(unicode::Decoder<CharType>::decode(P, nullptr));
         P = unicode::Advance<CharType>::next(P, End);
     }
@@ -426,8 +426,9 @@ inline BasicString<CharType> toCapitalize(BasicStringView<CharType> View) {
     if (View.isAscii()) {
         BasicString<CharType> Result(View);
         CharType *P = Result.data();
+        // 下标承载"首单元/其余单元"位置语义, 保留索引循环
         for (std::size_t I = 0; I < Result.size(); ++I) {
-            const auto Unit = static_cast<char32_t>(static_cast<typename std::make_unsigned<CharType>::type>(P[I]));
+            const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(P[I]));
             char32_t Mapped = Unit;
             if (I == 0 && Unit >= 'a' && Unit <= 'z') {
                 Mapped = Unit - 32;
@@ -442,7 +443,8 @@ inline BasicString<CharType> toCapitalize(BasicStringView<CharType> View) {
     std::vector<char32_t> Cps;
     Cps.reserve(View.size());
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         Cps.push_back(unicode::Decoder<CharType>::decode(P, nullptr));
         P = unicode::Advance<CharType>::next(P, End);
     }

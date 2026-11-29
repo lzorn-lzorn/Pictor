@@ -20,8 +20,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <ranges>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/Unicode.hpp>
 
 namespace infra{
@@ -91,7 +91,7 @@ public:
     }
 
     /** @return 当前码点在序列中的单元偏移(报错定位字节偏移用) */
-    NODISCARD std::size_t codeUnitIndex() const noexcept {
+    [[nodiscard]] std::size_t codeUnitIndex() const noexcept {
         return static_cast<std::size_t>(Current - Begin);
     }
 
@@ -130,15 +130,15 @@ public:
         return iterator(Begin, End, End);
     }
 
-    NODISCARD bool isEmpty() const noexcept {
+    [[nodiscard]] bool isEmpty() const noexcept {
         return Begin == End;
     }
 
-    NODISCARD const CharType *data() const noexcept {
+    [[nodiscard]] const CharType *data() const noexcept {
         return Begin;
     }
 
-    NODISCARD std::size_t unitCount() const noexcept {
+    [[nodiscard]] std::size_t unitCount() const noexcept {
         return static_cast<std::size_t>(End - Begin);
     }
 
@@ -146,7 +146,7 @@ public:
      * @brief 码点个数
      * @note O(n): 变长编码必须逐码点扫描; 频繁需要长度时缓存结果
      */
-    NODISCARD std::size_t count() const noexcept {
+    [[nodiscard]] std::size_t count() const noexcept {
         std::size_t N = 0;
         for (const CharType *P = Begin; P != End; P = unicode::Advance<CharType>::next(P, End)) {
             ++N;

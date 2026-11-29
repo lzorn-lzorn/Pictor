@@ -17,8 +17,8 @@
  */
 
 #include <cstdint>
+#include <type_traits>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/Normalize.hpp>
 #include <infra/string/detail/StringView.hpp>
@@ -189,15 +189,15 @@ inline bool allOf(BasicStringView<CharType> View,
     }
     const CharType *End = View.data() + View.size();
     if (View.isAscii()) {
-        for (const CharType *P = View.data(); P != End; ++P) {
-            if (!AsciiPred(static_cast<char32_t>(
-                               static_cast<typename std::make_unsigned<CharType>::type>(P[0])))) {
+        for (const CharType C : View) {
+            if (!AsciiPred(static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C)))) {
                 return false;
             }
         }
         return true;
     }
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P = View.data();
+    while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
         const bool Ok            = CodePoint < 0x80u ? AsciiPred(CodePoint) : UnicodePred(CodePoint);
         if (!Ok) {
@@ -273,7 +273,7 @@ inline bool isIdentifier(BasicStringView<CharType> View) noexcept {
         return false;
     }
     P = unicode::Advance<CharType>::next(P, End);
-    for (; P != End;) {
+    while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
         if (!isIdentifierContinue(CodePoint)) {
             return false;
@@ -294,7 +294,8 @@ inline bool isTitle(BasicStringView<CharType> View) noexcept {
     bool AnyCased       = false;
     bool PrevCased      = false;
     const CharType *End = View.data() + View.size();
-    for (const CharType *P = View.data(); P != End;) {
+    const CharType *P   = View.data();
+    while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
         if (isCased(CodePoint)) {
             AnyCased = true;

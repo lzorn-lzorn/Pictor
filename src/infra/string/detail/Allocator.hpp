@@ -19,8 +19,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include <infra/common/VersionCompatibility.hpp>
-
 #if defined(_MSC_VER)
 #  include <malloc.h> // _aligned_malloc / _aligned_free
 #endif
@@ -106,7 +104,7 @@ inline AllocatorOps defaultAllocatorOps() {
 // 分配失败处理: 默认打印并终止; 引擎可注入自定义钩子(如崩溃上报)。
 // 全局对象 → G- 前缀; 经函数内静态持有以规避跨 TU 的 ODR 问题。
 
-typedef void (*AllocFailureHandler)();
+using AllocFailureHandler = void (*)();
 
 inline AllocFailureHandler &allocFailureHandlerRef() {
     static AllocFailureHandler GAllocFailureHandler = nullptr;

@@ -18,8 +18,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <type_traits>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/StringView.hpp>
 #include <infra/string/detail/Unicode.hpp>
@@ -178,44 +179,28 @@ inline bool decodeCheckedUtf32(const char32_t *P,
     return true;
 }
 
-// 主模板占位实现: 合法实例化(char/char16_t/char32_t)恒走下方显式特化;
-// 未支持的字符类型在此触发编译期错误(而非链接期未定义引用)。
+// 按字符类型分派(if constexpr): 合法实例化(char/char16_t/char32_t)走对应解码;
+// 未支持的字符类型在 static_assert 处触发编译期错误(而非链接期未定义引用)。
 template<typename FromCharType>
-inline bool decodeChecked(const FromCharType * /*P*/,
-                          std::size_t /*Remaining*/,
-                          EOnInvalid /*Policy*/,
-                          char32_t * /*OutCodePoint*/,
-                          std::uint32_t * /*OutUnits*/) noexcept {
-    static_assert(string_detail::IsSupportedCharType<FromCharType>::value,
-                  "decodeChecked: 仅支持 char / char16_t / char32_t");
-    return false;
-}
-
-template<>
-inline bool decodeChecked<char>(const char *P,
-                                std::size_t Remaining,
-                                EOnInvalid Policy,
-                                char32_t *OutCodePoint,
-                                std::uint32_t *OutUnits) noexcept {
-    return decodeCheckedUtf8(P, Remaining, Policy, OutCodePoint, OutUnits);
-}
-
-template<>
-inline bool decodeChecked<char16_t>(const char16_t *P,
-                                    std::size_t Remaining,
-                                    EOnInvalid Policy,
-                                    char32_t *OutCodePoint,
-                                    std::uint32_t *OutUnits) noexcept {
-    return decodeCheckedUtf16(P, Remaining, Policy, OutCodePoint, OutUnits);
-}
-
-template<>
-inline bool decodeChecked<char32_t>(const char32_t *P,
-                                    std::size_t Remaining,
-                                    EOnInvalid Policy,
-                                    char32_t *OutCodePoint,
-                                    std::uint32_t *OutUnits) noexcept {
-    return decodeCheckedUtf32(P, Remaining, Policy, OutCodePoint, OutUnits);
+inline bool decodeChecked(const FromCharType *P,
+                          std::size_t Remaining,
+                          EOnInvalid Policy,
+                          char32_t *OutCodePoint,
+                          std::uint32_t *OutUnits) noexcept {
+    if constexpr (std::is_same_v<FromCharType, char>) {
+        return decodeCheckedUtf8(P, Remaining, Policy, OutCodePoint, OutUnits);
+    }
+    else if constexpr (std::is_same_v<FromCharType, char16_t>) {
+        return decodeCheckedUtf16(P, Remaining, Policy, OutCodePoint, OutUnits);
+    }
+    else if constexpr (std::is_same_v<FromCharType, char32_t>) {
+        return decodeCheckedUtf32(P, Remaining, Policy, OutCodePoint, OutUnits);
+    }
+    else {
+        static_assert(string_detail::IsSupportedCharType<FromCharType>,
+                      "decodeChecked: 仅支持 char / char16_t / char32_t");
+        return false;
+    }
 }
 } // namespace transcode_detail
 
@@ -260,9 +245,7 @@ inline std::size_t transcode(const FromCharType *In,
         ToCharType Buffer[4];
         const std::uint32_t Need = Encoder<ToCharType>::encode(CodePoint, Buffer);
         if (Out) {
-            for (std::uint32_t U = 0; U < Need; ++U) {
-                Out[Written + U] = Buffer[U];
-            }
+            std::char_traits<ToCharType>::copy(Out + Written, Buffer, Need);
         }
         Written += Need;
         I       += Units;

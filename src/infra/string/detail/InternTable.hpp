@@ -29,10 +29,11 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/Hashing.hpp>
 #include <infra/string/detail/InternedString.hpp>
@@ -70,16 +71,16 @@ public:
     /**
      * @brief 驻留或查找: 存在返回既有句柄, 不存在插入新条目
      * @param View 待驻留内容(UTF-8; 合法性不在此校验, 边界层保证)
-     * @return 句柄; 表满或分配失败返回空(infra::compat::nullopt)
+     * @return 句柄; 表满或分配失败返回空(std::nullopt)
      * @note 慢路径(哈希 + 可能插入): 仅加载/初始化期调用, 非实时安全
      */
-    compat::Optional<InternedString> internOrFind(StringView View) {
+    std::optional<InternedString> internOrFind(StringView View) {
         const std::uint64_t Hash = hash::fnv1a64(View);
         Shard &Sh                = Shards[Hash % ShardCount];
         std::lock_guard<std::mutex> Lock(Sh.Mutex);
         Entry *Found = findEntryLocked(Sh, Hash, View);
         if (Found) {
-            return compat::Optional<InternedString>(string_detail::makeInternedString(Found->Slot, Generation));
+            return std::optional<InternedString>(string_detail::makeInternedString(Found->Slot, Generation));
         }
         // 未命中 → 槽位分配 + 条目单块分配
         Entry *NewEntry    = nullptr;
@@ -87,35 +88,35 @@ public:
         {
             std::lock_guard<std::mutex> SlotLock(SlotMutex);
             if (EntryCount >= MaxEntryCount) {
-                return compat::nullopt;
+                return std::nullopt;
             }
             Slot     = EntryCount + 1;
             NewEntry = makeEntry(Hash, View, Slot);
             if (!NewEntry) {
-                return compat::nullopt;
+                return std::nullopt;
             }
             AllEntries.push_back(NewEntry);
             ++EntryCount;
         }
         NewEntry->Next = Sh.Heads[Hash];
         Sh.Heads[Hash] = NewEntry;
-        return compat::Optional<InternedString>(string_detail::makeInternedString(Slot, Generation));
+        return std::optional<InternedString>(string_detail::makeInternedString(Slot, Generation));
     }
 
     /**
      * @brief 仅查找(不插入): 实时安全
      * @param View 待查找内容
-     * @return 命中句柄; 未命中返回空(infra::compat::nullopt)
+     * @return 命中句柄; 未命中返回空(std::nullopt)
      */
-    compat::Optional<InternedString> find(StringView View) const {
+    std::optional<InternedString> find(StringView View) const {
         const std::uint64_t Hash = hash::fnv1a64(View);
         Shard &Sh                = Shards[Hash % ShardCount];
         std::lock_guard<std::mutex> Lock(Sh.Mutex);
         Entry *Found = findEntryLocked(Sh, Hash, View);
         if (!Found) {
-            return compat::nullopt;
+            return std::nullopt;
         }
-        return compat::Optional<InternedString>(string_detail::makeInternedString(Found->Slot, Generation));
+        return std::optional<InternedString>(string_detail::makeInternedString(Found->Slot, Generation));
     }
 
     /**
@@ -125,8 +126,8 @@ public:
      * @note 失败(表满)的条目被跳过; 需要逐条结果时用 internOrFind
      */
     void internBulk(StringView const *Views, std::size_t Count) {
-        for (std::size_t I = 0; I < Count; ++I) {
-            internOrFind(Views[I]);
+        for (const StringView &View : std::span<const StringView>(Views, Count)) {
+            internOrFind(View);
         }
     }
 
@@ -154,16 +155,16 @@ public:
         return StringView(reinterpret_cast<const char *>(E + 1), E->Length);
     }
 
-    NODISCARD std::uint32_t getEntryCount() const {
+    [[nodiscard]] std::uint32_t getEntryCount() const {
         std::lock_guard<std::mutex> SlotLock(SlotMutex);
         return EntryCount;
     }
 
-    NODISCARD std::uint32_t getMaxEntryCount() const noexcept {
+    [[nodiscard]] std::uint32_t getMaxEntryCount() const noexcept {
         return MaxEntryCount;
     }
 
-    NODISCARD std::uint8_t generation() const noexcept {
+    [[nodiscard]] std::uint8_t generation() const noexcept {
         return Generation;
     }
 
@@ -336,11 +337,11 @@ private:
 
     // 仅初始化期/析构使用: 释放全部条目并复位
     void clearUnsafe() {
-        for (auto & AllEntrie : AllEntries) {
-            std::free(AllEntrie);
+        for (Entry *E : AllEntries) {
+            std::free(E);
         }
         AllEntries.clear();
-        for (auto & Shard : Shards) {
+        for (Shard &Shard : Shards) {
             Shard.Heads.clear();
         }
         EntryCount = 0;

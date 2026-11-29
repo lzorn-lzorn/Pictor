@@ -19,14 +19,14 @@
  * swap —— 保留其标准拼写。
  */
 
-#ifndef PICTOR_LINKEDHASHTABLE_H
-#define PICTOR_LINKEDHASHTABLE_H
+
+#ifndef PICTOR_LINKEDHASHTABLE_HPP
+#define PICTOR_LINKEDHASHTABLE_HPP
 
 #include <infra/common/SIMDControlByte.hpp>
-#include <infra/common/VersionCompatibility.hpp>
-#include <infra/containers/detail/HashTableDetail.hpp>
+#include <infra/common/Exception.hpp>
+#include <infra/containers/detail/HashTableCommon.hpp>
 
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -36,6 +36,9 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <bit>
+#include <unordered_map>
+#include <algorithm>
 
 template<
     typename Key,
@@ -72,9 +75,6 @@ class LinkedHashTable {
     using PropagateOnCopyAssignment = typename NodeAllocTraits::propagate_on_container_copy_assignment;
     using PropagateOnMoveAssignment = typename NodeAllocTraits::propagate_on_container_move_assignment;
     using PropagateOnSwap           = typename NodeAllocTraits::propagate_on_container_swap;
-    // 拷贝赋值策略：分配器传播或恒等时可直接拷贝构造再交换（强异常保证）。
-    using CopyAssignPolicy          = std::integral_constant<bool,
-        PropagateOnCopyAssignment::value || NodeAllocTraits::is_always_equal::value>;
 
     static constexpr size_t GroupSize = SIMDControlByte::GroupSize; // 16
     using MaskType                    = SIMDControlByte::MaskType;
@@ -100,8 +100,8 @@ public:
         template<bool>
         friend class Iterator;
 
-        using BasePtr = infra::compat::conditional_t<IsConst, const NodeBase *, NodeBase *>;
-        using NodePtr = infra::compat::conditional_t<IsConst, const Node *, Node *>;
+        using BasePtr = std::conditional_t<IsConst, const NodeBase *, NodeBase *>;
+        using NodePtr = std::conditional_t<IsConst, const Node *, Node *>;
 
         BasePtr Current = nullptr;
 
@@ -113,12 +113,13 @@ public:
         using iterator_concept  = std::bidirectional_iterator_tag;
         using value_type        = typename LinkedHashTable::value_type;
         using difference_type   = typename LinkedHashTable::difference_type;
-        using pointer           = infra::compat::conditional_t<IsConst, const value_type *, value_type *>;
-        using reference         = infra::compat::conditional_t<IsConst, const value_type &, value_type &>;
+        using pointer           = std::conditional_t<IsConst, const value_type *, value_type *>;
+        using reference         = std::conditional_t<IsConst, const value_type &, value_type &>;
 
         Iterator() = default;
 
-        template<bool OtherConst, infra::compat::enable_if_t<IsConst && !OtherConst, int> = 0>
+        template<bool OtherConst>
+            requires (IsConst && !OtherConst)
         Iterator(const Iterator<OtherConst> &Other) noexcept : Current(Other.Current) {
         }
 
@@ -179,9 +180,9 @@ public:
         template<bool>
         friend class LocalIterator;
 
-        using OwnerPtr = infra::compat::conditional_t<IsConst, const LinkedHashTable *, LinkedHashTable *>;
-        using BasePtr  = infra::compat::conditional_t<IsConst, const NodeBase *, NodeBase *>;
-        using NodePtr  = infra::compat::conditional_t<IsConst, const Node *, Node *>;
+        using OwnerPtr = std::conditional_t<IsConst, const LinkedHashTable *, LinkedHashTable *>;
+        using BasePtr  = std::conditional_t<IsConst, const NodeBase *, NodeBase *>;
+        using NodePtr  = std::conditional_t<IsConst, const Node *, Node *>;
 
         OwnerPtr Owner        = nullptr;
         BasePtr Current       = nullptr;
@@ -206,12 +207,13 @@ public:
         using iterator_concept  = std::forward_iterator_tag;
         using value_type        = typename LinkedHashTable::value_type;
         using difference_type   = typename LinkedHashTable::difference_type;
-        using pointer           = infra::compat::conditional_t<IsConst, const value_type *, value_type *>;
-        using reference         = infra::compat::conditional_t<IsConst, const value_type &, value_type &>;
+        using pointer           = std::conditional_t<IsConst, const value_type *, value_type *>;
+        using reference         = std::conditional_t<IsConst, const value_type &, value_type &>;
 
         LocalIterator() = default;
 
-        template<bool OtherConst, infra::compat::enable_if_t<IsConst && !OtherConst, int> = 0>
+        template<bool OtherConst>
+            requires (IsConst && !OtherConst)
         LocalIterator(const LocalIterator<OtherConst> &Other) noexcept
             : Owner(Other.Owner),
               Current(Other.Current),
@@ -299,7 +301,7 @@ public:
         if (this == &Other) {
             return *this;
         }
-        copyAssignImpl(Other, CopyAssignPolicy());
+        copyAssignImpl(Other);
         return *this;
     }
 
@@ -310,7 +312,9 @@ public:
             deallocateBuckets();
             Hasher = std::move(Other.Hasher);
             Equal  = std::move(Other.Equal);
-            moveAssignAlloc(std::move(Other), PropagateOnMoveAssignment());
+            if constexpr (PropagateOnMoveAssignment::value) {
+                Alloc = std::move(Other.Alloc);
+            }
             stealFrom(std::move(Other));
         }
         return *this;
@@ -366,15 +370,15 @@ public:
     }
 
     // ------------------------------------------------------------- 容量
-    NODISCARD bool empty() const noexcept {
+    [[nodiscard]] bool empty() const noexcept {
         return ElementCount == 0;
     }
 
-    NODISCARD size_type size() const noexcept {
+    [[nodiscard]] size_type size() const noexcept {
         return ElementCount;
     }
 
-    NODISCARD size_type getMaxSize() const noexcept {
+    [[nodiscard]] size_type getMaxSize() const noexcept {
         return NodeAllocTraits::max_size(NodeAllocator{Alloc});
     }
 
@@ -402,7 +406,8 @@ public:
         return tryEmplace(Value.first, std::move(Value.second));
     }
 
-    template<typename P, infra::compat::enable_if_t<std::is_constructible<value_type, P &&>::value, int> = 0>
+    template<typename P>
+        requires std::is_constructible_v<value_type, P &&>
     std::pair<iterator, bool> insert(P &&Value) {
         value_type Tmp(std::forward<P>(Value));
         return tryEmplace(Tmp.first, std::move(Tmp.second));
@@ -427,8 +432,7 @@ public:
 
     template<typename M>
     std::pair<iterator, bool> insertOrAssign(const key_type &KeyValue, M &&Obj) {
-        iterator It = find(KeyValue);
-        if (It != end()) {
+        if (iterator It = find(KeyValue); It != end()) {
             It->second = std::forward<M>(Obj);
             return {It, false};
         }
@@ -437,8 +441,7 @@ public:
 
     template<typename M>
     std::pair<iterator, bool> insertOrAssign(key_type &&KeyValue, M &&Obj) {
-        iterator It = find(KeyValue);
-        if (It != end()) {
+        if (iterator It = find(KeyValue); It != end()) {
             It->second = std::forward<M>(Obj);
             return {It, false};
         }
@@ -446,7 +449,7 @@ public:
     }
 
     iterator erase(const_iterator Pos) {
-        if (Pos == cend()) UNLIKELY {
+        if (Pos == cend()) [[unlikely]] {
             return end();
         }
         Node *Target = static_cast<Node *>(const_cast<NodeBase *>(Pos.Current));
@@ -457,7 +460,7 @@ public:
 
     size_type erase(const key_type &KeyValue) {
         Node *Found = findNode(KeyValue);
-        if (!Found) UNLIKELY {
+        if (!Found) [[unlikely]] {
             return 0;
         }
         eraseNode(Found);
@@ -476,7 +479,9 @@ public:
         using std::swap;
         swap(Hasher, Other.Hasher);
         swap(Equal, Other.Equal);
-        swapAlloc(Other, PropagateOnSwap());
+        if constexpr (PropagateOnSwap::value) {
+            swap(Alloc, Other.Alloc);
+        }
         swap(Buckets, Other.Buckets);
         swap(Groups, Other.Groups);
         swap(BucketCount, Other.BucketCount);
@@ -497,24 +502,20 @@ public:
         return Found ? const_iterator(Found) : cend();
     }
 
-    NODISCARD bool contains(const key_type &KeyValue) const {
+    [[nodiscard]] bool contains(const key_type &KeyValue) const {
         return findNode(KeyValue) != nullptr;
     }
 
     mapped_type &at(const key_type &KeyValue) {
-        Node *Found = findNode(KeyValue);
-        if (!Found) UNLIKELY {
-            throw std::out_of_range("LinkedHashTable::at");
-        }
-        return Found->Value.second;
+        if (mapped_type *P = tryAt(KeyValue)) [[likely]]
+            return *P;
+        throwOutOfRangeException();
     }
 
     const mapped_type &at(const key_type &KeyValue) const {
-        const Node *Found = findNode(KeyValue);
-        if (!Found) UNLIKELY {
-            throw std::out_of_range("LinkedHashTable::at");
-        }
-        return Found->Value.second;
+        if (const mapped_type *P = tryAt(KeyValue)) [[likely]]
+            return *P;
+        throwOutOfRangeException();
     }
 
     mapped_type &operator[](const key_type &KeyValue) {
@@ -525,20 +526,31 @@ public:
         return tryEmplace(std::move(KeyValue)).first->second;
     }
 
+private:
+    mapped_type *tryAt(const key_type &KeyValue) {
+        Node *Found = findNode(KeyValue);
+        return Found ? &Found->Value.second : nullptr;
+    }
+
+    const mapped_type *tryAt(const key_type &KeyValue) const {
+        const Node *Found = findNode(KeyValue);
+        return Found ? &Found->Value.second : nullptr;
+    }
+public:
     // 哈希策略 ----------------------------------------------------------
-    NODISCARD float getLoadFactor() const noexcept {
+    [[nodiscard]] float getLoadFactor() const noexcept {
         return BucketCount
                    ? static_cast<float>(ElementCount) / static_cast<float>(BucketCount)
                    : 0.f;
     }
 
-    NODISCARD float getMaxLoadFactor() const noexcept {
+    [[nodiscard]] float getMaxLoadFactor() const noexcept {
         return MaxLoadFactor;
     }
 
     void setMaxLoadFactor(float ML) {
-        if (!(ML > 0.f && ML <= 1.f)) UNLIKELY {
-            throw std::out_of_range("LinkedHashTable::setMaxLoadFactor");
+        if (!(ML > 0.f && ML <= 1.f)) [[unlikely]] {
+            throwOutOfRangeException("LinkedHashTable::setMaxLoadFactor");
         }
         MaxLoadFactor = ML;
         updateGrowthThreshold();
@@ -556,19 +568,19 @@ public:
         rehash(static_cast<size_type>(static_cast<double>(Count) / MaxLoadFactor) + 1);
     }
 
-    NODISCARD size_type getBucketCount() const noexcept {
+    [[nodiscard]] size_type getBucketCount() const noexcept {
         return BucketCount;
     }
 
-    NODISCARD size_type getMaxBucketCount() const noexcept {
+    [[nodiscard]] size_type getMaxBucketCount() const noexcept {
         return size_type{1} << (std::numeric_limits<size_type>::digits - 1);
     }
 
-    NODISCARD size_type getBucket(const key_type &KeyValue) const {
+    [[nodiscard]] size_type getBucket(const key_type &KeyValue) const {
         return hashKey(KeyValue) & (BucketCount - 1);
     }
 
-    NODISCARD size_type getBucketSize(size_type N) const {
+    [[nodiscard]] size_type getBucketSize(size_type N) const {
         size_type Count = 0;
         for (const NodeBase *C = Sentinel.Next; C != &Sentinel; C = C->Next) {
             if (bucketOfNode(static_cast<const Node *>(C)) == N) {
@@ -606,15 +618,15 @@ public:
         return end(N);
     }
 
-    NODISCARD hasher getHasher() const {
+    [[nodiscard]] hasher getHasher() const {
         return Hasher;
     }
 
-    NODISCARD key_equal getKeyEqual() const {
+    [[nodiscard]] key_equal getKeyEqual() const {
         return Equal;
     }
 
-    NODISCARD allocator_type getAllocator() const noexcept {
+    [[nodiscard]] allocator_type getAllocator() const noexcept {
         return Alloc;
     }
 
@@ -623,26 +635,29 @@ private:
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
     // <infra/containers/detail/HashTableDetail.hpp>（infra::hashtable_detail）。
 
-    NODISCARD size_type hashKey(const key_type &KeyValue) const {
+    [[nodiscard]] size_type hashKey(const key_type &KeyValue) const {
         return infra::hashtable_detail::mixHash(Hasher(KeyValue));
     }
 
     // 存活节点的 home slot（供 getBucketSize / 桶迭代器使用）。
-    NODISCARD size_type bucketOfNode(const Node *N) const {
+    [[nodiscard]] size_type bucketOfNode(const Node *N) const {
         return hashKey(N->Value.first) & (BucketCount - 1);
     }
 
     // ------------------------------------------------------------ 分配
-    void allocateBuckets(size_type Count) {
+    void allocateBuckets(size_type Count) noexcept(!GHasExceptionsFeature) {
         BucketCount                = infra::hashtable_detail::roundupPowerOfTwo(Count);
         const size_type GroupCount = BucketCount / GroupSize;
 
         BucketAllocator BucketAlloc{Alloc};
         GroupAllocator GroupAlloc{Alloc};
 
-        Node **NewBuckets          = BucketAllocTraits::allocate(BucketAlloc, BucketCount);
-        SIMDControlByte *NewGroups = nullptr;
+        Node** NewBuckets          = nullptr;
+        SIMDControlByte* NewGroups = nullptr;
+
+#if HAS_EXCEPTIONS
         try {
+            NewBuckets = BucketAllocTraits::allocate(BucketAlloc, BucketCount);
             std::fill_n(NewBuckets, BucketCount, static_cast<Node *>(nullptr));
             NewGroups = GroupAllocTraits::allocate(GroupAlloc, GroupCount);
             for (size_type I = 0; I < GroupCount; ++I) {
@@ -653,10 +668,31 @@ private:
             if (NewGroups) {
                 GroupAllocTraits::deallocate(GroupAlloc, NewGroups, GroupCount);
             }
+
             BucketAllocTraits::deallocate(BucketAlloc, NewBuckets, BucketCount);
             throw;
         }
+#else
+        // 无异常模式: 分配走 tryAllocate(失败返回 nullptr), 失败即终止 —— 构造阶段
+        // 没有可恢复路径, 池不成立即 abort 是唯一安全选择。
+        static_assert(std::is_nothrow_default_constructible_v<SIMDControlByte>);
 
+        NewBuckets = tryAllocate(BucketAlloc, BucketCount);
+        if (!NewBuckets) {
+            throwBadAllocException();
+        }
+
+        std::fill_n(NewBuckets, BucketCount, static_cast<Node *>(nullptr));
+
+        NewGroups = tryAllocate(GroupAlloc, GroupCount);
+        if (!NewGroups) {
+            BucketAllocTraits::deallocate(BucketAlloc, NewBuckets, BucketCount);
+            throwBadAllocException();
+        }
+        for (size_type I = 0; I < GroupCount; ++I) {
+            GroupAllocTraits::construct(GroupAlloc, NewGroups + I);
+        }
+#endif
         Buckets = NewBuckets;
         Groups  = NewGroups;
         updateGrowthThreshold();
@@ -697,11 +733,11 @@ private:
     // -------------------------------------------------------------- 查找/插入
     Node *findNode(const key_type &KeyValue) const {
         // 移动后（BucketCount == 0）表为合法空状态：所有查询都应等价于空表。
-        if (BucketCount == 0) UNLIKELY {
+        if (BucketCount == 0) [[unlikely]] {
             return nullptr;
         }
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = infra::hashtable_detail::fingerprintOf(H);
+        const auto FP              = infra::hashtable_detail::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -709,20 +745,20 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             const SIMDControlByte &G = Groups[Group];
-            const MaskType Tail      = infra::hashtable_detail::tailMask(Start);
+            const MaskType Tail      = infra::hashtable_detail::getTailMask(Start);
 
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
-                const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(Match));
+                const auto Bit       = static_cast<size_t>(std::countr_zero(Match));
                 const size_type Slot = Group * GroupSize + Bit;
                 Node *Candidate      = Buckets[Slot];
-                if (Candidate && Equal(Candidate->Value.first, KeyValue)) LIKELY {
+                if (Candidate && Equal(Candidate->Value.first, KeyValue)) [[likely]] {
                     return Candidate;
                 }
                 Match &= static_cast<MaskType>(Match - 1);
             }
 
-            if (G.matchEmpty() & Tail) UNLIKELY {
+            if (G.matchEmpty() & Tail) [[unlikely]] {
                 break;
             }
 
@@ -733,9 +769,9 @@ private:
     }
 
     template<typename K, typename... Args>
-    std::pair<iterator, bool> tryEmplaceImpl(K &&KeyValue, Args &&... Args_) {
+    std::pair<iterator, bool> tryEmplaceImpl(K &&KeyValue, Args &&... Args_) noexcept (!GHasExceptionsFeature){
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = infra::hashtable_detail::fingerprintOf(H);
+        const auto FP      = infra::hashtable_detail::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -743,11 +779,11 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             SIMDControlByte &G  = Groups[Group];
-            const MaskType Tail = infra::hashtable_detail::tailMask(Start);
+            const MaskType Tail = infra::hashtable_detail::getTailMask(Start);
 
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
-                const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(Match));
+                const auto Bit       = static_cast<size_t>(std::countr_zero(Match));
                 const size_type Slot = Group * GroupSize + Bit;
                 Node *Candidate      = Buckets[Slot];
                 if (Candidate && Equal(Candidate->Value.first, KeyValue)) {
@@ -757,7 +793,7 @@ private:
             }
 
             if (const MaskType EmptyMask = G.matchEmpty() & Tail) {
-                const auto Bit       = static_cast<size_t>(infra::compat::countr_zero(EmptyMask));
+                const auto Bit       = static_cast<size_t>(std::countr_zero(EmptyMask));
                 const size_type Slot = Group * GroupSize + Bit;
                 Node *NewNode        = allocateNode(std::forward<K>(KeyValue), std::forward<Args>(Args_)...);
                 Buckets[Slot]        = NewNode;
@@ -770,7 +806,7 @@ private:
             Group = (Group + 1) & (GroupCount - 1);
             Start = 0;
         }
-        throw std::overflow_error("LinkedHashTable: no empty slot");
+        throwOverFlowException("LinkedHashTable: no empty slot");
     }
 
     // --------------------------------------------------------------- 删除
@@ -791,13 +827,13 @@ private:
             const size_type Home = JH & Mask;
             if (((I - Home) & Mask) < ((J - Home) & Mask)) {
                 Buckets[I] = Buckets[J];
-                Groups[infra::hashtable_detail::groupIndexOf(I)].set(infra::hashtable_detail::slotInGroup(I), infra::hashtable_detail::fingerprintOf(JH));
+                Groups[infra::hashtable_detail::getGroupIndexOf(I)].set(infra::hashtable_detail::getSlotInGroup(I), infra::hashtable_detail::getFingerprintOf(JH));
                 I = J;
             }
             J = (J + 1) & Mask;
         }
         Buckets[I] = nullptr;
-        Groups[infra::hashtable_detail::groupIndexOf(I)].set(infra::hashtable_detail::slotInGroup(I), SIMDControlByte::EmptyByte);
+        Groups[infra::hashtable_detail::getGroupIndexOf(I)].set(infra::hashtable_detail::getSlotInGroup(I), SIMDControlByte::EmptyByte);
     }
 
     void eraseNode(Node *Target) {
@@ -808,16 +844,19 @@ private:
     }
 
     // ---------------------------------------------------------------- 重哈希
-    void rehashImpl(size_type NewBucketCount) {
+    void rehashImpl(size_type NewBucketCount) noexcept(!GHasExceptionsFeature) {
         NewBucketCount                = infra::hashtable_detail::roundupPowerOfTwo(NewBucketCount);
         const size_type NewGroupCount = NewBucketCount / GroupSize;
 
         BucketAllocator BucketAlloc{Alloc};
         GroupAllocator GroupAlloc{Alloc};
 
-        Node **NewBuckets          = BucketAllocTraits::allocate(BucketAlloc, NewBucketCount);
-        SIMDControlByte *NewGroups = nullptr;
+        Node **NewBuckets           = nullptr;
+        SIMDControlByte* NewGroups  = nullptr;
+
+#if HAS_EXCEPTIONS
         try {
+            NewBuckets = BucketAllocTraits::allocate(BucketAlloc, NewBucketCount);
             std::fill_n(NewBuckets, NewBucketCount, static_cast<Node *>(nullptr));
             NewGroups = GroupAllocTraits::allocate(GroupAlloc, NewGroupCount);
             for (size_type I = 0; I < NewGroupCount; ++I) {
@@ -843,7 +882,7 @@ private:
                     Slot = (Slot + 1) & NewMask;
                 }
                 NewBuckets[Slot] = N;
-                NewGroups[Slot / GroupSize].set(Slot % GroupSize, infra::hashtable_detail::fingerprintOf(H));
+                NewGroups[Slot / GroupSize].set(Slot % GroupSize, infra::hashtable_detail::getFingerprintOf(H));
                 Curr = Curr->Next;
             }
         }
@@ -855,8 +894,44 @@ private:
             BucketAllocTraits::deallocate(BucketAlloc, NewBuckets, NewBucketCount);
             throw;
         }
+#else
+        // 无异常模式：所有可能失败的依赖必须在编译期  nothrow
+        static_assert(std::is_nothrow_invocable_v<Hash &, const Key &>,
+                      "rehash requires noexcept hashKey when exceptions are disabled");
+        static_assert(std::is_nothrow_default_constructible_v<SIMDControlByte>);
 
-        // 提交。
+        size_type ConstructedGroups = 0;
+
+        NewBuckets = tryAllocate(BucketAlloc, NewBucketCount);
+        if (!NewBuckets) {
+            throwBadAllocException();
+        }
+        std::fill_n(NewBuckets, NewBucketCount, static_cast<Node *>(nullptr));
+
+        NewGroups = tryAllocate(GroupAlloc, NewGroupCount);
+        if (!NewGroups) {
+            BucketAllocTraits::deallocate(BucketAlloc, NewBuckets, NewBucketCount);
+            throwBadAllocException();
+        }
+        for (; ConstructedGroups < NewGroupCount; ++ConstructedGroups) {
+            GroupAllocTraits::construct(GroupAlloc, NewGroups + ConstructedGroups);
+        }
+
+        const size_type NewMask = NewBucketCount - 1;
+        NodeBase *Curr          = Sentinel.Next;
+        while (Curr != &Sentinel) {
+            Node *N           = static_cast<Node *>(Curr);
+            const size_type H = hashKey(N->Value.first);   // static_assert 已保证 nothrow
+            size_type Slot    = H & NewMask;
+            while (NewBuckets[Slot] != nullptr) {
+                Slot = (Slot + 1) & NewMask;
+            }
+            NewBuckets[Slot] = N;
+            NewGroups[Slot / GroupSize].set(Slot % GroupSize, infra::hashtable_detail::getFingerprintOf(H));
+            Curr = Curr->Next;
+        }
+#endif
+
         Node **OldBuckets             = Buckets;
         SIMDControlByte *OldGroups    = Groups;
         const size_type OldCount      = BucketCount;
@@ -875,7 +950,7 @@ private:
     }
 
     void ensureCapacityForInsert() {
-        if (ElementCount + 1 > GrowthThreshold) UNLIKELY {
+        if (ElementCount + 1 > GrowthThreshold) [[unlikely]] {
             rehashImpl(BucketCount >= (std::numeric_limits<size_type>::max() >> 1)
                            ? BucketCount
                            : BucketCount * 2);
@@ -886,8 +961,11 @@ private:
     template<typename K, typename... Args>
     Node *allocateNode(K &&KeyValue, Args &&... Args_) {
         NodeAllocator NodeAlloc{Alloc};
-        Node *P = NodeAllocTraits::allocate(NodeAlloc, 1);
-        try {
+        Node *P = tryAllocate(NodeAlloc, 1);
+        if (!P) [[unlikely]] {
+            throwBadAllocException();
+        }
+        PICTOR_TRY {
             NodeAllocTraits::construct(
                                        NodeAlloc,
                                        P,
@@ -895,9 +973,9 @@ private:
                                        std::forward_as_tuple(std::forward<K>(KeyValue)),
                                        std::forward_as_tuple(std::forward<Args>(Args_)...));
         }
-        catch (...) {
+        PICTOR_CATCH_ALL {
             NodeAllocTraits::deallocate(NodeAlloc, P, 1);
-            throw;
+            PICTOR_RETHROW;
         }
         return P;
     }
@@ -908,32 +986,20 @@ private:
         NodeAllocTraits::deallocate(NodeAlloc, P, 1);
     }
 
-    // 分配器传播策略（C++11 标签分派替代 if constexpr） ------------------
-    void copyAssignImpl(const LinkedHashTable &Other, std::true_type) {
-        // 分配器传播或恒等：直接拷贝构造再交换（强异常保证）。
-        LinkedHashTable Tmp(Other);
-        swap(Tmp);
+    // 分配器传播策略（经 if constexpr 编译期分派） ------------------
+    void copyAssignImpl(const LinkedHashTable &Other) {
+        if constexpr (PropagateOnCopyAssignment::value || NodeAllocTraits::is_always_equal::value) {
+            // 分配器传播或恒等：直接拷贝构造再交换（强异常保证）。
+            LinkedHashTable Tmp(Other);
+            swap(Tmp);
+        }
+        else {
+            // 保留自身分配器；把 Other 的策略与元素拷贝进临时对象。
+            LinkedHashTable Tmp(0, Other.Hasher, Other.Equal, Alloc);
+            Tmp.copyFrom(Other);
+            swap(Tmp);
+        }
     }
-
-    void copyAssignImpl(const LinkedHashTable &Other, std::false_type) {
-        // 保留自身分配器；把 Other 的策略与元素拷贝进临时对象。
-        LinkedHashTable Tmp(0, Other.Hasher, Other.Equal, Alloc);
-        Tmp.copyFrom(Other);
-        swap(Tmp);
-    }
-
-    void moveAssignAlloc(LinkedHashTable &&Other, std::true_type) {
-        Alloc = std::move(Other.Alloc);
-    }
-
-    void moveAssignAlloc(LinkedHashTable &&, std::false_type) {}
-
-    void swapAlloc(LinkedHashTable &Other, std::true_type) {
-        using std::swap;
-        swap(Alloc, Other.Alloc);
-    }
-
-    void swapAlloc(LinkedHashTable &, std::false_type) {}
 
     // 链表操作 --------------------------------------------------------
     void linkTail(NodeBase *Target) noexcept {
@@ -952,8 +1018,12 @@ private:
 
     // 所有权 -------------------------------------------------------------
     void copyFrom(const LinkedHashTable &Other) {
+#if !HAS_EXCEPTIONS
+        static_assert(std::is_nothrow_invocable_v<Hash &, const Key &>,
+                      "copyFrom requires noexcept hashKey when exceptions are disabled");
+#endif
         allocateBuckets(Other.BucketCount == 0 ? 16 : Other.BucketCount);
-        try {
+        PICTOR_TRY {
             const NodeBase *Curr = Other.Sentinel.Next;
             while (Curr != &Other.Sentinel) {
                 const Node *Src   = static_cast<const Node *>(Curr);
@@ -964,16 +1034,16 @@ private:
                     Slot = (Slot + 1) & (BucketCount - 1);
                 }
                 Buckets[Slot] = NewNode;
-                Groups[infra::hashtable_detail::groupIndexOf(Slot)].set(infra::hashtable_detail::slotInGroup(Slot), infra::hashtable_detail::fingerprintOf(H));
+                Groups[infra::hashtable_detail::getGroupIndexOf(Slot)].set(infra::hashtable_detail::getSlotInGroup(Slot), infra::hashtable_detail::getFingerprintOf(H));
                 linkTail(NewNode);
                 ++ElementCount;
                 Curr = Curr->Next;
             }
         }
-        catch (...) {
+        PICTOR_CATCH_ALL {
             clear();
             deallocateBuckets();
-            throw;
+            PICTOR_RETHROW;
         }
     }
 

@@ -1,4 +1,4 @@
-﻿//
+//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -19,11 +19,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/StringView.hpp>
+#include <infra/common/Exception.hpp>
 
 namespace infra{
 /**
@@ -41,16 +42,16 @@ public:
     using view_type        = BasicStringView<CharType>;
     using code_point_range = CodePointRange<CharType>;
     using const_iterator   = const CharType *;
-    using LengthType       = typename std::conditional<(N < 256),
-                                                 std::uint8_t, typename std::conditional<(N < 65536),
-                                                     std::uint16_t, std::size_t>::type>::type;
+    using LengthType       = std::conditional_t<(N < 256),
+                                                 std::uint8_t,
+                                                 std::conditional_t<(N < 65536), std::uint16_t, std::size_t>>;
 
-    static CONSTEXPR size_type capacity() noexcept {
+    static constexpr size_type capacity() noexcept {
         return N;
     }
 
     /** @brief 空串 */
-    CONSTEXPR FixedString() noexcept : Length(0) {
+    constexpr FixedString() noexcept : Length(0) {
         Buffer[0] = CharType(0);
     }
 
@@ -69,7 +70,7 @@ public:
      * @param Literal 字符串字面量
      */
     template<std::size_t M>
-    CONSTEXPR FixedString(const CharType (&Literal)[M]) : Length(0) {
+    constexpr FixedString(const CharType (&Literal)[M]) : Length(0) {
         static_assert(M - 1 <= N, "FixedString: 字面量长度超过容量 N");
         Buffer[0] = CharType(0);
         assignView(view_type(Literal, M - 1));
@@ -116,7 +117,7 @@ public:
      */
     void append(view_type View) {
         if (View.size() > N - Length) {
-            throw std::length_error("FixedString::append: 内容超过容量 N");
+            throwLengthErrorException("FixedString::append: 内容超过容量 N");
         }
         std::char_traits<CharType>::copy(Buffer + Length, View.data(), View.size());
         Length          = static_cast<LengthType>(Length + View.size());
@@ -141,23 +142,23 @@ public:
     }
 
     // ------------------------------------------------------------------ 访问
-    NODISCARD constexpr size_type size() const noexcept {
+    [[nodiscard]] constexpr size_type size() const noexcept {
         return Length;
     }
 
-    NODISCARD constexpr bool isEmpty() const noexcept {
+    [[nodiscard]] constexpr bool isEmpty() const noexcept {
         return Length == 0;
     }
 
-    NODISCARD constexpr bool isFull() const noexcept {
+    [[nodiscard]] constexpr bool isFull() const noexcept {
         return Length == N;
     }
 
-    NODISCARD constexpr const CharType *data() const noexcept {
+    [[nodiscard]] constexpr const CharType *data() const noexcept {
         return Buffer;
     }
 
-    NODISCARD constexpr const CharType *cStr() const noexcept {
+    [[nodiscard]] constexpr const CharType *cStr() const noexcept {
         return Buffer;
     }
 
@@ -194,17 +195,17 @@ public:
     }
 
     /** @return 码点范围视图(迭代器分类见 CodePointIterator.hpp) */
-    NODISCARD code_point_range chars() const noexcept {
+    [[nodiscard]] code_point_range chars() const noexcept {
         return code_point_range(Buffer, Buffer + Length);
     }
 
     // ------------------------------------------------------------------ 视图/比较
     /** @brief 隐式退化为非拥有视图(比较矩阵的统一入口) */
-    NODISCARD constexpr operator view_type() const noexcept {
+    [[nodiscard]] constexpr operator view_type() const noexcept {
         return view_type(Buffer, Length);
     }
 
-    NODISCARD constexpr view_type view() const noexcept {
+    [[nodiscard]] constexpr view_type view() const noexcept {
         return view_type(Buffer, Length);
     }
 
@@ -343,15 +344,12 @@ public:
     }
 
 private:
-    // 手动循环赋值: C++14 下可常量求值(char_traits::copy 非 constexpr);
-    // C++11 下 CONSTEXPR 退化为普通函数
-    CONSTEXPR void assignView(view_type View) {
+    // C++17 起 std::char_traits::copy 可常量求值, 直接走标准库拷贝
+    constexpr void assignView(view_type View) {
         if (View.size() > N) {
-            throw std::length_error("FixedString::assign: 内容超过容量 N");
+            throwLengthErrorException("FixedString::assign: 内容超过容量 N");
         }
-        for (size_type I = 0; I < View.size(); ++I) {
-            Buffer[I] = View[I];
-        }
+        std::char_traits<CharType>::copy(Buffer, View.data(), View.size());
         Length          = static_cast<LengthType>(View.size());
         Buffer[Length] = CharType(0);
     }
@@ -360,11 +358,9 @@ private:
     LengthType Length;
 };
 
-#if HAS_CPP17
 // CTAD: FixedString S{"hello"}; 自动推导 N
 template<std::size_t M, typename CharType>
 FixedString(const CharType (&)[M]) -> FixedString<M - 1, CharType>;
-#endif
 
 /**
  * @brief 从字面量构造定长字符串(N 自动推导)
@@ -373,7 +369,7 @@ FixedString(const CharType (&)[M]) -> FixedString<M - 1, CharType>;
  * @return FixedString<M-1, CharType>
  */
 template<std::size_t M, typename CharType>
-CONSTEXPR FixedString<M - 1, CharType> makeFixedString(const CharType (&Literal)[M]) {
+constexpr FixedString<M - 1, CharType> makeFixedString(const CharType (&Literal)[M]) {
     return FixedString<M - 1, CharType>(Literal);
 }
 

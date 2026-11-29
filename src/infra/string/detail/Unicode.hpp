@@ -16,8 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
-
-#include <infra/common/VersionCompatibility.hpp>
+#include <span>
 
 namespace infra{
 namespace unicode{
@@ -227,7 +226,7 @@ inline std::uint32_t encodeUtf16(char32_t CodePoint, char16_t *Out) noexcept {
  * @param Count 单元数
  * @return 是否整体合法
  */
-CONSTEXPR inline bool isValidUtf16(const char16_t *Data, std::size_t Count) noexcept {
+constexpr inline bool isValidUtf16(const char16_t *Data, std::size_t Count) noexcept {
     std::size_t I = 0;
     while (I < Count) {
         const auto Unit = static_cast<char32_t>(Data[I]);
@@ -421,14 +420,14 @@ constexpr char32_t WhitespaceCodePoints[] = {
  * @brief 码点是否属于 Unicode 空白(表驱动, 跨平台确定)
  * @param CodePoint 码点值
  */
-CONSTEXPR inline bool isWhitespace(char32_t CodePoint) noexcept {
+constexpr inline bool isWhitespace(char32_t CodePoint) noexcept {
     // 快路径: ASCII 区间
     if (CodePoint <= 0x20u) {
         return (CodePoint >= 0x09u && CodePoint <= 0x0Du) ||
                (CodePoint >= 0x1Cu && CodePoint <= 0x20u);
     }
-    for (std::size_t I = 0; I < sizeof(WhitespaceCodePoints) / sizeof(WhitespaceCodePoints[0]); ++I) {
-        if (WhitespaceCodePoints[I] == CodePoint) {
+    for (const char32_t C : WhitespaceCodePoints) {
+        if (C == CodePoint) {
             return true;
         }
     }
@@ -441,11 +440,11 @@ CONSTEXPR inline bool isWhitespace(char32_t CodePoint) noexcept {
  * @param Set 码点集合(升序任意均可)
  * @param SetCount 集合大小
  */
-CONSTEXPR inline bool isInCodePointSet(char32_t CodePoint,
+constexpr inline bool isInCodePointSet(char32_t CodePoint,
                                                 const char32_t *Set,
                                                 std::size_t SetCount) noexcept {
-    for (std::size_t I = 0; I < SetCount; ++I) {
-        if (Set[I] == CodePoint) {
+    for (const char32_t C : std::span<const char32_t>(Set, SetCount)) {
+        if (C == CodePoint) {
             return true;
         }
     }

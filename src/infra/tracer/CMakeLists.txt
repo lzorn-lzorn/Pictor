@@ -1,4 +1,4 @@
-# InfraTracer — header-only tracing/benchmarking utilities (Benchmark).
+﻿# InfraTracer — header-only tracing/benchmarking utilities (Benchmark).
 # Depends on the containers module.
 add_library(InfraTracer INTERFACE)
 
@@ -7,4 +7,4 @@ add_library(InfraTracer INTERFACE)
 target_include_directories(InfraTracer INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 
 target_link_libraries(InfraTracer INTERFACE InfraCommon InfraContainers)
-target_compile_features(InfraTracer INTERFACE cxx_std_11)
+target_compile_features(InfraTracer INTERFACE cxx_std_23)

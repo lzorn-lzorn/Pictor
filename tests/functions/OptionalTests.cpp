@@ -1,14 +1,12 @@
-// Tests for infra::Optional —— C++23 std::optional 的 C++11 语法完整实现
-// (<infra/functions/Optional.hpp>), 以及 <infra/common/VersionCompatibility.hpp>
-// 中的兼容层别名(compat::Optional / nullopt / make_optional 等)。
+// Tests for infra::Optional —— <infra/functions/Optional.hpp> 的自包含
+// C++23 std::optional 等价实现(纯 C++23, 仅依赖标准库头文件, 可单独使用)。
 //
-// 用例直接针对 infra::Optional 编写: 即使本测试以 C++23 编译, 该类型也始终是
-// 独立实现(compat::Optional 在 C++23 下才别名到 std::optional), 因此这里覆盖
-// 的是自有实现的全部 API 与语义。
+// 用例直接针对 infra::Optional 编写: infra 其余代码统一使用 std::optional,
+// 本头文件作为独立工具保留, 这里覆盖其全部 API 与语义。
+//
 
 #include "TestFramework.h"
 
-#include "infra/common/VersionCompatibility.hpp"
 #include "infra/functions/Optional.hpp"
 
 #include <map>
@@ -449,33 +447,17 @@ PICTOR_TEST_CASE(OptionalHash)
     PICTOR_CHECK_EQ(M.count(B), 1u);
 }
 
-PICTOR_TEST_CASE(OptionalCompatLayer)
+PICTOR_TEST_CASE(OptionalStandaloneAlias)
 {
-    // 兼容层: compat::Optional / nullopt / nullopt_t / make_optional / in_place
-    infra::compat::Optional<int> A = infra::compat::make_optional<int>(3);
-    PICTOR_CHECK(A.has_value());
-    PICTOR_CHECK_EQ(A.value(), 3);
+    // 小写别名: infra::optional<T> == infra::Optional<T>
+    static_assert(std::is_same<infra::optional<int>, infra::Optional<int> >::value,
+                  "infra::optional 应为 infra::Optional 的别名");
+    infra::optional<int> A = 1;
+    PICTOR_CHECK_EQ(A.value(), 1);
 
-    A = infra::compat::nullopt;
-    PICTOR_CHECK(!A);
-
-    infra::compat::Optional<std::pair<int, int> > P(infra::compat::in_place, 1, 2);
-    PICTOR_CHECK_EQ(P->second, 2);
-
-    // C++23 下 compat::Optional 即 std::optional(本测试构建为 C++23)
-    static_assert(std::is_same<infra::compat::Optional<int>, std::optional<int> >::value,
-                  "C++23 下 compat::Optional 应为 std::optional");
-    static_assert(std::is_same<infra::compat::nullopt_t, std::nullopt_t>::value,
-                  "C++23 下 compat::nullopt_t 应为 std::nullopt_t");
-
-    // 兼容层 nullopt 与 std::nullopt 互通
-    std::optional<int> Std = infra::compat::nullopt;
-    PICTOR_CHECK(!Std);
-
-    // 兼容层 Optional 具备 C++23 单子操作
-    infra::compat::Optional<int> M(40);
-    infra::compat::Optional<int> N = M.transform([](int V) { return V + 2; });
-    PICTOR_CHECK_EQ(N.value(), 42);
+    // 头文件自包含: 不依赖任何项目内头文件即可使用全部 API(本 TU 已独立包含)
+    infra::optional<std::string> S = infra::make_optional<std::string>("standalone");
+    PICTOR_CHECK_EQ(S->size(), 10u);
 }
 
 PICTOR_TEST_CASE(OptionalDeductionGuide)

@@ -13,14 +13,17 @@
  * - FNV-1a 64 跨平台确定: 单元按小端字节序分解, 不受平台端序影响;
  * - 哈希值不跨版本稳定 —— 存档/网络引用驻留名索引, 不存哈希;
  * - 容器(FlatHashTable/unordered_map)内部有自己的终结器/混洗, 这里只提供原值。
- * 异构查找: TransparentHash 配 std::equal_to<>(C++14 起生效, C++11 下标记无害)。
+ * 异构查找: TransparentHash 配 std::equal_to<>(C++14 起为标准库特性)。
  */
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <span>
+#include <type_traits>
+#include <unordered_map>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/FixedString.hpp>
 #include <infra/string/detail/StringView.hpp>
@@ -36,45 +39,15 @@ constexpr std::uint64_t FnvPrime64       = 1099511628211ULL;
  * @param ByteCount 字节数
  * @return 64 位哈希(不混洗; 容器层会自行混洗)
  */
-CONSTEXPR inline std::uint64_t fnv1a64(const void *Data, std::size_t ByteCount) noexcept {
+constexpr inline std::uint64_t fnv1a64(const void *Data, std::size_t ByteCount) noexcept {
     const auto *Bytes   = static_cast<const std::uint8_t *>(Data);
     std::uint64_t Value = FnvOffsetBasis64;
-    for (std::size_t I = 0; I < ByteCount; ++I) {
-        Value ^= Bytes[I];
+    for (const std::uint8_t B : std::span<const std::uint8_t>(Bytes, ByteCount)) {
+        Value ^= B;
         Value *= FnvPrime64;
     }
     return Value;
 }
-
-namespace hash_detail{
-// 多字节单元(char16_t/char32_t): 按小端字节序分解 → 跨平台确定
-template<typename CharType>
-CONSTEXPR inline std::uint64_t fnv1a64ViewImpl(BasicStringView<CharType> View,
-                                                        std::false_type) noexcept {
-    std::uint64_t Value = FnvOffsetBasis64;
-    for (std::size_t I = 0; I < View.size(); ++I) {
-        const auto Unit = static_cast<std::uint32_t>(static_cast<typename std::make_unsigned<CharType>::type>(View[I]));
-        Value ^= Unit & 0xFFu;
-        Value *= FnvPrime64;
-        Value ^= (Unit >> 8) & 0xFFu;
-        Value *= FnvPrime64;
-        if (sizeof(CharType) == 4) {
-            Value ^= (Unit >> 16) & 0xFFu;
-            Value *= FnvPrime64;
-            Value ^= (Unit >> 24) & 0xFFu;
-            Value *= FnvPrime64;
-        }
-    }
-    return Value;
-}
-
-// 单字节单元(char): 直接走原始字节路径 → 与 fnv1a64(void*, n) 完全一致
-// (驻留表 load 以原始字节哈希, 查找以视图哈希, 两者必须一致)
-template<typename CharType>
-CONSTEXPR inline std::uint64_t fnv1a64ViewImpl(BasicStringView<CharType> View, std::true_type) noexcept {
-    return fnv1a64(View.data(), View.size());
-}
-} // namespace hash_detail
 
 /**
  * @brief FNV-1a 64: 字符串视图(char 与原始字节版一致; 多字节单元按小端分解 → 跨平台确定)
@@ -82,8 +55,28 @@ CONSTEXPR inline std::uint64_t fnv1a64ViewImpl(BasicStringView<CharType> View, s
  * @return 64 位哈希
  */
 template<typename CharType>
-CONSTEXPR inline std::uint64_t fnv1a64(BasicStringView<CharType> View) noexcept {
-    return hash_detail::fnv1a64ViewImpl(View, std::integral_constant<bool, sizeof(CharType) == 1>());
+constexpr inline std::uint64_t fnv1a64(BasicStringView<CharType> View) noexcept {
+    // 单字节单元(char): 直接走原始字节路径 → 与 fnv1a64(void*, n) 完全一致
+    // (驻留表 load 以原始字节哈希, 查找以视图哈希, 两者必须一致)
+    if constexpr (sizeof(CharType) == 1) {
+        return fnv1a64(View.data(), View.size());
+    }
+    // 多字节单元(char16_t/char32_t): 按小端字节序分解 → 跨平台确定
+    std::uint64_t Value = FnvOffsetBasis64;
+    for (const CharType C : View) {
+        const auto Unit = static_cast<std::uint32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
+        Value ^= Unit & 0xFFu;
+        Value *= FnvPrime64;
+        Value ^= (Unit >> 8) & 0xFFu;
+        Value *= FnvPrime64;
+        if constexpr (sizeof(CharType) == 4) {
+            Value ^= (Unit >> 16) & 0xFFu;
+            Value *= FnvPrime64;
+            Value ^= (Unit >> 24) & 0xFFu;
+            Value *= FnvPrime64;
+        }
+    }
+    return Value;
 }
 
 /**
@@ -94,8 +87,8 @@ CONSTEXPR inline std::uint64_t fnv1a64(BasicStringView<CharType> View) noexcept 
 template<typename CharType>
 inline std::uint64_t foldCaseAscii(BasicStringView<CharType> View) noexcept {
     std::uint64_t Value = FnvOffsetBasis64;
-    for (std::size_t I = 0; I < View.size(); ++I) {
-        auto Unit = static_cast<std::uint32_t>(static_cast<typename std::make_unsigned<CharType>::type>(View[I]));
+    for (const CharType C : View) {
+        auto Unit = static_cast<std::uint32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
         if (Unit >= 'A' && Unit <= 'Z') {
             Unit += 32;
         }
@@ -103,7 +96,7 @@ inline std::uint64_t foldCaseAscii(BasicStringView<CharType> View) noexcept {
         Value *= FnvPrime64;
         Value ^= (Unit >> 8) & 0xFFu;
         Value *= FnvPrime64;
-        if (sizeof(CharType) == 4) {
+        if constexpr (sizeof(CharType) == 4) {
             Value ^= (Unit >> 16) & 0xFFu;
             Value *= FnvPrime64;
             Value ^= (Unit >> 24) & 0xFFu;
@@ -115,7 +108,7 @@ inline std::uint64_t foldCaseAscii(BasicStringView<CharType> View) noexcept {
 
 /**
  * @brief 透明哈希: 配合 std::equal_to<> 实现异构查找
- * @note 容器需为 C++14 及以上才启用异构重载; C++11 下作为普通哈希使用。
+ * @note 透明查找自 C++14 起为标准库特性, C++23 下恒生效。
  *       示例: std::unordered_map<String, T, infra::hash::TransparentHash, std::equal_to<>>
  *       → 可直接以 StringView / const char* 查找, 零临时构造
  */

@@ -1,9 +1,8 @@
 //
 // Created by Administrator on 2026/11/18.
 //
-// C++11 兼容(2026/11 重构): string_view / Optional / to_chars / from_chars 走
-// infra::compat; std::expected 走 infra::serde_detail::Expected; std::variant 访问经
-// ini_detail::getIf<T>; if 初始化语句/contains/std::erase 等 C++17/20 写法改写。
+// 纯 C++23: string_view / optional / expected / variant / to_chars /
+// from_chars 均为原生 std:: 设施。
 //
 
 // getenv 在 MSVC 下被标记为 unsafe, 本文件只用其读取环境变量(不做写入)
@@ -12,6 +11,8 @@
 #include "Ini.hpp"
 
 #include "IniFile.hpp"
+
+#include <infra/common/Exception.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -46,24 +47,20 @@ namespace
         return Character == ' ' || Character == '\t' || Character == '\r';
     }
 
-    NODISCARD TrimmedRange trimRange(infra::compat::string_view Text) noexcept
+    [[nodiscard]] TrimmedRange trimRange(std::string_view Text) noexcept
     {
-        std::size_t Begin = 0;
-        std::size_t End = Text.size();
-        while (Begin < End && isTrimChar(Text[Begin]))
+        const std::size_t Begin = Text.find_first_not_of(" \t\r");
+        if (Begin == std::string_view::npos)
         {
-            ++Begin;
+            return TrimmedRange{ Text.size(), 0 };
         }
-        while (End > Begin && isTrimChar(Text[End - 1]))
-        {
-            --End;
-        }
+        const std::size_t End = Text.find_last_not_of(" \t\r") + 1;
         return TrimmedRange{ Begin, End - Begin };
     }
 
-    NODISCARD infra::compat::string_view applyTrim(infra::compat::string_view Text, TrimmedRange Range) noexcept
+    [[nodiscard]] std::string_view applyTrim(std::string_view Text, TrimmedRange Range) noexcept
     {
-        return infra::compat::string_view(Text.data() + Range.Offset, Range.Length);
+        return std::string_view(Text.data() + Range.Offset, Range.Length);
     }
 
     bool isWhitespace(char Character) noexcept
@@ -72,28 +69,16 @@ namespace
     }
 
     /** @brief ASCII 大小写不敏感比较。 */
-    bool equalsIgnoreCase(infra::compat::string_view A, infra::compat::string_view B) noexcept
+    bool equalsIgnoreCase(std::string_view A, std::string_view B) noexcept
     {
-        if (A.size() != B.size())
-        {
-            return false;
-        }
-        for (std::size_t I = 0; I < A.size(); ++I)
-        {
-            const char CA = static_cast<char>(
-                std::tolower(static_cast<unsigned char>(A[I])));
-            const char CB = static_cast<char>(
-                std::tolower(static_cast<unsigned char>(B[I])));
-            if (CA != CB)
-            {
-                return false;
-            }
-        }
-        return true;
+        return std::ranges::equal(A, B, [](char CA, char CB) {
+            return std::tolower(static_cast<unsigned char>(CA)) ==
+                   std::tolower(static_cast<unsigned char>(CB));
+        });
     }
 
     /** @brief UTF-8 合法性校验(拒绝过长编码/代理区/超范围码点)。 */
-    NODISCARD bool isValidUtf8(infra::compat::string_view Text) noexcept
+    [[nodiscard]] bool isValidUtf8(std::string_view Text) noexcept
     {
         const std::size_t N = Text.size();
         std::size_t I = 0;
@@ -170,7 +155,7 @@ namespace
     }
 
     /** @brief 值/列表元素的通用转义处理: 消费 Line[I] 处的反斜杠转义并追加到 Out。 */
-    void appendEscape(infra::compat::string_view Line, std::size_t& I, std::string& Out, bool& BadHex)
+    void appendEscape(std::string_view Line, std::size_t& I, std::string& Out, bool& BadHex)
     {
         if (I + 1 >= Line.size())
         {
@@ -218,7 +203,7 @@ namespace
     }
 
     /** @brief 列表内部 "[a, "b,c", d]" -> {"a", "b,c", "d"}(失败返回 false, 整体按字符串)。 */
-    NODISCARD bool parseListElements(infra::compat::string_view Inner, IniStringList& Out)
+    [[nodiscard]] bool parseListElements(std::string_view Inner, IniStringList& Out)
     {
         const TrimmedRange Whole = trimRange(Inner);
         if (Whole.Length == 0)
@@ -248,8 +233,8 @@ namespace
             }
             if (C == ',' && !InQuotes)
             {
-                Out.push_back(ini_detail::viewToString(
-                    applyTrim(ini_detail::toStringView(Element), trimRange(ini_detail::toStringView(Element)))));
+                Out.push_back(std::string(
+                    applyTrim(std::string_view(Element), trimRange(std::string_view(Element)))));
                 Element.clear();
                 continue;
             }
@@ -259,8 +244,8 @@ namespace
         {
             return false;
         }
-        Out.push_back(ini_detail::viewToString(
-            applyTrim(ini_detail::toStringView(Element), trimRange(ini_detail::toStringView(Element)))));
+        Out.push_back(std::string(
+            applyTrim(std::string_view(Element), trimRange(std::string_view(Element)))));
         return true;
     }
 
@@ -270,14 +255,14 @@ namespace
         if (EnableLists && Value.size() >= 2 && Value.front() == '[' && Value.back() == ']')
         {
             IniStringList List;
-            if (parseListElements(infra::compat::string_view(Value.data() + 1, Value.size() - 2), List))
+            if (parseListElements(std::string_view(Value.data() + 1, Value.size() - 2), List))
             {
                 return List;
             }
             // 列表解析失败 -> 作为普通字符串
         }
 
-        const infra::compat::string_view V = ini_detail::toStringView(Value);
+        const std::string_view V = std::string_view(Value);
         if (equalsIgnoreCase(V, "true") || equalsIgnoreCase(V, "yes") || equalsIgnoreCase(V, "on"))
         {
             return true;
@@ -315,7 +300,7 @@ namespace
             }
 
             IniStringList List;
-            if (const auto* Old = ini_detail::getIf<IniStringList>(&Existing.Value))
+            if (const auto* Old = std::get_if<IniStringList>(&Existing.Value))
             {
                 List = *Old;
             }
@@ -323,7 +308,7 @@ namespace
             {
                 List.push_back(ini_detail::variantToString(Existing.Value));
             }
-            if (const auto* New = ini_detail::getIf<IniStringList>(&Entry.Value))
+            if (const auto* New = std::get_if<IniStringList>(&Entry.Value))
             {
                 for (const std::string& Element : *New)
                 {
@@ -341,7 +326,7 @@ namespace
     }
 
     /** @brief ${VAR} 环境变量插值(失败/严格模式返回错误)。 */
-    infra::compat::Optional<IniError> interpolate(std::string& Value, bool Strict)
+    std::optional<IniError> interpolate(std::string& Value, bool Strict)
     {
         std::string Out;
         std::size_t Pos = 0;
@@ -376,12 +361,12 @@ namespace
             Pos = End + 1;
         }
         Value = std::move(Out);
-        return infra::compat::nullopt;
+        return std::nullopt;
     }
 
     /** @brief Section 名是否需要引号包裹(含策略附加字符集)。 */
-    NODISCARD bool needsSectionQuoting(infra::compat::string_view Name,
-                                              infra::compat::string_view ExtraSectionNameChars) noexcept
+    [[nodiscard]] bool needsSectionQuoting(std::string_view Name,
+                                              std::string_view ExtraSectionNameChars) noexcept
     {
         if (Name.empty())
         {
@@ -397,7 +382,7 @@ namespace
             {
                 continue;
             }
-            if (ExtraSectionNameChars.find(C) != infra::compat::string_view::npos)
+            if (ExtraSectionNameChars.contains(C))
             {
                 continue;
             }
@@ -407,7 +392,7 @@ namespace
     }
 
     /** @brief 引号包裹 Section 名(转义 \ 与 ")。 */
-    std::string quoteSectionName(infra::compat::string_view Name)
+    std::string quoteSectionName(std::string_view Name)
     {
         std::string Out = "\"";
         for (const char C : Name)
@@ -425,27 +410,24 @@ namespace
     /** @brief variant -> 可写入文本(字符串按需引号, 列表加方括号)。 */
     std::string valueToIniText(const IniVariant& Value)
     {
-        if (const std::string* S = ini_detail::getIf<std::string>(&Value))
-        {
-            return ini_detail::valueToText(ini_detail::toStringView(*S));
-        }
-        if (const IniStringList* L = ini_detail::getIf<IniStringList>(&Value))
-        {
-            return ini_detail::listToString(*L);
-        }
-        if (const bool* B = ini_detail::getIf<bool>(&Value))
-        {
-            return ini_detail::scalarToString(*B);
-        }
-        if (const std::int64_t* I = ini_detail::getIf<std::int64_t>(&Value))
-        {
-            return ini_detail::scalarToString(*I);
-        }
-        if (const double* D = ini_detail::getIf<double>(&Value))
-        {
-            return ini_detail::scalarToString(*D);
-        }
-        return std::string();
+        return std::visit(
+            [](const auto& V) -> std::string
+            {
+                using T = std::decay_t<decltype(V)>;
+                if constexpr (std::is_same_v<T, std::string>)
+                {
+                    return ini_detail::valueToText(std::string_view(V));
+                }
+                else if constexpr (std::is_same_v<T, IniStringList>)
+                {
+                    return ini_detail::listToString(V);
+                }
+                else
+                {
+                    return ini_detail::scalarToString(V); // bool / int64_t / double
+                }
+            },
+            Value);
     }
 
     void appendLines(std::string& Out, const std::vector<std::string>& Lines)
@@ -511,13 +493,13 @@ std::string IniError::asString(const IniError& Error)
 // IniChecker
 // ============================================================================
 
-IniLineKind IniChecker::classify(infra::compat::string_view Line) const noexcept
+IniLineKind IniChecker::classify(std::string_view Line) const noexcept
 {
     if (Line.empty())
     {
         return IniLineKind::Blank;
     }
-    if (Policy.AnnotationChars.find(Line.front()) != infra::compat::string_view::npos)
+    if (Policy.AnnotationChars.contains(Line.front()))
     {
         return IniLineKind::Comment;
     }
@@ -528,15 +510,15 @@ IniLineKind IniChecker::classify(infra::compat::string_view Line) const noexcept
     return IniLineKind::KeyValue;
 }
 
-infra::compat::Optional<IniError> IniChecker::checkSectionName(infra::compat::string_view Name) const
+std::optional<IniError> IniChecker::checkSectionName(std::string_view Name) const
 {
     if (Name.empty())
     {
-        return IniError{ IniError::Code::InvalidSectionName, 0, ini_detail::viewToString(Name) };
+        return IniError{ IniError::Code::InvalidSectionName, 0, std::string(Name) };
     }
     if (Policy.AllowAnySectionName)
     {
-        return infra::compat::nullopt;
+        return std::nullopt;
     }
     for (const char Character : Name)
     {
@@ -548,16 +530,16 @@ infra::compat::Optional<IniError> IniChecker::checkSectionName(infra::compat::st
         {
             continue;
         }
-        if (Policy.ExtraSectionNameChars.find(Character) != infra::compat::string_view::npos)
+        if (Policy.ExtraSectionNameChars.contains(Character))
         {
             continue;
         }
-        return IniError{ IniError::Code::InvalidSectionName, 0, ini_detail::viewToString(Name) };
+        return IniError{ IniError::Code::InvalidSectionName, 0, std::string(Name) };
     }
-    return infra::compat::nullopt;
+    return std::nullopt;
 }
 
-infra::compat::Optional<IniError> IniChecker::checkKeyValue(const IniKeyValueRaw& Raw) const
+std::optional<IniError> IniChecker::checkKeyValue(const IniKeyValueRaw& Raw) const
 {
     if (Raw.HasInteriorSpace && !Policy.InteriorSpaceInKey)
     {
@@ -566,7 +548,7 @@ infra::compat::Optional<IniError> IniChecker::checkKeyValue(const IniKeyValueRaw
 
     for (const char Character : Raw.Key)
     {
-        if (Policy.ForbiddenKeyChars.find(Character) != infra::compat::string_view::npos)
+        if (Policy.ForbiddenKeyChars.contains(Character))
         {
             return IniError{ IniError::Code::InvalidKeyCharacter, 0, Raw.Key };
         }
@@ -616,7 +598,7 @@ infra::compat::Optional<IniError> IniChecker::checkKeyValue(const IniKeyValueRaw
         return IniError{ IniError::Code::EmptyKey, 0, {} };
     }
 
-    return infra::compat::nullopt;
+    return std::nullopt;
 }
 
 void IniChecker::finalize(IniKeyValueRaw& Raw) const
@@ -631,11 +613,11 @@ void IniChecker::finalize(IniKeyValueRaw& Raw) const
     }
     if (Policy.KeyCaseMode != ECaseMode::Default)
     {
-        Raw.Key = normalizeKey(ini_detail::toStringView(Raw.Key));
+        Raw.Key = normalizeKey(std::string_view(Raw.Key));
     }
 }
 
-std::string IniChecker::normalizeKey(infra::compat::string_view Key) const
+std::string IniChecker::normalizeKey(std::string_view Key) const
 {
     std::string Out;
     Out.reserve(Key.size());
@@ -660,17 +642,13 @@ std::string IniChecker::normalizeKey(infra::compat::string_view Key) const
 // 纯解析: 只做语法切分, 不含任何策略判断
 // ============================================================================
 
-infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(infra::compat::string_view Line,
-                                                                  infra::compat::string_view DelimiterChars,
-                                                                  infra::compat::string_view AnnotationChars)
+std::expected<IniKeyValueRaw, IniError> parseIniKeyValue(std::string_view Line,
+                                                                  std::string_view DelimiterChars,
+                                                                  std::string_view AnnotationChars)
 {
     const std::size_t Length = Line.size();
-    std::size_t I = 0;
-
-    while (I < Length && isWhitespace(Line[I]))
-    {
-        ++I;
-    }
+    std::size_t I = static_cast<std::size_t>(
+        std::ranges::find_if_not(Line, isWhitespace) - Line.begin());
 
     IniKeyValueRaw Raw;
     Raw.Key.reserve(DefaultIniKeyLength);
@@ -683,15 +661,15 @@ infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(infra::
     {
         const char Character = Line[I];
 
-        if (DelimiterChars.find(Character) != infra::compat::string_view::npos)
+        if (DelimiterChars.contains(Character))
         {
             Raw.HasDelimiter = true;
             break;
         }
-        if (AnnotationChars.find(Character) != infra::compat::string_view::npos)
+        if (AnnotationChars.contains(Character))
         {
-            return infra::serde_detail::unexpected(
-                IniError{ IniError::Code::CommentInKey, 0, ini_detail::viewToString(Line) });
+            return std::unexpected(
+                IniError{ IniError::Code::CommentInKey, 0, std::string(Line) });
         }
         if (isWhitespace(Character))
         {
@@ -714,10 +692,9 @@ infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(infra::
     if (Raw.HasDelimiter)
     {
         ++I;
-        while (I < Length && isWhitespace(Line[I]))
-        {
-            ++I;
-        }
+        const std::string_view ValueTail = Line.substr(I);
+        I += static_cast<std::size_t>(
+            std::ranges::find_if_not(ValueTail, isWhitespace) - ValueTail.begin());
 
         bool InQuotes = false;
         std::size_t SignificantLength = 0;
@@ -744,7 +721,7 @@ infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(infra::
                     SignificantLength = Raw.Value.size();
                     continue;
                 }
-                if (!InQuotes && AnnotationChars.find(Character) != infra::compat::string_view::npos)
+                if (!InQuotes && AnnotationChars.contains(Character))
                 {
                     break; // 尾注释
                 }
@@ -776,8 +753,8 @@ infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(infra::
                 appendEscape(Line, I, Raw.Value, BadHex);
                 if (BadHex)
                 {
-                    return infra::serde_detail::unexpected(
-                        IniError{ IniError::Code::InvalidEscapeSequence, 0, ini_detail::viewToString(Line) });
+                    return std::unexpected(
+                        IniError{ IniError::Code::InvalidEscapeSequence, 0, std::string(Line) });
                 }
                 SignificantLength = Raw.Value.size();
                 continue;
@@ -791,14 +768,14 @@ infra::serde_detail::Expected<IniKeyValueRaw, IniError> parseIniKeyValue(infra::
 
             if (!InQuotes)
             {
-                if (AnnotationChars.find(Character) != infra::compat::string_view::npos)
+                if (AnnotationChars.contains(Character))
                 {
                     break;
                 }
-                if (DelimiterChars.find(Character) != infra::compat::string_view::npos)
+                if (DelimiterChars.contains(Character))
                 {
-                    return infra::serde_detail::unexpected(
-                        IniError{ IniError::Code::SecondDelimiterInValue, 0, ini_detail::viewToString(Line) });
+                    return std::unexpected(
+                        IniError{ IniError::Code::SecondDelimiterInValue, 0, std::string(Line) });
                 }
             }
 
@@ -830,42 +807,42 @@ struct Ini::ParseState
     bool HasContent = false;
 };
 
-infra::serde_detail::Expected<Ini, IniError> Ini::fromString(infra::compat::string_view IniContent)
+std::expected<Ini, IniError> Ini::fromString(std::string_view IniContent)
 {
     Ini Result;
-    infra::serde_detail::Expected<void, IniError> Parsed = Result.parse(IniContent);
+    std::expected<void, IniError> Parsed = Result.parse(IniContent);
     if (!Parsed)
     {
-        return infra::serde_detail::unexpected(Parsed.error());
+        return std::unexpected(Parsed.error());
     }
     return Result;
 }
 
-infra::serde_detail::Expected<Ini, IniError> Ini::fromFile(infra::compat::string_view FilePath)
+std::expected<Ini, IniError> Ini::fromFile(std::string_view FilePath)
 {
-    infra::serde_detail::Expected<std::string, IniError> Content = readIniFile(FilePath);
+    std::expected<std::string, IniError> Content = readIniFile(FilePath);
     if (!Content)
     {
-        return infra::serde_detail::unexpected(Content.error());
+        return std::unexpected(Content.error());
     }
     Ini Result;
-    infra::serde_detail::Expected<void, IniError> Parsed = Result.parse(ini_detail::toStringView(*Content));
+    std::expected<void, IniError> Parsed = Result.parse(std::string_view(*Content));
     if (!Parsed)
     {
-        return infra::serde_detail::unexpected(Parsed.error());
+        return std::unexpected(Parsed.error());
     }
     Result.SourcePath.assign(FilePath.data(), FilePath.size());
     return Result;
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::load(infra::compat::string_view FilePath)
+std::expected<void, IniError> Ini::load(std::string_view FilePath)
 {
-    infra::serde_detail::Expected<std::string, IniError> Content = readIniFile(FilePath);
+    std::expected<std::string, IniError> Content = readIniFile(FilePath);
     if (!Content)
     {
         return fail(Content.error());
     }
-    infra::serde_detail::Expected<void, IniError> Parsed = parse(ini_detail::toStringView(*Content));
+    std::expected<void, IniError> Parsed = parse(std::string_view(*Content));
     if (Parsed)
     {
         SourcePath.assign(FilePath.data(), FilePath.size());
@@ -873,14 +850,14 @@ infra::serde_detail::Expected<void, IniError> Ini::load(infra::compat::string_vi
     return Parsed;
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::loadMapped(infra::compat::string_view FilePath)
+std::expected<void, IniError> Ini::loadMapped(std::string_view FilePath)
 {
-    infra::serde_detail::Expected<IniMappedFile, IniError> Mapped = mapIniFile(FilePath);
+    std::expected<IniMappedFile, IniError> Mapped = mapIniFile(FilePath);
     if (!Mapped)
     {
         return fail(Mapped.error());
     }
-    infra::serde_detail::Expected<void, IniError> Parsed = parse(Mapped->view());
+    std::expected<void, IniError> Parsed = parse(Mapped->view());
     if (Parsed)
     {
         SourcePath.assign(FilePath.data(), FilePath.size());
@@ -888,7 +865,7 @@ infra::serde_detail::Expected<void, IniError> Ini::loadMapped(infra::compat::str
     return Parsed;
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::parse(infra::compat::string_view IniContent)
+std::expected<void, IniError> Ini::parse(std::string_view IniContent)
 {
     Sections.clear();
     SectionOrder.clear();
@@ -903,32 +880,32 @@ infra::serde_detail::Expected<void, IniError> Ini::parse(infra::compat::string_v
     }
 
     ParseState State;
-    infra::compat::string_view Remaining = IniContent;
+    std::string_view Remaining = IniContent;
     std::size_t LineNumber = 0;
     while (!Remaining.empty())
     {
         ++LineNumber;
         const std::size_t Newline = Remaining.find('\n');
-        infra::compat::string_view RawLine =
-            (Newline == infra::compat::string_view::npos)
+        std::string_view RawLine =
+            (Newline == std::string_view::npos)
                 ? Remaining
-                : infra::compat::string_view(Remaining.data(), Newline);
+                : std::string_view(Remaining.data(), Newline);
         Remaining =
-            (Newline == infra::compat::string_view::npos)
-                ? infra::compat::string_view{}
+            (Newline == std::string_view::npos)
+                ? std::string_view{}
                 : Remaining.substr(Newline + 1);
 
-        if (!RawLine.empty() && RawLine.back() == '\r')
+        if (RawLine.ends_with('\r'))
         {
-            RawLine = infra::compat::string_view(RawLine.data(), RawLine.size() - 1); // CRLF
+            RawLine = std::string_view(RawLine.data(), RawLine.size() - 1); // CRLF
         }
-        infra::compat::Optional<IniError> Error = feedLine(RawLine, LineNumber, State);
+        std::optional<IniError> Error = feedLine(RawLine, LineNumber, State);
         if (Error)
         {
             return fail(*Error);
         }
     }
-    infra::compat::Optional<IniError> Error = finishParse(State);
+    std::optional<IniError> Error = finishParse(State);
     if (Error)
     {
         return fail(*Error);
@@ -936,7 +913,7 @@ infra::serde_detail::Expected<void, IniError> Ini::parse(infra::compat::string_v
     return {};
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::parse(std::istream& Stream)
+std::expected<void, IniError> Ini::parse(std::istream& Stream)
 {
     Sections.clear();
     SectionOrder.clear();
@@ -951,21 +928,21 @@ infra::serde_detail::Expected<void, IniError> Ini::parse(std::istream& Stream)
     while (std::getline(Stream, Line))
     {
         ++LineNumber;
-        if (!Line.empty() && Line.back() == '\r')
+        if (Line.ends_with('\r'))
         {
             Line.pop_back();
         }
-        if (Checker.policy().ValidateUtf8 && !isValidUtf8(ini_detail::toStringView(Line)))
+        if (Checker.policy().ValidateUtf8 && !isValidUtf8(std::string_view(Line)))
         {
             return fail(IniError{ IniError::Code::InvalidUtf8, LineNumber, {} });
         }
-        infra::compat::Optional<IniError> Error = feedLine(ini_detail::toStringView(Line), LineNumber, State);
+        std::optional<IniError> Error = feedLine(std::string_view(Line), LineNumber, State);
         if (Error)
         {
             return fail(*Error);
         }
     }
-    infra::compat::Optional<IniError> Error = finishParse(State);
+    std::optional<IniError> Error = finishParse(State);
     if (Error)
     {
         return fail(*Error);
@@ -973,21 +950,21 @@ infra::serde_detail::Expected<void, IniError> Ini::parse(std::istream& Stream)
     return {};
 }
 
-infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLine, std::size_t LineNumber,
+std::optional<IniError> Ini::feedLine(std::string_view RawLine, std::size_t LineNumber,
                                                 ParseState& State)
 {
-    LineBuffer.push_back(ini_detail::viewToString(RawLine));
+    LineBuffer.push_back(std::string(RawLine));
 
     // ---------- 续行内容: 原样拼接 ----------
     if (State.HasPendingRaw)
     {
-        const infra::compat::string_view Line = applyTrim(RawLine, trimRange(RawLine));
+        const std::string_view Line = applyTrim(RawLine, trimRange(RawLine));
         if (Checker.classify(Line) == IniLineKind::SectionHeader)
         {
             // 防呆: 续行遇到新的 Section 头 -> 终止续行(去掉末尾空白), 本行按普通行重新处理
-            const TrimmedRange Range = trimRange(ini_detail::toStringView(State.PendingRaw.Value));
+            const TrimmedRange Range = trimRange(std::string_view(State.PendingRaw.Value));
             State.PendingRaw.Value.resize(Range.Offset + Range.Length);
-            infra::compat::Optional<IniError> Error = commitEntry(State.PendingRaw, State.PendingRawLine, State);
+            std::optional<IniError> Error = commitEntry(State.PendingRaw, State.PendingRawLine, State);
             if (Error)
             {
                 return Error;
@@ -997,48 +974,48 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
         }
         else
         {
-            if (!Line.empty() && Line.back() == '\\')
+            if (Line.ends_with('\\'))
             {
                 State.PendingRaw.Value.append(Line.data(), Line.size() - 1);
-                return infra::compat::nullopt; // 继续续行
+                return std::nullopt; // 继续续行
             }
             State.PendingRaw.Value.append(Line.data(), Line.size());
-            infra::compat::Optional<IniError> Error = commitEntry(State.PendingRaw, State.PendingRawLine, State);
+            std::optional<IniError> Error = commitEntry(State.PendingRaw, State.PendingRawLine, State);
             if (Error)
             {
                 return Error;
             }
             State.HasPendingRaw = false;
-            return infra::compat::nullopt;
+            return std::nullopt;
         }
     }
 
-    const infra::compat::string_view Line = applyTrim(RawLine, trimRange(RawLine));
+    const std::string_view Line = applyTrim(RawLine, trimRange(RawLine));
     if (Line.empty())
     {
         if (!State.Dropping)
         {
-            State.PendingLines.push_back(ini_detail::viewToString(RawLine));
+            State.PendingLines.push_back(std::string(RawLine));
         }
-        return infra::compat::nullopt;
+        return std::nullopt;
     }
 
     if (State.Dropping && Checker.classify(Line) != IniLineKind::SectionHeader)
     {
-        return infra::compat::nullopt; // Drop 策略: 该 Section 下的一切被忽略
+        return std::nullopt; // Drop 策略: 该 Section 下的一切被忽略
     }
 
     switch (Checker.classify(Line))
     {
         case IniLineKind::Comment:
         case IniLineKind::Blank:
-            State.PendingLines.push_back(ini_detail::viewToString(RawLine));
-            return infra::compat::nullopt;
+            State.PendingLines.push_back(std::string(RawLine));
+            return std::nullopt;
 
         case IniLineKind::SectionHeader:
         {
             std::string Name;
-            infra::compat::Optional<std::string> Parent;
+            std::optional<std::string> Parent;
             bool Quoted = false;
             std::size_t Pos = 1;
 
@@ -1070,63 +1047,63 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
                 if (!Closed)
                 {
                     return IniError{ IniError::Code::UnclosedQuotedSectionName, LineNumber,
-                                     ini_detail::viewToString(Line) };
+                                     std::string(Line) };
                 }
 
-                const infra::compat::string_view Tail = applyTrim(Line.substr(Pos), trimRange(Line.substr(Pos)));
+                const std::string_view Tail = applyTrim(Line.substr(Pos), trimRange(Line.substr(Pos)));
                 if (Checker.policy().EnableSectionInheritance && Tail.size() > 1 &&
                     Tail.front() == ':' && Tail.back() == ']')
                 {
-                    const infra::compat::string_view ParentRaw =
-                        applyTrim(infra::compat::string_view(Tail.data() + 1, Tail.size() - 2),
-                                  trimRange(infra::compat::string_view(Tail.data() + 1, Tail.size() - 2)));
+                    const std::string_view ParentRaw =
+                        applyTrim(std::string_view(Tail.data() + 1, Tail.size() - 2),
+                                  trimRange(std::string_view(Tail.data() + 1, Tail.size() - 2)));
                     if (ParentRaw.empty() || Checker.checkSectionName(ParentRaw).has_value())
                     {
                         return IniError{ IniError::Code::InvalidParentSectionName, LineNumber,
-                                         ini_detail::viewToString(Line) };
+                                         std::string(Line) };
                     }
-                    Parent = ini_detail::viewToString(ParentRaw);
+                    Parent = std::string(ParentRaw);
                 }
                 else if (Tail != "]")
                 {
                     return IniError{ IniError::Code::TrailingContentInSectionHeader, LineNumber,
-                                     ini_detail::viewToString(Line) };
+                                     std::string(Line) };
                 }
             }
             else
             {
                 const std::size_t Close = Line.find(']');
-                if (Close == infra::compat::string_view::npos)
+                if (Close == std::string_view::npos)
                 {
                     return IniError{ IniError::Code::UnclosedSectionHeader, LineNumber,
-                                     ini_detail::viewToString(Line) };
+                                     std::string(Line) };
                 }
-                const infra::compat::string_view Tail = applyTrim(Line.substr(Close + 1),
+                const std::string_view Tail = applyTrim(Line.substr(Close + 1),
                                                                   trimRange(Line.substr(Close + 1)));
                 if (!Tail.empty())
                 {
                     return IniError{ IniError::Code::TrailingContentInSectionHeader, LineNumber,
-                                     ini_detail::viewToString(Line) };
+                                     std::string(Line) };
                 }
 
-                infra::compat::string_view NameRaw = applyTrim(
-                    infra::compat::string_view(Line.data() + 1, Close - 1),
-                    trimRange(infra::compat::string_view(Line.data() + 1, Close - 1)));
+                std::string_view NameRaw = applyTrim(
+                    std::string_view(Line.data() + 1, Close - 1),
+                    trimRange(std::string_view(Line.data() + 1, Close - 1)));
                 if (Checker.policy().EnableSectionInheritance)
                 {
                     const std::size_t Colon = NameRaw.find(':');
-                    if (Colon != infra::compat::string_view::npos)
+                    if (Colon != std::string_view::npos)
                     {
-                        const infra::compat::string_view ParentRaw =
+                        const std::string_view ParentRaw =
                             applyTrim(NameRaw.substr(Colon + 1), trimRange(NameRaw.substr(Colon + 1)));
-                        NameRaw = applyTrim(infra::compat::string_view(NameRaw.data(), Colon),
-                                            trimRange(infra::compat::string_view(NameRaw.data(), Colon)));
+                        NameRaw = applyTrim(std::string_view(NameRaw.data(), Colon),
+                                            trimRange(std::string_view(NameRaw.data(), Colon)));
                         if (ParentRaw.empty() || Checker.checkSectionName(ParentRaw).has_value())
                         {
                             return IniError{ IniError::Code::InvalidParentSectionName, LineNumber,
-                                             ini_detail::viewToString(Line) };
+                                             std::string(Line) };
                         }
-                        Parent = ini_detail::viewToString(ParentRaw);
+                        Parent = std::string(ParentRaw);
                     }
                 }
                 Name.assign(NameRaw.data(), NameRaw.size());
@@ -1134,7 +1111,7 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
 
             // 名称检查(引号名只要求非空)
             const bool NameInvalid = Quoted ? Name.empty()
-                                            : Checker.checkSectionName(ini_detail::toStringView(Name)).has_value();
+                                            : Checker.checkSectionName(std::string_view(Name)).has_value();
             if (NameInvalid)
             {
                 State.PendingLines.clear();
@@ -1143,7 +1120,7 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
                     State.CurrentSection.assign(Checker.policy().DefaultSectionName.data(),
                                                 Checker.policy().DefaultSectionName.size());
                     State.Dropping = false;
-                    if (Sections.find(State.CurrentSection) == Sections.end())
+                    if (!Sections.contains(State.CurrentSection))
                     {
                         SectionOrder.push_back(State.CurrentSection);
                     }
@@ -1153,12 +1130,12 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
                     State.CurrentSection.clear();
                     State.Dropping = true;
                 }
-                return infra::compat::nullopt;
+                return std::nullopt;
             }
 
             State.CurrentSection = Name;
             State.Dropping = false;
-            const bool Exists = Sections.find(State.CurrentSection) != Sections.end();
+            const bool Exists = Sections.contains(State.CurrentSection);
             IniSection& Sec = Sections[State.CurrentSection];
             if (!Exists)
             {
@@ -1172,7 +1149,7 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
             }
             State.PendingLines.clear();
             State.HasContent = true;
-            return infra::compat::nullopt;
+            return std::nullopt;
         }
 
         case IniLineKind::KeyValue:
@@ -1180,10 +1157,10 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
             if (State.CurrentSection.empty())
             {
                 return IniError{ IniError::Code::KeyValueOutsideSection, LineNumber,
-                                 ini_detail::viewToString(Line) };
+                                 std::string(Line) };
             }
 
-            infra::serde_detail::Expected<IniKeyValueRaw, IniError> Raw =
+            std::expected<IniKeyValueRaw, IniError> Raw =
                 parseIniKeyValue(Line, Checker.policy().DelimiterChars,
                                  Checker.policy().AnnotationChars);
             if (!Raw)
@@ -1197,18 +1174,18 @@ infra::compat::Optional<IniError> Ini::feedLine(infra::compat::string_view RawLi
                 State.PendingRaw = std::move(*Raw);
                 State.HasPendingRaw = true;
                 State.PendingRawLine = LineNumber;
-                return infra::compat::nullopt;
+                return std::nullopt;
             }
             return commitEntry(*Raw, LineNumber, State);
         }
     }
-    return infra::compat::nullopt;
+    return std::nullopt;
 }
 
-infra::compat::Optional<IniError> Ini::commitEntry(IniKeyValueRaw& Raw, std::size_t LineNumber,
+std::optional<IniError> Ini::commitEntry(IniKeyValueRaw& Raw, std::size_t LineNumber,
                                                    ParseState& State)
 {
-    infra::compat::Optional<IniError> Check = Checker.checkKeyValue(Raw);
+    std::optional<IniError> Check = Checker.checkKeyValue(Raw);
     if (Check)
     {
         Check->LineNumber = LineNumber;
@@ -1218,7 +1195,7 @@ infra::compat::Optional<IniError> Ini::commitEntry(IniKeyValueRaw& Raw, std::siz
 
     if (Checker.policy().EnableInterpolation)
     {
-        infra::compat::Optional<IniError> Error = interpolate(Raw.Value, Checker.policy().StrictInterpolation);
+        std::optional<IniError> Error = interpolate(Raw.Value, Checker.policy().StrictInterpolation);
         if (Error)
         {
             Error->LineNumber = LineNumber;
@@ -1233,14 +1210,14 @@ infra::compat::Optional<IniError> Ini::commitEntry(IniKeyValueRaw& Raw, std::siz
     upsertEntry(Sections[State.CurrentSection], std::move(Entry),
                 Checker.policy().DuplicateKeysAsList);
     State.HasContent = true;
-    return infra::compat::nullopt;
+    return std::nullopt;
 }
 
-infra::compat::Optional<IniError> Ini::finishParse(ParseState& State)
+std::optional<IniError> Ini::finishParse(ParseState& State)
 {
     if (State.HasPendingRaw)
     {
-        infra::compat::Optional<IniError> Error = commitEntry(State.PendingRaw, State.PendingRawLine, State);
+        std::optional<IniError> Error = commitEntry(State.PendingRaw, State.PendingRawLine, State);
         if (Error)
         {
             return Error;
@@ -1249,22 +1226,23 @@ infra::compat::Optional<IniError> Ini::finishParse(ParseState& State)
     }
     TailLines = std::move(State.PendingLines);
     Loaded = true;
-    return infra::compat::nullopt;
+    return std::nullopt;
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::save(infra::compat::string_view FilePath) const
+std::expected<void, IniError> Ini::save(std::string_view FilePath) const
 {
-    return writeIniFile(FilePath, ini_detail::toStringView(serialize()));
+    const std::string Text = serialize();
+    return writeIniFile(FilePath, Text);
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::save() const
+std::expected<void, IniError> Ini::save() const
 {
     if (SourcePath.empty())
     {
-        return infra::serde_detail::unexpected(IniError{ IniError::Code::CannotOpenFile, 0,
+        return std::unexpected(IniError{ IniError::Code::CannotOpenFile, 0,
                                                   "no source path (call save(FilePath))" });
     }
-    return save(ini_detail::toStringView(SourcePath));
+    return save(std::string_view(SourcePath));
 }
 
 bool Ini::isLoaded() const noexcept
@@ -1284,9 +1262,7 @@ const std::vector<std::string>& Ini::lineBuffer() const noexcept
 
 std::vector<std::string> Ini::releaseLineBuffer()
 {
-    std::vector<std::string> Released;
-    Released.swap(LineBuffer);
-    return Released;
+    return std::move(LineBuffer);
 }
 
 std::string Ini::serialize() const
@@ -1303,9 +1279,9 @@ std::string Ini::serialize() const
 
         appendLines(Out, Sec.HeaderLines);
         Out.push_back('[');
-        if (needsSectionQuoting(ini_detail::toStringView(Name), Checker.policy().ExtraSectionNameChars))
+        if (needsSectionQuoting(std::string_view(Name), Checker.policy().ExtraSectionNameChars))
         {
-            Out += quoteSectionName(ini_detail::toStringView(Name));
+            Out += quoteSectionName(std::string_view(Name));
         }
         else
         {
@@ -1336,67 +1312,66 @@ std::string Ini::flash()
     const std::string Text = serialize();
 
     LineBuffer.clear();
-    infra::compat::string_view Remaining = ini_detail::toStringView(Text);
+    std::string_view Remaining = std::string_view(Text);
     while (!Remaining.empty())
     {
         const std::size_t Newline = Remaining.find('\n');
         LineBuffer.emplace_back(
-            (Newline == infra::compat::string_view::npos)
-                ? ini_detail::viewToString(Remaining)
-                : ini_detail::viewToString(infra::compat::string_view(Remaining.data(), Newline)));
+            (Newline == std::string_view::npos)
+                ? std::string(Remaining)
+                : std::string(std::string_view(Remaining.data(), Newline)));
         Remaining =
-            (Newline == infra::compat::string_view::npos)
-                ? infra::compat::string_view{}
+            (Newline == std::string_view::npos)
+                ? std::string_view{}
                 : Remaining.substr(Newline + 1);
     }
     return Text;
 }
 
-const IniSection* Ini::findSection(infra::compat::string_view SectionName) const noexcept
+const IniSection* Ini::findSection(std::string_view SectionName) const noexcept
 {
-    const auto It = Sections.find(ini_detail::viewToString(SectionName));
+    const auto It = Sections.find(std::string(SectionName));
     return It == Sections.end() ? nullptr : &It->second;
 }
 
-IniSection* Ini::findSection(infra::compat::string_view SectionName) noexcept
+IniSection* Ini::findSection(std::string_view SectionName) noexcept
 {
-    const auto It = Sections.find(ini_detail::viewToString(SectionName));
+    const auto It = Sections.find(std::string(SectionName));
     return It == Sections.end() ? nullptr : &It->second;
 }
 
-std::size_t Ini::findKeyIndex(const KeyValueType& Entries, infra::compat::string_view Key) const noexcept
+std::size_t Ini::findKeyIndex(const KeyValueType& Entries, std::string_view Key) const noexcept
 {
+    const auto ToIndex = [&Entries](KeyValueType::const_iterator It) {
+        return It == Entries.end() ? std::string_view::npos
+                                   : static_cast<std::size_t>(It - Entries.begin());
+    };
+
     if (Checker.policy().KeyCaseMode == ECaseMode::Default)
     {
-        for (std::size_t Index = 0; Index < Entries.size(); ++Index)
-        {
-            if (ini_detail::toStringView(Entries[Index].Key) == Key)
-            {
-                return Index;
-            }
-        }
-        return infra::compat::string_view::npos;
+        const auto It = std::find_if(Entries.begin(), Entries.end(),
+                                     [Key](const IniEntry& Entry) {
+                                         return std::string_view(Entry.Key) == Key;
+                                     });
+        return ToIndex(It);
     }
 
     const std::string Normalized = Checker.normalizeKey(Key);
-    for (std::size_t Index = 0; Index < Entries.size(); ++Index)
-    {
-        if (Entries[Index].Key == Normalized)
-        {
-            return Index;
-        }
-    }
-    return infra::compat::string_view::npos;
+    const auto It = std::find_if(Entries.begin(), Entries.end(),
+                                 [&Normalized](const IniEntry& Entry) {
+                                     return Entry.Key == Normalized;
+                                 });
+    return ToIndex(It);
 }
 
-const IniEntry* Ini::findEntry(infra::compat::string_view SectionName, infra::compat::string_view Key) const noexcept
+const IniEntry* Ini::findEntry(std::string_view SectionName, std::string_view Key) const noexcept
 {
     // 沿 [Child : Parent] 继承链查找, 带环保护
-    std::vector<infra::compat::string_view> Visited;
-    infra::compat::string_view Current = SectionName;
+    std::vector<std::string_view> Visited;
+    std::string_view Current = SectionName;
     while (true)
     {
-        for (const infra::compat::string_view Seen : Visited)
+        for (const std::string_view Seen : Visited)
         {
             if (Seen == Current)
             {
@@ -1405,13 +1380,13 @@ const IniEntry* Ini::findEntry(infra::compat::string_view SectionName, infra::co
         }
         Visited.push_back(Current);
 
-        const auto It = Sections.find(ini_detail::viewToString(Current));
+        const auto It = Sections.find(std::string(Current));
         if (It == Sections.end())
         {
             return nullptr;
         }
         const std::size_t Index = findKeyIndex(It->second.Entries, Key);
-        if (Index != infra::compat::string_view::npos)
+        if (Index != std::string_view::npos)
         {
             return &It->second.Entries[Index];
         }
@@ -1419,15 +1394,15 @@ const IniEntry* Ini::findEntry(infra::compat::string_view SectionName, infra::co
         {
             return nullptr;
         }
-        Current = ini_detail::toStringView(*It->second.Parent);
+        Current = std::string_view(*It->second.Parent);
     }
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::fail(IniError Failure)
+std::expected<void, IniError> Ini::fail(IniError Failure)
 {
     Loaded = false;
     LastError = std::move(Failure);
-    return infra::serde_detail::unexpected(LastError);
+    return std::unexpected(LastError);
 }
 
 std::vector<std::string> Ini::sections() const
@@ -1435,7 +1410,7 @@ std::vector<std::string> Ini::sections() const
     return SectionOrder;
 }
 
-std::vector<std::string> Ini::keys(infra::compat::string_view SectionName) const
+std::vector<std::string> Ini::keys(std::string_view SectionName) const
 {
     std::vector<std::string> Result;
     const IniSection* Sec = findSection(SectionName);
@@ -1451,61 +1426,61 @@ std::vector<std::string> Ini::keys(infra::compat::string_view SectionName) const
     return Result;
 }
 
-const IniSection* Ini::section(infra::compat::string_view SectionName) const noexcept
+const IniSection* Ini::section(std::string_view SectionName) const noexcept
 {
     return findSection(SectionName);
 }
 
-bool Ini::hasSection(infra::compat::string_view SectionName) const noexcept
+bool Ini::hasSection(std::string_view SectionName) const noexcept
 {
-    return Sections.find(ini_detail::viewToString(SectionName)) != Sections.end();
+    return Sections.contains(std::string(SectionName));
 }
 
-bool Ini::hasKey(infra::compat::string_view SectionName, infra::compat::string_view Key) const noexcept
+bool Ini::hasKey(std::string_view SectionName, std::string_view Key) const noexcept
 {
     return findEntry(SectionName, Key) != nullptr;
 }
 
-infra::compat::Optional<IniVariant> Ini::getVariant(infra::compat::string_view SectionName,
-                                                    infra::compat::string_view Key) const
+std::optional<IniVariant> Ini::getVariant(std::string_view SectionName,
+                                                    std::string_view Key) const
 {
     const IniEntry* Entry = findEntry(SectionName, Key);
     if (Entry == nullptr)
     {
-        return infra::compat::nullopt;
+        return std::nullopt;
     }
     return Entry->Value;
 }
 
-infra::serde_detail::Expected<void, IniError> Ini::set(infra::compat::string_view SectionName, infra::compat::string_view Key,
-                                                infra::compat::string_view Value)
+std::expected<void, IniError> Ini::set(std::string_view SectionName, std::string_view Key,
+                                                std::string_view Value)
 {
-    infra::compat::Optional<IniError> Check = Checker.checkSectionName(SectionName);
+    std::optional<IniError> Check = Checker.checkSectionName(SectionName);
     if (Check)
     {
         LastError = std::move(*Check);
-        return infra::serde_detail::unexpected(LastError);
+        return std::unexpected(LastError);
     }
 
     IniKeyValueRaw Raw;
     Raw.Key.assign(Key.data(), Key.size());
     Raw.Value.assign(Value.data(), Value.size());
     Raw.HasDelimiter = true;
-    infra::compat::Optional<IniError> CheckKey = Checker.checkKeyValue(Raw);
+    std::optional<IniError> CheckKey = Checker.checkKeyValue(Raw);
     if (CheckKey)
     {
         LastError = std::move(*CheckKey);
-        return infra::serde_detail::unexpected(LastError);
+        return std::unexpected(LastError);
     }
     Checker.finalize(Raw);
 
     if (Checker.policy().EnableInterpolation)
     {
-        infra::compat::Optional<IniError> Error = interpolate(Raw.Value, Checker.policy().StrictInterpolation);
+        std::optional<IniError> Error = interpolate(Raw.Value, Checker.policy().StrictInterpolation);
         if (Error)
         {
             LastError = std::move(*Error);
-            return infra::serde_detail::unexpected(LastError);
+            return std::unexpected(LastError);
         }
     }
 
@@ -1515,9 +1490,9 @@ infra::serde_detail::Expected<void, IniError> Ini::set(infra::compat::string_vie
 
     if (!hasSection(SectionName))
     {
-        SectionOrder.push_back(ini_detail::viewToString(SectionName));
+        SectionOrder.push_back(std::string(SectionName));
     }
-    IniSection& Sec = Sections[ini_detail::viewToString(SectionName)];
+    IniSection& Sec = Sections[std::string(SectionName)];
     upsertEntry(Sec, std::move(Entry), Checker.policy().DuplicateKeysAsList);
 
     LineBuffer.clear();
@@ -1525,15 +1500,15 @@ infra::serde_detail::Expected<void, IniError> Ini::set(infra::compat::string_vie
     return {};
 }
 
-bool Ini::erase(infra::compat::string_view SectionName, infra::compat::string_view Key) noexcept
+bool Ini::erase(std::string_view SectionName, std::string_view Key) noexcept
 {
-    const auto It = Sections.find(ini_detail::viewToString(SectionName));
+    const auto It = Sections.find(std::string(SectionName));
     if (It == Sections.end())
     {
         return false;
     }
     const std::size_t Index = findKeyIndex(It->second.Entries, Key);
-    if (Index == infra::compat::string_view::npos)
+    if (Index == std::string_view::npos)
     {
         return false;
     }
@@ -1543,23 +1518,17 @@ bool Ini::erase(infra::compat::string_view SectionName, infra::compat::string_vi
     return true;
 }
 
-bool Ini::eraseSection(infra::compat::string_view SectionName) noexcept
+bool Ini::eraseSection(std::string_view SectionName) noexcept
 {
-    const auto It = Sections.find(ini_detail::viewToString(SectionName));
+    const auto It = Sections.find(std::string(SectionName));
     if (It == Sections.end())
     {
         return false;
     }
     Sections.erase(It);
-    // @notice std::erase(容器, 值) 为 C++20, 这里按 C++11 写法等价替换
-    for (std::vector<std::string>::iterator Pos = SectionOrder.begin(); Pos != SectionOrder.end(); ++Pos)
-    {
-        if (*Pos == ini_detail::viewToString(SectionName))
-        {
-            SectionOrder.erase(Pos);
-            break;
-        }
-    }
+    // @notice SectionOrder 中名称唯一(解析/set/merge 仅在首次出现时插入),
+    //         std::erase 与旧的"找到首个匹配即删除"等价。
+    std::erase(SectionOrder, std::string(SectionName));
 
     LineBuffer.clear();
     return true;
@@ -1569,9 +1538,15 @@ void Ini::merge(const Ini& Other)
 {
     for (const std::string& SectionName : Other.SectionOrder)
     {
-        const auto& Src = Other.Sections.at(SectionName);
+        // SectionOrder 与 Sections 恒同步; 失同步属内部不变量破坏, 直接终止而非静默跳过。
+        const auto SrcIt = Other.Sections.find(SectionName);
+        if (SrcIt == Other.Sections.end())
+        {
+            throwOutOfRangeException("Ini::merge: SectionOrder 与 Sections 失同步");
+        }
+        const auto& Src = SrcIt->second;
 
-        IniSection* Dst = findSection(ini_detail::toStringView(SectionName));
+        IniSection* Dst = findSection(std::string_view(SectionName));
         if (Dst == nullptr)
         {
             SectionOrder.push_back(SectionName);

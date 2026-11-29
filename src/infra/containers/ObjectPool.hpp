@@ -14,9 +14,7 @@
  * - 对于平凡可拷贝类型（int/double/bool/POD 等），槽位退化为纯对齐存储，
  *   占用标志移入独立的位图（每槽 1 bit），避免小对象的 bool 标志与对齐填充
  *   带来的翻倍开销。
- * - 最低要求 C++11；跨版本设施统一经 <infra/common/VersionCompatibility.hpp>
- *   提供（std::launder、std::construct_at、std::destroy_at、属性宏等），
- *   按可用性自动启用增强。
+ * - 仅依赖 C++23 标准设施（std::launder、std::construct_at、std::destroy_at 等）。
  *
  * @notice 命名约定（LLVM 风格）
  * - 修改器方法采用动词开头小驼峰：pushBack / emplaceBack / popBack / shrinkToFit /
@@ -83,14 +81,16 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#include <unordered_map>
 
-#include <infra/common/VersionCompatibility.hpp>
+#include <infra/common/Exception.hpp>
+
 
 namespace ObjectPoolDetail {
 
 /**
  * @brief 单值的对齐原始存储。
- * @notice 避免使用 C++23 中已废弃的 std::aligned_storage，同时保持 C++11 兼容。
+ * @notice 避免使用已废弃的 std::aligned_storage。
  */
 template <typename Type>
 struct AlignedStorage {
@@ -110,16 +110,16 @@ Type const* getRawStoragePointer(AlignedStorage<Type> const& Storage) {
 }
 
 // @brief 取得存活对象的指针。
-// @notice 经 infra::compat::launder（可用时，C++17 起）清洗指针。
+// @notice 经 std::launder 清洗指针。
 template <typename Type>
 Type* getObjectPointer(AlignedStorage<Type>& Storage) {
-    return infra::compat::launder(getRawStoragePointer(Storage));
+    return std::launder(getRawStoragePointer(Storage));
 }
 
 // @brief 取得存活对象的指针的 const 重载。
 template <typename Type>
 Type const* getObjectPointer(AlignedStorage<Type> const& Storage) {
-    return infra::compat::launder(getRawStoragePointer(Storage));
+    return std::launder(getRawStoragePointer(Storage));
 }
 
 // @brief 在存储中原地构造值，转发参数。
@@ -128,14 +128,14 @@ Type const* getObjectPointer(AlignedStorage<Type> const& Storage) {
 // @return 构造出的对象指针
 template <typename Type, typename... Args>
 Type* constructInStorage(AlignedStorage<Type>& Storage, Args&&... Arguments) {
-    return infra::compat::construct_at(getRawStoragePointer(Storage),
+    return std::construct_at(getRawStoragePointer(Storage),
                                        std::forward<Args>(Arguments)...);
 }
 
 // @brief 销毁存储中的值。
 template <typename Type>
 void destroyInStorage(AlignedStorage<Type>& Storage) {
-    infra::compat::destroy_at(getObjectPointer(Storage));
+    std::destroy_at(getObjectPointer(Storage));
 }
 
 /**
@@ -160,7 +160,7 @@ struct Slot {
     }
 
     Slot(Slot &&Other)
-        noexcept(std::is_nothrow_move_constructible<Type>::value)
+        noexcept(std::is_nothrow_move_constructible_v<Type>)
         : IsOccupied(Other.IsOccupied) {
         // @notice 采用标准移动语义：源保留其（被移动后的）值，不销毁源。这样
         //         std::array<Slot> 等容器的默认移动才能保持源对象内部一致
@@ -188,7 +188,7 @@ struct Slot {
     }
 
     Slot &operator=(Slot &&Other)
-        noexcept(std::is_nothrow_move_constructible<Type>::value) {
+        noexcept(std::is_nothrow_move_constructible_v<Type>) {
         if (this != &Other) {
             if (IsOccupied) {
                 destroyInStorage(Storage);
@@ -220,7 +220,7 @@ struct CompactSlot {
  */
 template <typename Type>
 struct SlotSelector {
-    using type = typename std::conditional<std::is_trivially_copyable<Type>::value, CompactSlot<Type>, Slot<Type>>::type;
+    using type = std::conditional_t<std::is_trivially_copyable_v<Type>, CompactSlot<Type>, Slot<Type>>;
 };
 
 /**
@@ -257,7 +257,7 @@ private:
     using SlotType      = typename ObjectPoolDetail::SlotSelector<Type>::type;
     using SlotAllocator = typename std::allocator_traits<Allocator>::template rebind_alloc<SlotType>;
     using PoolTraits    = std::allocator_traits<Allocator>;
-    using IsTrivialType = std::is_trivially_copyable<Type>;
+    static constexpr bool IsTrivialType = std::is_trivially_copyable_v<Type>;
 
 public:
     using allocator_type  = Allocator;
@@ -278,9 +278,9 @@ public:
 
     // @notice 主模板要求随机访问序列容器。
     static_assert(
-        std::is_same<
+        std::is_same_v<
             typename container_type::iterator::iterator_category,
-            std::random_access_iterator_tag>::value,
+            std::random_access_iterator_tag>,
         "ObjectPool 主模板要求随机访问序列容器（std::vector、std::deque）。"
         "节点型容器请使用 std::list 偏特化。");
     // @notice 主模板要求可增长容器（std::array 为定长容器，不受支持）。
@@ -475,13 +475,15 @@ public:
     }
 
     // @brief 由区间 [First, Last) 构造。
-    template <typename InputIterator, typename = typename std::enable_if<!std::is_integral<InputIterator>::value>::type>
+    template <typename InputIterator>
+        requires (!std::is_integral_v<InputIterator>)
     ObjectPool(InputIterator First, InputIterator Last)
         : ObjectPool(Allocator()) {
         appendRange(First, Last);
     }
 
-    template <typename InputIterator, typename = typename std::enable_if<!std::is_integral<InputIterator>::value>::type>
+    template <typename InputIterator>
+        requires (!std::is_integral_v<InputIterator>)
     ObjectPool(InputIterator First, InputIterator Last, Allocator const& Alloc)
         : ObjectPool(Alloc) {
         appendRange(First, Last);
@@ -510,7 +512,7 @@ public:
 
     // @brief 移动构造（分配器可无异常移动时为 noexcept）。
     ObjectPool(ObjectPool&& Other)
-        noexcept(std::is_nothrow_move_constructible<Allocator>::value)
+        noexcept(std::is_nothrow_move_constructible_v<Allocator>)
         : PoolAllocator(std::move(Other.PoolAllocator))
         , Slots(std::move(Other.Slots))
         , Occupied(std::move(Other.Occupied))
@@ -524,7 +526,7 @@ public:
     // @brief 拷贝赋值，遵循 propagate_on_container_copy_assignment。
     ObjectPool& operator=(ObjectPool const& Other) {
         if (this != &Other) {
-            copyAssignImpl(Other, PropagateOnCopyAssignment());
+            copyAssignImpl(Other);
         }
         return *this;
     }
@@ -532,7 +534,7 @@ public:
     // @brief 移动赋值，遵循 propagate_on_container_move_assignment。
     ObjectPool& operator=(ObjectPool&& Other)
         noexcept(PropagateOnMoveAssignment::value || IsAlwaysEqual::value) {
-        moveAssignImpl(std::move(Other), PropagateOnMoveAssignment());
+        moveAssignImpl(std::move(Other));
         return *this;
     }
 
@@ -606,7 +608,7 @@ public:
     // ------------------------------------------------------------------ //
     // 容量                                                              //
     // ------------------------------------------------------------------ //
-    PICTOR_NODISCARD bool empty() const { return LiveSize == 0; }
+    [[nodiscard]] bool empty() const { return LiveSize == 0; }
 
     // @brief 有效元素个数。
     size_type size() const { return LiveSize; }
@@ -640,7 +642,7 @@ public:
     //         在本调用后失效。
     void shrinkToFit() {
         if (FreeSlots.empty()) {
-            callShrinkToFit(Slots, ObjectPoolDetail::HasShrinkToFit<container_type>());
+            callShrinkToFit(Slots);
             return;
         }
         ObjectPool Temp(PoolAllocator);
@@ -648,7 +650,7 @@ public:
         for (iterator It = begin(); It != end(); ++It)
             Temp.emplaceBack(std::move(*It));
         swap(Temp);
-        callShrinkToFit(Slots, ObjectPoolDetail::HasShrinkToFit<container_type>());
+        callShrinkToFit(Slots);
     }
 
     // ------------------------------------------------------------------ //
@@ -756,8 +758,8 @@ public:
 
     // @brief 以区间 [First, Last) 重新赋值。
     template <typename InputIterator>
-    auto assign(InputIterator First, InputIterator Last)
-        -> typename std::enable_if<!std::is_integral<InputIterator>::value>::type {
+        requires (!std::is_integral_v<InputIterator>)
+    void assign(InputIterator First, InputIterator Last) {
         Slots.clear();
         FreeSlots.clear();
         resizeOccupied();
@@ -772,8 +774,8 @@ public:
     // @return 刷入的元素个数
     // @notice 空闲槽位不足时抛 std::length_error（已刷入的部分保留）。
     template<typename InputIterator>
-    auto fill(InputIterator First, InputIterator Last)
-        -> typename std::enable_if<!std::is_integral<InputIterator>::value, size_type>::type {
+        requires (!std::is_integral_v<InputIterator>)
+    size_type fill(InputIterator First, InputIterator Last) {
         size_type Count = 0;
         for (; First != Last; ++First) {
             fillOne(*First);
@@ -792,26 +794,25 @@ public:
     }
 
     // @brief 交换内容（分配器仅在 propagate_on_container_swap 为真时交换）。
-    void swap(ObjectPool &Other) { swapImpl(Other, PropagateOnSwap()); }
-
-    void swapImpl(ObjectPool &Other, std::true_type) {
-        using std::swap;
-        swap(PoolAllocator, Other.PoolAllocator);
-        swap(Slots, Other.Slots);
-        swap(Occupied, Other.Occupied);
-        swap(FreeSlots, Other.FreeSlots);
-        swap(LiveSize, Other.LiveSize);
-    }
-
-    // @notice 非传播分配器且不相等时，交换为未定义行为；此处抛异常以消除 UB。
-    void swapImpl(ObjectPool &Other, std::false_type) {
-        if (PoolAllocator != Other.PoolAllocator)
-            throw std::logic_error("ObjectPool::swap: 分配器不相等且不传播");
-        using std::swap;
-        swap(Slots, Other.Slots);
-        swap(Occupied, Other.Occupied);
-        swap(FreeSlots, Other.FreeSlots);
-        swap(LiveSize, Other.LiveSize);
+    void swap(ObjectPool &Other) {
+        if constexpr (PropagateOnSwap::value) {
+            using std::swap;
+            swap(PoolAllocator, Other.PoolAllocator);
+            swap(Slots, Other.Slots);
+            swap(Occupied, Other.Occupied);
+            swap(FreeSlots, Other.FreeSlots);
+            swap(LiveSize, Other.LiveSize);
+        }
+        else {
+            // @notice 非传播分配器且不相等时，交换为未定义行为；此处抛异常以消除 UB。
+            if (PoolAllocator != Other.PoolAllocator)
+                throwLogicErrorException("ObjectPool::swap: 分配器不相等且不传播");
+            using std::swap;
+            swap(Slots, Other.Slots);
+            swap(Occupied, Other.Occupied);
+            swap(FreeSlots, Other.FreeSlots);
+            swap(LiveSize, Other.LiveSize);
+        }
     }
 
     // @brief 返回迭代器对应的物理槽位下标（稳定，可作外部映射的紧凑句柄）。
@@ -825,7 +826,7 @@ public:
     // @notice 越界或指向空闲槽位时抛 std::out_of_range。
     iterator getIterator(size_type Index) {
         if (Index >= Slots.size() || !isOccupied(Index))
-            throw std::out_of_range("ObjectPool::getIterator: 无效槽位下标");
+            throwOutOfRangeException("ObjectPool::getIterator: 无效槽位下标");
         return iterator(this, Index);
     }
 
@@ -833,20 +834,32 @@ private:
     // ------------------------------------------------------------------ //
     // 内部辅助。                                                          //
     // ------------------------------------------------------------------ //
-    // @brief 占用标志读取（按类型分派：平凡类型读位图，非平凡类型读槽位内标志）。
-    bool isOccupied(size_type Index) const { return isOccupiedImpl(Index, IsTrivialType()); }
-    bool isOccupiedImpl(size_type Index, std::true_type) const { return Occupied[Index]; }
-    bool isOccupiedImpl(size_type Index, std::false_type) const { return Slots[Index].IsOccupied; }
+    // @brief 占用标志读取（编译期分派：平凡类型读位图，非平凡类型读槽位内标志）。
+    bool isOccupied(size_type Index) const {
+        if constexpr (IsTrivialType) {
+            return Occupied[Index];
+        }
+        else {
+            return Slots[Index].IsOccupied;
+        }
+    }
 
-    // @brief 占用标志写入（按类型分派）。
-    void setOccupied(size_type Index, bool Value) { setOccupiedImpl(Index, Value, IsTrivialType()); }
-    void setOccupiedImpl(size_type Index, bool Value, std::true_type) { Occupied[Index] = Value; }
-    void setOccupiedImpl(size_type Index, bool Value, std::false_type) { Slots[Index].IsOccupied = Value; }
+    // @brief 占用标志写入（编译期分派）。
+    void setOccupied(size_type Index, bool Value) {
+        if constexpr (IsTrivialType) {
+            Occupied[Index] = Value;
+        }
+        else {
+            Slots[Index].IsOccupied = Value;
+        }
+    }
 
     // @brief 使占用位图大小与槽位存储对齐（平凡类型专用；非平凡类型为空操作）。
-    void resizeOccupied() { resizeOccupiedImpl(IsTrivialType()); }
-    void resizeOccupiedImpl(std::true_type) { Occupied.resize(Slots.size(), false); }
-    void resizeOccupiedImpl(std::false_type) {}
+    void resizeOccupied() {
+        if constexpr (IsTrivialType) {
+            Occupied.resize(Slots.size(), false);
+        }
+    }
 
     template <typename InputIterator>
     void appendRange(InputIterator First, InputIterator Last) {
@@ -860,12 +873,13 @@ private:
     size_type emplaceIntoFreeSlot(Args&&... Arguments) {
         size_type Index = acquireFreeIndex();
         SlotType& SlotRef = Slots[Index];
-        try {
+        PICTOR_TRY {
             ObjectPoolDetail::constructInStorage(SlotRef.Storage,
                                                  std::forward<Args>(Arguments)...);
-        } catch (...) {
+        }
+        PICTOR_CATCH_ALL {
             markSlotFree(Index);
-            throw;
+            PICTOR_RETHROW;
         }
         setOccupied(Index, true);
         ++LiveSize;
@@ -876,11 +890,12 @@ private:
     void fillOne(const_reference Value) {
         size_type Index = acquireFreeIndexNoGrow();
         SlotType& SlotRef = Slots[Index];
-        try {
+        PICTOR_TRY {
             ObjectPoolDetail::constructInStorage(SlotRef.Storage, Value);
-        } catch (...) {
+        }
+        PICTOR_CATCH_ALL {
             markSlotFree(Index);
-            throw;
+            PICTOR_RETHROW;
         }
         setOccupied(Index, true);
         ++LiveSize;
@@ -889,7 +904,7 @@ private:
     // @brief 不增长的槽位获取：无空闲槽位时抛 std::length_error。
     size_type acquireFreeIndexNoGrow() {
         if (FreeSlots.empty())
-            throw std::length_error("ObjectPool::fill: 空闲槽位不足");
+            throwLengthErrorException("ObjectPool::fill: 空闲槽位不足");
         size_type Index = FreeSlots.back();
         FreeSlots.pop_back();
         return Index;
@@ -904,47 +919,49 @@ private:
             emplaceBack(*It);
     }
 
-    void copyAssignImpl(ObjectPool const& Other, std::true_type) {
-        if (PoolAllocator != Other.PoolAllocator) {
-            clear();
-            Slots = container_type(SlotAllocator(Other.PoolAllocator));
-            FreeSlots = FreeListType(FreeListAllocator(Other.PoolAllocator));
-            PoolAllocator = Other.PoolAllocator;
-            LiveSize = 0;
-            resizeOccupied();
+    void copyAssignImpl(ObjectPool const& Other) {
+        if constexpr (PropagateOnCopyAssignment::value) {
+            if (PoolAllocator != Other.PoolAllocator) {
+                clear();
+                Slots = container_type(SlotAllocator(Other.PoolAllocator));
+                FreeSlots = FreeListType(FreeListAllocator(Other.PoolAllocator));
+                PoolAllocator = Other.PoolAllocator;
+                LiveSize = 0;
+                resizeOccupied();
+            }
+            copyElementsFrom(Other);
         }
-        copyElementsFrom(Other);
+        else {
+            clear();
+            copyElementsFrom(Other);
+        }
     }
 
-    void copyAssignImpl(ObjectPool const& Other, std::false_type) {
-        clear();
-        copyElementsFrom(Other);
-    }
-
-    void moveAssignImpl(ObjectPool&& Other, std::true_type) {
-        PoolAllocator = std::move(Other.PoolAllocator);
-        Slots = std::move(Other.Slots);
-        Occupied = std::move(Other.Occupied);
-        FreeSlots = std::move(Other.FreeSlots);
-        LiveSize = Other.LiveSize;
-        Other.LiveSize = 0;
-    }
-
-    void moveAssignImpl(ObjectPool&& Other, std::false_type) {
-        if (PoolAllocator == Other.PoolAllocator) {
+    void moveAssignImpl(ObjectPool&& Other) {
+        if constexpr (PropagateOnMoveAssignment::value) {
+            PoolAllocator = std::move(Other.PoolAllocator);
             Slots = std::move(Other.Slots);
             Occupied = std::move(Other.Occupied);
             FreeSlots = std::move(Other.FreeSlots);
             LiveSize = Other.LiveSize;
             Other.LiveSize = 0;
-        } else {
-            Slots.clear();
-            FreeSlots.clear();
-            resizeOccupied();
-            LiveSize = 0;
-            for (iterator It = Other.begin(); It != Other.end(); ++It)
-                emplaceBack(std::move(*It));
-            Other.clear();
+        }
+        else {
+            if (PoolAllocator == Other.PoolAllocator) {
+                Slots = std::move(Other.Slots);
+                Occupied = std::move(Other.Occupied);
+                FreeSlots = std::move(Other.FreeSlots);
+                LiveSize = Other.LiveSize;
+                Other.LiveSize = 0;
+            } else {
+                Slots.clear();
+                FreeSlots.clear();
+                resizeOccupied();
+                LiveSize = 0;
+                for (iterator It = Other.begin(); It != Other.end(); ++It)
+                    emplaceBack(std::move(*It));
+                Other.clear();
+            }
         }
     }
 
@@ -1003,31 +1020,29 @@ private:
 
     void checkIndex(size_type Pos) const {
         if (Pos >= LiveSize)
-            throw std::out_of_range("ObjectPool: index out of range");
+            throwOutOfRangeException("ObjectPool: index out of range");
     }
 
     void checkNotEmpty() const {
         if (LiveSize == 0)
-            throw std::out_of_range("ObjectPool: 空池");
+            throwOutOfRangeException("ObjectPool: 空池");
     }
 
     void validateErase(const_iterator Pos) const {
         if (Pos.Owner != this || Pos.Index >= Slots.size() || !isOccupied(Pos.Index))
-            throw std::out_of_range("ObjectPool::erase: 无效迭代器");
+            throwOutOfRangeException("ObjectPool::erase: 无效迭代器");
     }
 
-    template <typename C>
-    static void callShrinkToFit(C& Cont, std::true_type) {
-        Cont.shrink_to_fit();
+    static void callShrinkToFit(container_type& Cont) {
+        if constexpr (ObjectPoolDetail::HasShrinkToFit<container_type>::value) {
+            Cont.shrink_to_fit();
+        }
     }
-
-    template <typename C>
-    static void callShrinkToFit(C&, std::false_type) {}
 
     // ------------------------------------------------------------------ //
     // 成员。                                                              //
     // ------------------------------------------------------------------ //
-    PICTOR_NO_UNIQUE_ADDRESS Allocator PoolAllocator;
+    [[no_unique_address]] Allocator PoolAllocator;
     container_type Slots;
     // @notice 占用位图：仅平凡可拷贝类型使用；非平凡类型为空（读取走槽位内标志）。
     std::vector<bool> Occupied;
@@ -1274,17 +1289,15 @@ public:
             emplaceBack(Value);
     }
 
-    template <typename InputIterator,
-              typename = typename std::enable_if<
-                  !std::is_integral<InputIterator>::value>::type>
+    template <typename InputIterator>
+        requires (!std::is_integral_v<InputIterator>)
     ObjectPool(InputIterator First, InputIterator Last)
         : ObjectPool(Allocator()) {
         appendRange(First, Last);
     }
 
-    template <typename InputIterator,
-              typename = typename std::enable_if<
-                  !std::is_integral<InputIterator>::value>::type>
+    template <typename InputIterator>
+        requires (!std::is_integral_v<InputIterator>)
     ObjectPool(InputIterator First, InputIterator Last, Allocator const& Alloc)
         : ObjectPool(Alloc) {
         appendRange(First, Last);
@@ -1310,7 +1323,7 @@ public:
     }
 
     ObjectPool(ObjectPool&& Other)
-        noexcept(std::is_nothrow_move_constructible<Allocator>::value)
+        noexcept(std::is_nothrow_move_constructible_v<Allocator>)
         : PoolAllocator(std::move(Other.PoolAllocator)),
           Slots(std::move(Other.Slots)),
           FreeSlots(std::move(Other.FreeSlots)),
@@ -1322,14 +1335,14 @@ public:
 
     ObjectPool& operator=(ObjectPool const& Other) {
         if (this != &Other)
-            copyAssignImpl(Other, PropagateOnCopyAssignment());
+            copyAssignImpl(Other);
         return *this;
     }
 
     ObjectPool& operator=(ObjectPool&& Other)
         noexcept(PropagateOnMoveAssignment::value ||
                  IsAlwaysEqual::value) {
-        moveAssignImpl(std::move(Other), PropagateOnMoveAssignment());
+        moveAssignImpl(std::move(Other));
         return *this;
     }
 
@@ -1385,7 +1398,7 @@ public:
         return const_reverse_iterator(cbegin());
     }
 
-    PICTOR_NODISCARD bool empty() const { return LiveSize == 0; }
+    [[nodiscard]] bool empty() const { return LiveSize == 0; }
 
     size_type size() const { return LiveSize; }
 
@@ -1507,8 +1520,8 @@ public:
     }
 
     template <typename InputIterator>
-    typename std::enable_if<!std::is_integral<InputIterator>::value>::type
-    assign(InputIterator First, InputIterator Last) {
+        requires (!std::is_integral_v<InputIterator>)
+    void assign(InputIterator First, InputIterator Last) {
         Slots.clear();
         FreeSlots.clear();
         LiveSize = 0;
@@ -1521,8 +1534,8 @@ public:
 
     // @brief 从区间 [First, Last) 批量刷入元素，复用空闲槽位（不触发池内存分配）。
     template <typename InputIterator>
-    typename std::enable_if<!std::is_integral<InputIterator>::value, size_type>::type
-    fill(InputIterator First, InputIterator Last) {
+        requires (!std::is_integral_v<InputIterator>)
+    size_type fill(InputIterator First, InputIterator Last) {
         size_type Count = 0;
         for (; First != Last; ++First) {
             fillOne(*First);
@@ -1539,24 +1552,23 @@ public:
     }
 
     // @brief 交换内容（分配器仅在 propagate_on_container_swap 为真时交换）。
-    void swap(ObjectPool& Other) { swapImpl(Other, PropagateOnSwap()); }
-
-    void swapImpl(ObjectPool& Other, std::true_type) {
-        using std::swap;
-        swap(PoolAllocator, Other.PoolAllocator);
-        swap(Slots, Other.Slots);
-        swap(FreeSlots, Other.FreeSlots);
-        swap(LiveSize, Other.LiveSize);
-    }
-
-    // @notice 非传播分配器且不相等时，交换为未定义行为；此处抛异常以消除 UB。
-    void swapImpl(ObjectPool& Other, std::false_type) {
-        if (PoolAllocator != Other.PoolAllocator)
-            throw std::logic_error("ObjectPool::swap: 分配器不相等且不传播");
-        using std::swap;
-        swap(Slots, Other.Slots);
-        swap(FreeSlots, Other.FreeSlots);
-        swap(LiveSize, Other.LiveSize);
+    void swap(ObjectPool& Other) {
+        if constexpr (PropagateOnSwap::value) {
+            using std::swap;
+            swap(PoolAllocator, Other.PoolAllocator);
+            swap(Slots, Other.Slots);
+            swap(FreeSlots, Other.FreeSlots);
+            swap(LiveSize, Other.LiveSize);
+        }
+        else {
+            // @notice 非传播分配器且不相等时，交换为未定义行为；此处抛异常以消除 UB。
+            if (PoolAllocator != Other.PoolAllocator)
+                throwLogicErrorException("ObjectPool::swap: 分配器不相等且不传播");
+            using std::swap;
+            swap(Slots, Other.Slots);
+            swap(FreeSlots, Other.FreeSlots);
+            swap(LiveSize, Other.LiveSize);
+        }
     }
 
 private:
@@ -1571,12 +1583,13 @@ private:
     SlotIterator emplaceIntoFreeSlot(Args&&... Arguments) {
         SlotIterator It = acquireFreeSlot();
         SlotType& SlotRef = *It;
-        try {
+        PICTOR_TRY {
             ObjectPoolDetail::constructInStorage(SlotRef.Storage,
                                                  std::forward<Args>(Arguments)...);
-        } catch (...) {
+        }
+        PICTOR_CATCH_ALL {
             markSlotFree(It);
-            throw;
+            PICTOR_RETHROW;
         }
         SlotRef.IsOccupied = true;
         ++LiveSize;
@@ -1587,11 +1600,12 @@ private:
     void fillOne(const_reference Value) {
         SlotIterator It = acquireFreeSlotNoGrow();
         SlotType& SlotRef = *It;
-        try {
+        PICTOR_TRY {
             ObjectPoolDetail::constructInStorage(SlotRef.Storage, Value);
-        } catch (...) {
+        }
+        PICTOR_CATCH_ALL {
             markSlotFree(It);
-            throw;
+            PICTOR_RETHROW;
         }
         SlotRef.IsOccupied = true;
         ++LiveSize;
@@ -1600,7 +1614,7 @@ private:
     // @brief 不增长的节点获取：无空闲节点时抛 std::length_error。
     SlotIterator acquireFreeSlotNoGrow() {
         if (FreeSlots.empty())
-            throw std::length_error("ObjectPool::fill: 空闲槽位不足");
+            throwLengthErrorException("ObjectPool::fill: 空闲槽位不足");
         SlotIterator It = FreeSlots.back();
         FreeSlots.pop_back();
         return It;
@@ -1615,43 +1629,45 @@ private:
             emplaceBack(*It);
     }
 
-    void copyAssignImpl(ObjectPool const& Other, std::true_type) {
-        if (PoolAllocator != Other.PoolAllocator) {
-            clear();
-            Slots = container_type(SlotAllocator(Other.PoolAllocator));
-            FreeSlots = FreeListType(FreeListAllocator(Other.PoolAllocator));
-            PoolAllocator = Other.PoolAllocator;
-            LiveSize = 0;
+    void copyAssignImpl(ObjectPool const& Other) {
+        if constexpr (PropagateOnCopyAssignment::value) {
+            if (PoolAllocator != Other.PoolAllocator) {
+                clear();
+                Slots = container_type(SlotAllocator(Other.PoolAllocator));
+                FreeSlots = FreeListType(FreeListAllocator(Other.PoolAllocator));
+                PoolAllocator = Other.PoolAllocator;
+                LiveSize = 0;
+            }
+            copyElementsFrom(Other);
         }
-        copyElementsFrom(Other);
+        else {
+            clear();
+            copyElementsFrom(Other);
+        }
     }
 
-    void copyAssignImpl(ObjectPool const& Other, std::false_type) {
-        clear();
-        copyElementsFrom(Other);
-    }
-
-    void moveAssignImpl(ObjectPool&& Other, std::true_type) {
-        PoolAllocator = std::move(Other.PoolAllocator);
-        Slots = std::move(Other.Slots);
-        FreeSlots = std::move(Other.FreeSlots);
-        LiveSize = Other.LiveSize;
-        Other.LiveSize = 0;
-    }
-
-    void moveAssignImpl(ObjectPool&& Other, std::false_type) {
-        if (PoolAllocator == Other.PoolAllocator) {
+    void moveAssignImpl(ObjectPool&& Other) {
+        if constexpr (PropagateOnMoveAssignment::value) {
+            PoolAllocator = std::move(Other.PoolAllocator);
             Slots = std::move(Other.Slots);
             FreeSlots = std::move(Other.FreeSlots);
             LiveSize = Other.LiveSize;
             Other.LiveSize = 0;
-        } else {
-            Slots.clear();
-            FreeSlots.clear();
-            LiveSize = 0;
-            for (iterator It = Other.begin(); It != Other.end(); ++It)
-                emplaceBack(std::move(*It));
-            Other.clear();
+        }
+        else {
+            if (PoolAllocator == Other.PoolAllocator) {
+                Slots = std::move(Other.Slots);
+                FreeSlots = std::move(Other.FreeSlots);
+                LiveSize = Other.LiveSize;
+                Other.LiveSize = 0;
+            } else {
+                Slots.clear();
+                FreeSlots.clear();
+                LiveSize = 0;
+                for (iterator It = Other.begin(); It != Other.end(); ++It)
+                    emplaceBack(std::move(*It));
+                Other.clear();
+            }
         }
     }
 
@@ -1673,12 +1689,12 @@ private:
 
     void checkNotEmpty() const {
         if (LiveSize == 0)
-            throw std::out_of_range("ObjectPool: 空池");
+            throwOutOfRangeException("ObjectPool: 空池");
     }
 
     void validateErase(const_iterator Pos) const {
         if (Pos.Owner != this || Pos.It == endSlot() || !Pos.It->IsOccupied)
-            throw std::out_of_range("ObjectPool::erase: 无效迭代器");
+            throwOutOfRangeException("ObjectPool::erase: 无效迭代器");
     }
 
     // @notice 下面的 const 成员仅为了取得可变迭代器而对底层容器做 const_cast；
@@ -1715,7 +1731,7 @@ private:
         return From;
     }
 
-    PICTOR_NO_UNIQUE_ADDRESS Allocator PoolAllocator;
+    [[no_unique_address]] Allocator PoolAllocator;
     container_type Slots;
     FreeListType FreeSlots;
     size_type LiveSize;
@@ -1750,7 +1766,7 @@ template <typename Type, std::size_t Capacity>
 class FixedObjectPool {
 private:
     using SlotType = typename ObjectPoolDetail::SlotSelector<Type>::type;
-    using IsTrivialType = std::is_trivially_copyable<Type>;
+    static constexpr bool IsTrivialType = std::is_trivially_copyable_v<Type>;
 
 public:
     using value_type = Type;
@@ -2026,8 +2042,8 @@ public:
 
     // @brief 从区间 [First, Last) 批量刷入元素，复用空闲槽位（不触发分配）。
     template <typename InputIterator>
-    typename std::enable_if<!std::is_integral<InputIterator>::value, size_type>::type
-    fill(InputIterator First, InputIterator Last) {
+        requires (!std::is_integral_v<InputIterator>)
+    size_type fill(InputIterator First, InputIterator Last) {
         size_type Count = 0;
         for (; First != Last; ++First) {
             fillOne(*First);
@@ -2090,35 +2106,33 @@ public:
     // @notice 越界或指向空闲槽位时抛 std::out_of_range。
     iterator getIterator(size_type Index) {
         if (Index >= Capacity || !isOccupied(Index))
-            throw std::out_of_range("FixedObjectPool::getIterator: 无效槽位下标");
+            throwOutOfRangeException("FixedObjectPool::getIterator: 无效槽位下标");
         return iterator(this, Index);
     }
 
 private:
     bool isOccupied(size_type Index) const {
-        return isOccupiedImpl(Index, IsTrivialType());
-    }
-    bool isOccupiedImpl(size_type Index, std::true_type) const {
-        return Occupied[Index];
-    }
-    bool isOccupiedImpl(size_type Index, std::false_type) const {
-        return Slots[Index].IsOccupied;
+        if constexpr (IsTrivialType) {
+            return Occupied[Index];
+        }
+        else {
+            return Slots[Index].IsOccupied;
+        }
     }
 
     void setOccupied(size_type Index, bool Value) {
-        setOccupiedImpl(Index, Value, IsTrivialType());
-    }
-    void setOccupiedImpl(size_type Index, bool Value, std::true_type) {
-        Occupied[Index] = Value;
-    }
-    void setOccupiedImpl(size_type Index, bool Value, std::false_type) {
-        Slots[Index].IsOccupied = Value;
+        if constexpr (IsTrivialType) {
+            Occupied[Index] = Value;
+        }
+        else {
+            Slots[Index].IsOccupied = Value;
+        }
     }
 
     // @brief 取得一个空闲槽位下标；满时抛 std::length_error。
     size_type acquireFreeIndex() {
         if (FreeCount == 0)
-            throw std::length_error("FixedObjectPool: 已满，无空闲槽位");
+            throwLengthErrorException("FixedObjectPool: 已满，无空闲槽位");
         return FreeSlots[--FreeCount];
     }
 
@@ -2126,12 +2140,13 @@ private:
     size_type emplaceIntoFreeSlot(Args&&... Arguments) {
         size_type Index = acquireFreeIndex();
         SlotType& SlotRef = Slots[Index];
-        try {
+        PICTOR_TRY {
             ObjectPoolDetail::constructInStorage(SlotRef.Storage,
                                                  std::forward<Args>(Arguments)...);
-        } catch (...) {
+        }
+        PICTOR_CATCH_ALL {
             FreeSlots[FreeCount++] = Index;
-            throw;
+            PICTOR_RETHROW;
         }
         setOccupied(Index, true);
         ++LiveSize;
@@ -2142,11 +2157,12 @@ private:
     void fillOne(const_reference Value) {
         size_type Index = acquireFreeIndex();
         SlotType& SlotRef = Slots[Index];
-        try {
+        PICTOR_TRY {
             ObjectPoolDetail::constructInStorage(SlotRef.Storage, Value);
-        } catch (...) {
+        }
+        PICTOR_CATCH_ALL {
             FreeSlots[FreeCount++] = Index;
-            throw;
+            PICTOR_RETHROW;
         }
         setOccupied(Index, true);
         ++LiveSize;
@@ -2185,17 +2201,17 @@ private:
     }
     void checkIndex(size_type Pos) const {
         if (Pos >= LiveSize)
-            throw std::out_of_range("FixedObjectPool: index out of range");
+            throwOutOfRangeException("FixedObjectPool: index out of range");
     }
 
     void checkNotEmpty() const {
         if (LiveSize == 0)
-            throw std::out_of_range("FixedObjectPool: 空池");
+            throwOutOfRangeException("FixedObjectPool: 空池");
     }
 
     void validateErase(const_iterator Pos) const {
         if (Pos.Owner != this || Pos.Index >= Capacity || !isOccupied(Pos.Index))
-            throw std::out_of_range("FixedObjectPool::erase: 无效迭代器");
+            throwOutOfRangeException("FixedObjectPool::erase: 无效迭代器");
     }
 
     std::array<SlotType, Capacity> Slots;

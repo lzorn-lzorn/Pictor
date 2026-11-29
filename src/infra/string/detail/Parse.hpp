@@ -10,17 +10,20 @@
  * @brief 字符串 ↔ 数值(infra::parse): 整数任意进制解析与格式化、浮点解析与格式化。
  *
  * - 解析跳过前导空白(同 Python int()/float()); 整数支持 2..36 进制;
- * - 解析失败返回空(infra::compat::nullopt), 不抛异常;
- * - 整数解析为手写实现(跨标准确定性); 浮点经 compat::to_chars/from_chars 垫片
- *   (C++17 起为 std 精确实现, C++11 回退 strtod/snprintf);
+ * - 解析失败返回空(std::nullopt), 不抛异常;
+ * - 整数解析为手写实现(跨标准确定性); 浮点经 std::to_chars/from_chars
+ *   (std 精确实现, 最短往返表示);
  * - 格式化写入 BasicString<char> 尾部(append 族), 无中间 std::string。
  */
 
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <string>
+#include <system_error>
 #include <type_traits>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/StringView.hpp>
 
@@ -49,7 +52,7 @@ inline char digitCharOf(std::uint32_t Digit) noexcept {
 // 解析 [Pos, 末尾): 跳过空白, 可选符号, 至少一位数字, 溢出检测
 template<bool IsSigned>
 struct IntParser {
-    static compat::Optional<std::uint64_t> parse(StringView View,
+    static std::optional<std::uint64_t> parse(StringView View,
                                                  int Base,
                                                  bool *OutNegative) noexcept {
         const char *P   = View.data();
@@ -63,11 +66,13 @@ struct IntParser {
             Negative = (*P == '-');
             ++P;
         }
-        if (!IsSigned && Negative) {
-            return compat::nullopt; // 无符号解析不接受负号
+        if constexpr (!IsSigned) {
+            if (Negative) {
+                return std::nullopt; // 无符号解析不接受负号
+            }
         }
         if (P == End) {
-            return compat::nullopt;
+            return std::nullopt;
         }
         // 上限: 无符号为全 1; 有符号按符号位区分(负向可表示到 2^63)
         const std::uint64_t Max = !IsSigned
@@ -84,17 +89,17 @@ struct IntParser {
                 break; // 遇到非法字符: 解析到此为止
             }
             if (Value > (Max - static_cast<std::uint64_t>(Digit)) / Base64) {
-                return compat::nullopt; // 溢出
+                return std::nullopt; // 溢出
             }
             Value = Value * Base64 + static_cast<std::uint64_t>(Digit);
             Any   = true;
             ++P;
         }
         if (!Any) {
-            return compat::nullopt;
+            return std::nullopt;
         }
         *OutNegative = Negative;
-        return compat::Optional<std::uint64_t>(Value);
+        return std::optional<std::uint64_t>(Value);
     }
 };
 } // namespace parse_detail
@@ -103,28 +108,28 @@ struct IntParser {
  * @brief 解析有符号整数(跳过前导空白)
  * @param View 输入视图
  * @param Base 进制 2..36; 非法进制返回空
- * @return 解析结果; 失败返回空(infra::compat::nullopt)
+ * @return 解析结果; 失败返回空(std::nullopt)
  * @note 解析在前导空白/符号/数字之后遇到非法字符即停止(前缀语义);
  *       要求完整消费请自行比较返回位置
  */
-inline compat::Optional<std::int64_t> parseInt(StringView View, int Base = 10) {
+inline std::optional<std::int64_t> parseInt(StringView View, int Base = 10) {
     if (Base < 2 || Base > 36) {
-        return compat::nullopt;
+        return std::nullopt;
     }
     bool Negative                             = false;
-    compat::Optional<std::uint64_t> Magnitude = parse_detail::IntParser<true>::parse(View, Base, &Negative);
+    std::optional<std::uint64_t> Magnitude = parse_detail::IntParser<true>::parse(View, Base, &Negative);
     if (!Magnitude) {
-        return compat::nullopt;
+        return std::nullopt;
     }
     const std::uint64_t Value = *Magnitude;
     if (!Negative) {
         if (Value > static_cast<std::uint64_t>(INT64_MAX)) {
-            return compat::nullopt;
+            return std::nullopt;
         }
-        return compat::Optional<std::int64_t>(static_cast<std::int64_t>(Value));
+        return std::optional<std::int64_t>(static_cast<std::int64_t>(Value));
     }
     // 负向: 允许表示 INT64_MIN
-    return compat::Optional<std::int64_t>(Value == (std::uint64_t(1) << 63)
+    return std::optional<std::int64_t>(Value == (std::uint64_t(1) << 63)
                                               ? INT64_MIN
                                               : -static_cast<std::int64_t>(Value));
 }
@@ -135,24 +140,24 @@ inline compat::Optional<std::int64_t> parseInt(StringView View, int Base = 10) {
  * @param Base 进制 2..36; 非法进制返回空
  * @return 解析结果; 失败返回空
  */
-inline compat::Optional<std::uint64_t> parseUInt(StringView View, int Base = 10) {
+inline std::optional<std::uint64_t> parseUInt(StringView View, int Base = 10) {
     if (Base < 2 || Base > 36) {
-        return compat::nullopt;
+        return std::nullopt;
     }
     bool Negative                         = false;
-    compat::Optional<std::uint64_t> Value = parse_detail::IntParser<false>::parse(View, Base, &Negative);
+    std::optional<std::uint64_t> Value = parse_detail::IntParser<false>::parse(View, Base, &Negative);
     if (!Value || Negative) {
-        return compat::nullopt;
+        return std::nullopt;
     }
     return Value;
 }
 
 /**
- * @brief 解析浮点数(跳过前导空白; 经 compat::from_chars 垫片)
+ * @brief 解析浮点数(跳过前导空白; 经 std::from_chars)
  * @param View 输入视图
  * @return 解析结果; 失败返回空
  */
-inline compat::Optional<double> parseFloat(StringView View) {
+inline std::optional<double> parseFloat(StringView View) {
     const char *P   = View.data();
     const char *End = View.data() + View.size();
     while (P != End && (*P == ' ' || *P == '\t' || *P == '\n' || *P == '\r' || *P == '\f' ||
@@ -160,14 +165,14 @@ inline compat::Optional<double> parseFloat(StringView View) {
         ++P;
     }
     if (P == End) {
-        return compat::nullopt;
+        return std::nullopt;
     }
     double Value                      = 0;
-    const compat::from_chars_result R = compat::from_chars(P, End, Value);
+    const std::from_chars_result R = std::from_chars(P, End, Value);
     if (R.ec != std::errc()) {
-        return compat::nullopt;
+        return std::nullopt;
     }
-    return compat::Optional<double>(Value);
+    return std::optional<double>(Value);
 }
 
 /**
@@ -179,12 +184,12 @@ inline compat::Optional<double> parseFloat(StringView View) {
  */
 template<typename IntegerType>
 inline void appendInt(BasicString<char> &Out, IntegerType Value, int Base = 10) {
-    static_assert(std::is_integral<IntegerType>::value, "appendInt: 要求整数类型");
+    static_assert(std::is_integral_v<IntegerType>, "appendInt: 要求整数类型");
     if (Base < 2 || Base > 36) {
         return;
     }
-    typedef typename std::make_unsigned<IntegerType>::type UnsignedType;
-    const bool Negative    = std::is_signed<IntegerType>::value && Value < 0;
+    using UnsignedType = std::make_unsigned_t<IntegerType>;
+    const bool Negative    = std::is_signed_v<IntegerType> && Value < 0;
     auto Magnitude = static_cast<UnsignedType>(Value);
     if (Negative) {
         // 避免取负溢出(INT_MIN): 先 +1 取负再补 1
@@ -204,10 +209,10 @@ inline void appendInt(BasicString<char> &Out, IntegerType Value, int Base = 10) 
     Out.append(Buffer + Pos, sizeof(Buffer) - Pos);
 }
 
-/** @brief 浮点格式化并追加到字符串尾部(经 compat::to_chars 垫片, 最短往返表示) */
+/** @brief 浮点格式化并追加到字符串尾部(经 std::to_chars, 最短往返表示) */
 inline void appendFloat(BasicString<char> &Out, double Value) {
     char Buffer[64];
-    const compat::to_chars_result R = compat::to_chars(Buffer, Buffer + sizeof(Buffer) - 1, Value);
+    const std::to_chars_result R = std::to_chars(Buffer, Buffer + sizeof(Buffer) - 1, Value);
     Out.append(Buffer, static_cast<std::size_t>(R.ptr - Buffer));
 }
 

@@ -1,7 +1,8 @@
 #pragma once
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/reflect/TypeInfo.hpp>
+#include <infra/common/Exception.hpp>
+#include <type_traits>
 #include <typeinfo>
 #include <utility>
 
@@ -10,11 +11,11 @@ class ReflectObject {
 public:
     ReflectObject() noexcept = default;
 
-    // @notice SFINAE 必须保留，否则该模板会抢占拷贝构造；
-    //         原 C++20 requires 改为 enable_if（C++11 兼容）。
-    template<typename Ty, typename = infra::compat::enable_if_t<!std::is_same<infra::compat::decay_t<Ty>, ReflectObject>::value> >
+    // @notice 约束必须保留，否则该模板会抢占拷贝构造(requires 排除自身)。
+    template<typename Ty>
+        requires (!std::same_as<std::decay_t<Ty>, ReflectObject>)
     ReflectObject(Ty &&Value) {
-        using U = infra::compat::decay_t<Ty>;
+        using U = std::decay_t<Ty>;
         Ptr     = new U(std::forward<Ty>(Value));
         Id      = &TypeInfo<U>::TypeId;
         Vtable  = &VTable<U>::get();
@@ -29,12 +30,9 @@ public:
     }
 
     ReflectObject(ReflectObject &&Other) noexcept {
-        Ptr          = Other.Ptr;
-        Id           = Other.Id;
-        Vtable       = Other.Vtable;
-        Other.Ptr    = nullptr;
-        Other.Id     = nullptr;
-        Other.Vtable = nullptr;
+        Ptr    = std::exchange(Other.Ptr, nullptr);
+        Id     = std::exchange(Other.Id, nullptr);
+        Vtable = std::exchange(Other.Vtable, nullptr);
     }
 
     ReflectObject &operator=(const ReflectObject &Other) {
@@ -52,12 +50,9 @@ public:
     ReflectObject &operator=(ReflectObject &&Other) noexcept {
         if (this != &Other) {
             reset();
-            Ptr          = Other.Ptr;
-            Id           = Other.Id;
-            Vtable       = Other.Vtable;
-            Other.Ptr    = nullptr;
-            Other.Id     = nullptr;
-            Other.Vtable = nullptr;
+            Ptr    = std::exchange(Other.Ptr, nullptr);
+            Id     = std::exchange(Other.Id, nullptr);
+            Vtable = std::exchange(Other.Vtable, nullptr);
         }
         return *this;
     }
@@ -66,29 +61,29 @@ public:
         reset();
     }
 
-    PICTOR_NODISCARD bool hasValue() const noexcept {
+    [[nodiscard]] bool hasValue() const noexcept {
         return Ptr != nullptr;
     }
 
     template<typename Ty>
-    PICTOR_NODISCARD bool is() const noexcept {
-        return Ptr != nullptr && Id == &TypeInfo<infra::compat::decay_t<Ty> >::TypeId;
+    [[nodiscard]] bool is() const noexcept {
+        return Ptr != nullptr && Id == &TypeInfo<std::decay_t<Ty> >::TypeId;
     }
 
     template<typename Ty>
     Ty &cast() {
-        using U = infra::compat::decay_t<Ty>;
+        using U = std::decay_t<Ty>;
         if (!is<U>()) {
-            throw std::bad_cast();
+            throwBadCastException();
         }
         return *static_cast<U *>(Ptr);
     }
 
     template<typename Ty>
     const Ty &cast() const {
-        using U = infra::compat::decay_t<Ty>;
+        using U = std::decay_t<Ty>;
         if (!is<U>()) {
-            throw std::bad_cast();
+            throwBadCastException();
         }
         return *static_cast<const U *>(Ptr);
     }

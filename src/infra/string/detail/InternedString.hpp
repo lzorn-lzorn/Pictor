@@ -19,8 +19,6 @@
 #include <cstdint>
 #include <functional>
 
-#include <infra/common/VersionCompatibility.hpp>
-
 namespace infra{
 /**
  * @brief 驻留字符串句柄(不可变, 值语义)
@@ -37,20 +35,20 @@ public:
     explicit InternedString(std::uint32_t Raw) noexcept : Raw(Raw) {
     }
 
-    NODISCARD bool isValid() const noexcept {
+    [[nodiscard]] bool isValid() const noexcept {
         return Raw != 0;
     }
 
-    NODISCARD std::uint32_t slot() const noexcept {
+    [[nodiscard]] std::uint32_t slot() const noexcept {
         return Raw & 0x00FFFFFFu;
     }
 
-    NODISCARD std::uint8_t generation() const noexcept {
+    [[nodiscard]] std::uint8_t generation() const noexcept {
         return static_cast<std::uint8_t>(Raw >> 24);
     }
 
     /** @return 原始编码值(哈希/序列化用) */
-    NODISCARD std::uint32_t rawValue() const noexcept {
+    [[nodiscard]] std::uint32_t rawValue() const noexcept {
         return Raw;
     }
 

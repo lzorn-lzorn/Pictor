@@ -1,4 +1,4 @@
-﻿//
+//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -21,13 +21,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ranges>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/StringView.hpp>
+#include <infra/common/Exception.hpp>
 
 namespace infra{
 namespace string{
@@ -93,10 +96,9 @@ struct CharTypeOf<C *> {
  *       (如 return concatenate(Prefix, Name, Suffix);)
  */
 template<typename FirstFragmentType, typename... RestFragmentTypes>
-inline BasicString<typename string_detail::CharTypeOf<typename std::decay<FirstFragmentType>::type>::type>
+inline BasicString<typename string_detail::CharTypeOf<std::decay_t<FirstFragmentType>>::type>
 concatenate(FirstFragmentType &&FirstFragment, RestFragmentTypes &&... RestFragments) {
-    typedef typename string_detail::CharTypeOf<
-        typename std::decay<FirstFragmentType>::type>::type CharType;
+    using CharType = typename string_detail::CharTypeOf<std::decay_t<FirstFragmentType>>::type;
     BasicString<CharType> Result;
     Result.appendAll(BasicStringView<CharType>(static_cast<FirstFragmentType &&>(FirstFragment)),
                      BasicStringView<CharType>(static_cast<RestFragmentTypes &&>(RestFragments))...);
@@ -139,12 +141,10 @@ struct CharSetMatcher {
     static CharSetMatcher fromChars(BasicStringView<CharType> View) {
         CharSetMatcher M;
         M.WhitespaceMode = false;
-        for (std::size_t I = 0; I < 128; ++I) {
-            M.AsciiBits[I] = false;
+        for (bool &Bit : M.AsciiBits) {
+            Bit = false;
         }
-        for (typename BasicStringView<CharType>::code_point_range::iterator It = View.chars().begin();
-             It != View.chars().end(); ++It) {
-            const char32_t CodePoint = *It;
+        for (const char32_t CodePoint : View.chars()) {
             if (CodePoint < 128) {
                 M.AsciiBits[CodePoint] = true;
             }
@@ -153,16 +153,15 @@ struct CharSetMatcher {
         return M;
     }
 
-    NODISCARD bool matches(char32_t CodePoint) const noexcept {
+    [[nodiscard]] bool matches(char32_t CodePoint) const noexcept {
         if (CodePoint < 128) {
             return AsciiBits[CodePoint];
         }
         if (WhitespaceMode) {
             return unicode::isWhitespace(CodePoint);
         }
-        for (typename BasicStringView<CharType>::code_point_range::iterator It = Chars.chars().begin();
-             It != Chars.chars().end(); ++It) {
-            if (*It == CodePoint) {
+        for (const char32_t C : Chars.chars()) {
+            if (C == CodePoint) {
                 return true;
             }
         }
@@ -332,7 +331,7 @@ inline BasicString<CharType> cut(BasicStringView<CharType> View,
                                  std::size_t Pos,
                                  std::size_t Count = BasicStringView<CharType>::NPos) {
     if (Pos > View.size()) {
-        throw std::out_of_range("string::cut: 起始位置越界");
+        throwOutOfRangeException("string::cut: 起始位置越界");
     }
     const std::size_t CutCount = Count < View.size() - Pos ? Count : View.size() - Pos;
     BasicString<CharType> Result;
@@ -567,7 +566,7 @@ public:
           KeepEmpty(InKeepEmpty),
           MaxSplit(InMaxSplit) {
         if (InSeparator.isEmpty()) {
-            throw std::invalid_argument("SplitView: 分隔符不能为空");
+            throwInvalidArgumentException("SplitView: 分隔符不能为空");
         }
     }
 
@@ -651,8 +650,8 @@ inline OutputIt splitInto(BasicStringView<CharType> View,
                           bool KeepEmpty = true,
                           int MaxSplit   = -1) {
     const SplitView<CharType> Parts = splitView(View, Separator, KeepEmpty, MaxSplit);
-    for (typename SplitView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
-        *Out++ = *It;
+    for (const auto &Segment : Parts) {
+        *Out++ = Segment;
     }
     return Out;
 }
@@ -788,13 +787,13 @@ inline std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> Vi
                                                     int MaxSplit   = -1) {
     const SplitView<CharType> Parts = splitView(View, Separator, KeepEmpty, MaxSplit);
     std::size_t Count               = 0;
-    for (typename SplitView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
+    for (const auto &Segment : Parts) {
         ++Count;
     }
     std::vector<BasicStringView<CharType>> Result;
     Result.reserve(Count);
-    for (typename SplitView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
-        Result.push_back(*It);
+    for (const auto &Segment : Parts) {
+        Result.push_back(Segment);
     }
     return Result;
 }
@@ -807,13 +806,13 @@ inline std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> Vi
                                                     int MaxSplit   = -1) {
     const SplitView<CharType> Parts = splitView(View, Separator, KeepEmpty, MaxSplit);
     std::size_t Count               = 0;
-    for (typename SplitView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
+    for (const auto &Segment : Parts) {
         ++Count;
     }
     std::vector<BasicStringView<CharType>> Result;
     Result.reserve(Count);
-    for (typename SplitView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
-        Result.push_back(*It);
+    for (const auto &Segment : Parts) {
+        Result.push_back(Segment);
     }
     return Result;
 }
@@ -851,19 +850,17 @@ inline std::vector<BasicStringView<CharType>> rsplit(BasicStringView<CharType> V
     std::vector<BasicStringView<CharType>> Result;
     Result.reserve(RightPieces.size() + 1);
     Result.push_back(View.subview(0, RegionEnd)); // 头段(未被分割的剩余)
-    for (typename std::vector<BasicStringView<CharType>>::reverse_iterator It = RightPieces.rbegin();
-         It != RightPieces.rend(); ++It) {
-        Result.push_back(*It);
+    for (const auto &Piece : std::views::reverse(RightPieces)) {
+        Result.push_back(Piece);
     }
     if (KeepEmpty) {
         return Result;
     }
     std::vector<BasicStringView<CharType>> Filtered;
     Filtered.reserve(Result.size());
-    for (typename std::vector<BasicStringView<CharType>>::iterator It = Result.begin();
-         It != Result.end(); ++It) {
-        if (!It->isEmpty()) {
-            Filtered.push_back(*It);
+    for (const auto &Piece : Result) {
+        if (!Piece.isEmpty()) {
+            Filtered.push_back(Piece);
         }
     }
     return Filtered;
@@ -936,13 +933,13 @@ template<typename CharType>
 inline std::vector<BasicStringView<CharType>> lines(BasicStringView<CharType> View) {
     const SplitLinesView<CharType> Parts = splitLines(View);
     std::size_t Count                    = 0;
-    for (typename SplitLinesView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
+    for (const auto &Line : Parts) {
         ++Count;
     }
     std::vector<BasicStringView<CharType>> Result;
     Result.reserve(Count);
-    for (typename SplitLinesView<CharType>::iterator It = Parts.begin(); It != Parts.end(); ++It) {
-        Result.push_back(*It);
+    for (const auto &Line : Parts) {
+        Result.push_back(Line);
     }
     return Result;
 }
@@ -961,15 +958,15 @@ inline std::vector<BasicStringView<CharType>> lines(BasicStringView<CharType> Vi
 template<typename CharType, typename RangeOfViews, typename OutputIt>
 inline OutputIt joinInto(const RangeOfViews &Parts, OutputIt Out, BasicStringView<CharType> Separator) {
     bool First = true;
-    for (auto It = std::begin(Parts); It != std::end(Parts); ++It) {
+    for (const auto &Item : Parts) {
         if (!First) {
-            for (std::size_t I = 0; I < Separator.size(); ++I) {
-                *Out++ = Separator[I];
+            for (const CharType C : Separator) {
+                *Out++ = C;
             }
         }
-        const BasicStringView<CharType> Part = *It;
-        for (std::size_t I = 0; I < Part.size(); ++I) {
-            *Out++ = Part[I];
+        const BasicStringView<CharType> Part = Item;
+        for (const CharType C : Part) {
+            *Out++ = C;
         }
         First = false;
     }
@@ -986,8 +983,8 @@ template<typename CharType, typename RangeOfViews>
 inline BasicString<CharType> join(const RangeOfViews &Parts, BasicStringView<CharType> Separator) {
     std::size_t Total = 0;
     std::size_t Count = 0;
-    for (auto It = std::begin(Parts); It != std::end(Parts); ++It) {
-        Total += BasicStringView<CharType>(*It).size();
+    for (const auto &Item : Parts) {
+        Total += BasicStringView<CharType>(Item).size();
         ++Count;
     }
     if (Count > 0) {
@@ -996,11 +993,11 @@ inline BasicString<CharType> join(const RangeOfViews &Parts, BasicStringView<Cha
     BasicString<CharType> Result;
     Result.reserve(Total);
     bool First = true;
-    for (auto It = std::begin(Parts); It != std::end(Parts); ++It) {
+    for (const auto &Item : Parts) {
         if (!First) {
             Result.append(Separator);
         }
-        Result.append(BasicStringView<CharType>(*It));
+        Result.append(BasicStringView<CharType>(Item));
         First = false;
     }
     return Result;
@@ -1024,7 +1021,7 @@ inline BasicString<CharType> replace(BasicStringView<CharType> View,
                                      BasicStringView<CharType> To,
                                      std::size_t MaxReplace = static_cast<std::size_t>(-1)) {
     if (From.isEmpty()) {
-        throw std::invalid_argument("string::replace: From 不能为空");
+        throwInvalidArgumentException("string::replace: From 不能为空");
     }
     std::size_t Occurrences = 0;
     std::size_t Pos         = 0;
@@ -1143,9 +1140,7 @@ inline BasicString<CharType> expandTabs(BasicStringView<CharType> View, std::siz
     BasicString<CharType> Result;
     Result.reserve(View.size());
     std::size_t Column = 0;
-    for (typename BasicStringView<CharType>::code_point_range::iterator It = View.chars().begin();
-         It != View.chars().end(); ++It) {
-        const char32_t CodePoint = *It;
+    for (const char32_t CodePoint : View.chars()) {
         if (CodePoint == '\t') {
             const std::size_t Spaces = TabWidth - Column % TabWidth;
             Result.append(Spaces, CharType(' '));
@@ -1195,11 +1190,10 @@ inline BasicString<CharType> zfill(BasicStringView<CharType> View, std::size_t W
 template<typename CharType>
 inline BasicString<CharType> toLowerAscii(BasicStringView<CharType> View) {
     BasicString<CharType> Result(View);
-    CharType *P = Result.data();
-    for (std::size_t I = 0; I < Result.size(); ++I) {
-        const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned<CharType>::type>(P[I]));
+    for (CharType &C : std::span<CharType>(Result.data(), Result.size())) {
+        const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
         if (Unit >= 'A' && Unit <= 'Z') {
-            P[I] = static_cast<CharType>(Unit + 32);
+            C = static_cast<CharType>(Unit + 32);
         }
     }
     return Result;
@@ -1209,11 +1203,10 @@ inline BasicString<CharType> toLowerAscii(BasicStringView<CharType> View) {
 template<typename CharType>
 inline BasicString<CharType> toUpperAscii(BasicStringView<CharType> View) {
     BasicString<CharType> Result(View);
-    CharType *P = Result.data();
-    for (std::size_t I = 0; I < Result.size(); ++I) {
-        const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned<CharType>::type>(P[I]));
+    for (CharType &C : std::span<CharType>(Result.data(), Result.size())) {
+        const auto Unit = static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C));
         if (Unit >= 'a' && Unit <= 'z') {
-            P[I] = static_cast<CharType>(Unit - 32);
+            C = static_cast<CharType>(Unit - 32);
         }
     }
     return Result;
@@ -1229,9 +1222,11 @@ inline bool equalsCaseInsensitive(BasicStringView<CharType> L, BasicStringView<C
     if (L.size() != R.size()) {
         return false;
     }
-    for (std::size_t I = 0; I < L.size(); ++I) {
-        const char32_t A = string_detail::foldAsciiUnit(static_cast<char32_t>(static_cast<std::make_unsigned<CharType>::type>(L[I])));
-        const char32_t B = string_detail::foldAsciiUnit(static_cast<char32_t>(static_cast<std::make_unsigned<CharType>::type>(R[I])));
+    for (const auto &[AUnit, BUnit] : std::views::zip(L, R)) {
+        const char32_t A = string_detail::foldAsciiUnit(
+            static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(AUnit)));
+        const char32_t B = string_detail::foldAsciiUnit(
+            static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(BUnit)));
         if (A != B) {
             return false;
         }
@@ -1245,10 +1240,12 @@ inline bool equalsCaseInsensitive(BasicStringView<CharType> L, BasicStringView<C
  */
 template<typename CharType>
 inline int compareCaseInsensitive(BasicStringView<CharType> L, BasicStringView<CharType> R) noexcept {
-    const std::size_t Common = L.size() < R.size() ? L.size() : R.size();
-    for (std::size_t I = 0; I < Common; ++I) {
-        const char32_t A = string_detail::foldAsciiUnit(static_cast<char32_t>(static_cast<std::make_unsigned<CharType>::type>(L[I])));
-        const char32_t B = string_detail::foldAsciiUnit(static_cast<char32_t>(static_cast<std::make_unsigned<CharType>::type>(R[I])));
+    // std::views::zip 迭代到较短一侧结束(等价于原 min(L.size, R.size) 上界)
+    for (const auto &[AUnit, BUnit] : std::views::zip(L, R)) {
+        const char32_t A = string_detail::foldAsciiUnit(
+            static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(AUnit)));
+        const char32_t B = string_detail::foldAsciiUnit(
+            static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(BUnit)));
         if (A != B) {
             return A < B ? -1 : 1;
         }

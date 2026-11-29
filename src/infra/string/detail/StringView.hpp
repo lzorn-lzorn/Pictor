@@ -1,4 +1,4 @@
-﻿//
+//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -16,15 +16,18 @@
  *   (char 特化经 char_traits 底层 memchr 实现);
  * - 码点访问走 chars()(CodePointRange), 解码代价显式化。
  * - 类模板命名 BasicStringView(与 BasicString 对称); StringView/StringView16/
- *   StringView32 为常用别名。裸名别名同时规避某 MSVC 版本在 C++14 模式下
- *   "全默认模板实参的类模板不能裸用" 的回归缺陷。
+ *   StringView32 为常用别名(与 BasicString 的 String/String16/String32 对应)。
  */
 
+#include <algorithm>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 
-#include <infra/common/VersionCompatibility.hpp>
 #include <infra/string/detail/CodePointIterator.hpp>
+#include <infra/common/Exception.hpp>
 
 namespace infra{
 /**
@@ -51,11 +54,11 @@ public:
 
     /**
      * @param Str NUL 结尾字符串; nullptr 视为空
-     * @note constexpr 长度计算为递归实现, C++11 限制深度约 512
+     * @note C++17 起 std::char_traits::length 可常量求值, 长度直接取自标准库
      */
     constexpr BasicStringView(const CharType *Str) noexcept
         : Data(Str),
-          Size(Str ? constLength(Str) : 0) {
+          Size(Str ? std::char_traits<CharType>::length(Str) : 0) {
     }
 
     /**
@@ -66,8 +69,7 @@ public:
                                                                                Size(Size) {
     }
 
-#if HAS_CPP17
-    /** @brief 从标准库 string_view 构造(C++17+ 互操作) */
+    /** @brief 从标准库 string_view 构造 */
     BasicStringView(std::basic_string_view<CharType> View) noexcept
         : Data(View.data()),
           Size(View.size()) {
@@ -77,17 +79,16 @@ public:
     constexpr operator std::basic_string_view<CharType>() const noexcept {
         return std::basic_string_view<CharType>(Data, Size);
     }
-#endif
 
-    NODISCARD constexpr const CharType *data() const noexcept {
+    [[nodiscard]] constexpr const CharType *data() const noexcept {
         return Data;
     }
 
-    NODISCARD constexpr size_type size() const noexcept {
+    [[nodiscard]] constexpr size_type size() const noexcept {
         return Size;
     }
 
-    NODISCARD constexpr bool isEmpty() const noexcept {
+    [[nodiscard]] constexpr bool isEmpty() const noexcept {
         return Size == 0;
     }
 
@@ -116,10 +117,9 @@ public:
      * @return 所有单元 < 0x80(合法 UTF-8/16/32 下等价于内容全为 ASCII 码点)
      * @note 重表路径(规范化/大小写/分类)的通用快路径开关
      */
-    NODISCARD bool isAscii() const noexcept {
-        for (size_type I = 0; I < Size; ++I) {
-            if (static_cast<char32_t>(
-                    static_cast<typename std::make_unsigned<CharType>::type>(Data[I])) >= 0x80u) {
+    [[nodiscard]] bool isAscii() const noexcept {
+        for (const CharType C : *this) {
+            if (static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(C)) >= 0x80u) {
                 return false;
             }
         }
@@ -127,7 +127,7 @@ public:
     }
 
     /** @return 码点范围视图(chars() 迭代器分类见 CodePointIterator.hpp) */
-    NODISCARD code_point_range chars() const noexcept {
+    [[nodiscard]] code_point_range chars() const noexcept {
         return code_point_range(Data, Data + Size);
     }
 
@@ -138,9 +138,9 @@ public:
      */
     BasicStringView subview(size_type Pos, size_type Count = NPos) const {
         if (Pos > Size) {
-            throw std::out_of_range("BasicStringView::subview: 起始位置越界");
+            throwOutOfRangeException("BasicStringView::subview: 起始位置越界");
         }
-        return BasicStringView(Data + Pos, Count < Size - Pos ? Count : Size - Pos);
+        return BasicStringView(Data + Pos, std::min(Count, Size - Pos));
     }
 
     /** @return 去除前 Count 单元后的视图; Count 超过大小时返回空 */
@@ -271,8 +271,8 @@ public:
     /** @return 字符 C 的出现次数 */
     size_type count(CharType C) const noexcept {
         size_type N = 0;
-        for (size_type I = 0; I < Size; ++I) {
-            if (Data[I] == C) {
+        for (const CharType Elem : *this) {
+            if (Elem == C) {
                 ++N;
             }
         }
@@ -321,7 +321,7 @@ public:
     }
 
     friend bool operator<(BasicStringView L, BasicStringView R) noexcept {
-        const size_type Common = L.Size < R.Size ? L.Size : R.Size;
+        const size_type Common = std::min(L.Size, R.Size);
         const int C            = std::char_traits<CharType>::compare(L.Data, R.Data, Common);
         return C < 0 || (C == 0 && L.Size < R.Size);
     }
@@ -339,17 +339,9 @@ public:
     }
 
 private:
-    static constexpr size_type constLength(const CharType *Str) {
-        return *Str != CharType() ? 1 + constLength(Str + 1) : 0;
-    }
-
     const CharType *Data;
     size_type Size;
 };
-
-// 模板静态 constexpr 成员按 C++11 规则给出类外定义(避免 odr-use 缺定义)
-template<typename CharType>
-constexpr typename BasicStringView<CharType>::size_type BasicStringView<CharType>::NPos;
 
 // 常用别名: 引擎主视图为 UTF-8(char 存储, 编码语义由视图层承担)
 using StringView   = BasicStringView<char>;

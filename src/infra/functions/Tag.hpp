@@ -8,16 +8,15 @@
 #define INFRA_FUNCTIONS_TAG_HPP
 #pragma once
 
-#include <string>
-
-#include <infra/common/VersionCompatibility.hpp>
-
 #include <algorithm>
 #include <cstddef>    // size_t / std::ptrdiff_t
 #include <cstdint>    // int32_t
 #include <functional> // std::hash
+#include <optional>
 #include <string>
 #include <vector>
+
+#include <infra/common/Exception.hpp>
 
 namespace infra{
 class Tag {
@@ -61,8 +60,11 @@ public:
         return Tags[N];
     }
 
-    NODISCARD std::string at(size_t N) const {
-        return Tags.at(N);
+    [[nodiscard]] std::string at(size_t N) const {
+        if (N >= Tags.size()) {
+            throwOutOfRangeException("Tag::at: 下标越界");
+        }
+        return Tags[N];
     }
 
     iterator begin() noexcept {
@@ -73,11 +75,11 @@ public:
         return Tags.end();
     }
 
-    NODISCARD const_iterator begin() const noexcept {
+    [[nodiscard]] const_iterator begin() const noexcept {
         return Tags.begin();
     }
 
-    NODISCARD const_iterator end() const noexcept {
+    [[nodiscard]] const_iterator end() const noexcept {
         return Tags.end();
     }
 
@@ -89,27 +91,27 @@ public:
         return Tags.rend();
     }
 
-    NODISCARD const_reverse_iterator rbegin() const noexcept {
+    [[nodiscard]] const_reverse_iterator rbegin() const noexcept {
         return Tags.rbegin();
     }
 
-    NODISCARD const_reverse_iterator rend() const noexcept {
+    [[nodiscard]] const_reverse_iterator rend() const noexcept {
         return Tags.rend();
     }
 
-    NODISCARD const_iterator cbegin() const noexcept {
+    [[nodiscard]] const_iterator cbegin() const noexcept {
         return Tags.cbegin();
     }
 
-    NODISCARD const_iterator cend() const noexcept {
+    [[nodiscard]] const_iterator cend() const noexcept {
         return Tags.cend();
     }
 
-    NODISCARD const_reverse_iterator crbegin() const noexcept {
+    [[nodiscard]] const_reverse_iterator crbegin() const noexcept {
         return Tags.crbegin();
     }
 
-    NODISCARD const_reverse_iterator crend() const noexcept {
+    [[nodiscard]] const_reverse_iterator crend() const noexcept {
         return Tags.crend();
     }
 
@@ -117,7 +119,7 @@ public:
         return Tags.front();
     }
 
-    NODISCARD const_reference front() const {
+    [[nodiscard]] const_reference front() const {
         return Tags.front();
     }
 
@@ -125,7 +127,7 @@ public:
         return Tags.back();
     }
 
-    NODISCARD const_reference back() const {
+    [[nodiscard]] const_reference back() const {
         return Tags.back();
     }
 
@@ -133,12 +135,12 @@ public:
         return Tags == Other.Tags;
     }
 
-    NODISCARD bool has(const std::string &OneTag) const noexcept {
+    [[nodiscard]] bool has(const std::string &OneTag) const noexcept {
         return std::find(Tags.begin(), Tags.end(), OneTag) != Tags.end();
     }
 
 
-    NODISCARD std::string get() const noexcept {
+    [[nodiscard]] std::string get() const noexcept {
         std::string Result;
         // 预分配：各段长度之和 + 分隔符数量（段数 - 1）
         size_t Total = Tags.empty() ? 0 : Tags.size() - 1;
@@ -161,8 +163,8 @@ public:
      * @usage this: "AAAA.BBBB.CCCC" other: "AAAA.BBBB.DDDD" 返回 1
      * @return 返回第一个根节点 Tag 的序号
      */
-    NODISCARD infra::compat::Optional<int32_t> getFirstSameRoot(PICTOR_MAYBE_UNUSED const Tag &InTag) const noexcept {
-        return infra::compat::nullopt;
+    [[nodiscard]] std::optional<int32_t> getFirstSameRoot([[maybe_unused]] const Tag &InTag) const noexcept {
+        return std::nullopt;
     }
 
 private:
