@@ -1,4 +1,4 @@
-//
+﻿//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -360,7 +360,7 @@ private:
     LengthType Length;
 };
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 // CTAD: FixedString S{"hello"}; 自动推导 N
 template<std::size_t M, typename CharType>
 FixedString(const CharType (&)[M]) -> FixedString<M - 1, CharType>;

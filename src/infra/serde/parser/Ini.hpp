@@ -63,7 +63,7 @@
 #include <infra/containers/Any.hpp>
 #include <infra/serde/SerdeADT.hpp>
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 #  include <variant>
 #endif
 
@@ -245,7 +245,7 @@ namespace ini_detail {
 // 值存储: C++17 起直接使用 std::variant(行为与重构前一致), C++11 用手写垫片。
 // 访问统一走 ini_detail::getIf<T>(语义同 std::get_if: 类型不匹配返回 nullptr)。
 // ----------------------------------------------------------------------------
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 using Variant = std::variant<bool, std::int64_t, double, std::string, IniStringList>;
 
 template <typename T>
@@ -515,7 +515,7 @@ const T *getIf(const Variant *V) {
     }
     return VariantAccessor<T>::getPtrConst(V);
 }
-#endif // PICTOR_HAS_CPP17
+#endif // HAS_CPP17
 
 /**
  * @brief 优先级分派标签: 数字越大优先级越高。替代 if constexpr 分支链,
@@ -898,7 +898,7 @@ inline bool tryParseDouble(infra::compat::string_view Text, double &Out) noexcep
  *         重载构成调用歧义; 此处按垫片语义直接实现(snprintf %.17g, 与垫片一致),
  *         C++17 起仍走 std::to_chars 保证最短往返表示。 */
 inline std::string doubleToString(double Value) {
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
     char Buffer[64];
     const infra::compat::to_chars_result Result =
         infra::compat::to_chars(Buffer, Buffer + sizeof(Buffer), Value);

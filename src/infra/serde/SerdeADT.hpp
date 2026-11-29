@@ -34,13 +34,13 @@
 
 #include <infra/common/VersionCompatibility.hpp>
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 #  include <optional>
 #  include <string_view>
 #  include <variant>
 #endif
 
-#if PICTOR_HAS_CPP23
+#if HAS_CPP23
 #  include <expected>
 #endif
 
@@ -54,7 +54,7 @@ namespace serde_detail {
 // ----------------------------------------------------------------------------
 // std::byte（C++17）垫片：C++11 用 enum class 模拟非整数字节类型
 // ----------------------------------------------------------------------------
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 using Byte = std::byte;
 #else
 enum class Byte : unsigned char {
@@ -66,7 +66,7 @@ enum class Byte : unsigned char {
 // 标准库完全一致；C++11~C++20 提供接口按需对齐的最小等价实现。
 // 错误侧统一经 unexpected(...) 构造。
 // ----------------------------------------------------------------------------
-#if PICTOR_HAS_CPP23
+#if HAS_CPP23
 template <typename T, typename E>
 using Expected = std::expected<T, E>;
 
@@ -311,7 +311,7 @@ private:
     bool HasValue_;
 };
 
-#endif // PICTOR_HAS_CPP23
+#endif // HAS_CPP23
 
 } // namespace serde_detail
 
@@ -335,7 +335,7 @@ struct SerdeMetadata {
     infra::compat::Optional<std::string> Timezone;       // 本值时区
 };
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 // ========================= C++17+ 完整实现 =========================
 class SerdeADT {
 public:
@@ -564,7 +564,7 @@ private:
     }
 };
 
-#else // !PICTOR_HAS_CPP17
+#else // !HAS_CPP17
 // ========================= C++11 优雅降级 =========================
 // @notice SerdeADT 的存储依赖 std::variant / std::visit（C++17 设施）。C++11/14 下
 //         类接口照常声明以便各后端/服务器头文件编译通过，但任何值构造/取值都会
@@ -748,7 +748,7 @@ public:
         return false;
     }
 };
-#endif // PICTOR_HAS_CPP17
+#endif // HAS_CPP17
 
 } // namespace infra
 
@@ -758,7 +758,7 @@ public:
 // @notice 标准 std::string_view 自带 begin/end（C++17）；C++11 垫片只有 data/size，
 //         这里以自由函数补齐，使 `for (char C : View)` 在两种标准下写法一致。
 //         位于 compat 命名空间以借助 ADL 查找。
-#if !PICTOR_HAS_CPP17
+#if !HAS_CPP17
 namespace infra {
 namespace compat {
 

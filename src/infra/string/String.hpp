@@ -8,8 +8,6 @@
 /**
  * @file String.hpp
  * @brief infra 字符串库统一入口: 全部对外 API 经此头文件获得。
- *
- * ── 类型速查 ────────────────────────────────────────────────────────────────
  *   拥有字符串   U8String  = BasicString<char>      (UTF-8, 引擎主串, 24 字节三态)
  *                U16String = BasicString<char16_t>  (UTF-16)
  *                U32String = BasicString<char32_t>  (UTF-32)
@@ -18,7 +16,6 @@
  *   定长字符串   FixedString<N, CharType>(编译期容量, constexpr 友好, 零堆分配)
  *   驻留        InternedString(4B 句柄, 比较即整数比较) + InternTable(全局驻留表)
  *
- * ── 模块地图(实现均在 string/detail, 直接包含亦可用但不推荐) ─────────────────
  *   存储/视图   detail/BasicString.hpp / detail/StringView.hpp /
  *               detail/CodePointIterator.hpp(诚实迭代器分类)
  *   算法层      infra::string :: strip/lstrip/rstrip(别名 trim/trimLeft/trimRight/
@@ -45,8 +42,6 @@
  *               toString(任意进制 2..36, 失败返回 compat::Optional 空值)
  *   驻留        InternTable :: internOrFind/find/internBulk/getViewOf/
  *               dump/load(槽号稳定序列化) + getGlobalInternTable()
- *
- * ── 使用要点 ────────────────────────────────────────────────────────────────
  *   1. 接口参数一律用视图(U8StringView), 返回优先视图; 拥有权显式物化
  *      (substr/concatenate/toString);
  *   2. 一切操作以 size 为准, 内容可含 '\0'; data()/asCStr() 恒空终止;
@@ -56,6 +51,8 @@
  *      不链接该库则三个重表模块不可用, 其余全部功能不受影响;
  *   5. 字面量: "text"_sv 零成本视图, "text"_S 拥有字符串(infra::literals);
  *   6. 算法层不隐式分配; locale 永不参与; 哈希不承诺跨版本稳定(存档引用驻留名索引)。
+ *
+ * @see detail/UtfEncoding.md — UTF 编码机制、设定与转换规则的完整规格说明
  */
 
 #include <cstddef>

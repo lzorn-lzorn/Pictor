@@ -900,7 +900,7 @@ Optional(Ty) -> Optional<Ty>;
 namespace infra {
 namespace compat {
 
-#if PICTOR_HAS_CPP23
+#if HAS_CPP23
 using std::bad_optional_access;
 using std::in_place;
 using std::in_place_t;

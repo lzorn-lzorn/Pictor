@@ -1,4 +1,4 @@
-//
+﻿//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -73,7 +73,7 @@ struct CowBlock {
 
 // 三态模式读取: 末字节判别
 template<typename CharType, std::size_t SsoCapacity>
-inline EStringMode modeOf(const StringStorage<CharType, SsoCapacity> &Rep) noexcept {
+inline EStringMode getModeOf(const StringStorage<CharType, SsoCapacity> &Rep) noexcept {
     std::uint8_t Tail = 0;
     std::memcpy(&Tail, reinterpret_cast<const std::uint8_t *>(&Rep) + sizeof(Rep) - 1, 1);
     return static_cast<EStringMode>(Tail);
@@ -128,9 +128,8 @@ private:
     using CowControl   = string_detail::CowControl<RefCountMode>;
     using CowBlock     = string_detail::CowBlock<RefCountMode>;
 
-    static constexpr bool EnableSSO         = string_detail::IsSsoEnabled<SsoPolicy>::value;
-    static constexpr std::size_t SSOCapacity =
-        string_detail::SsoCapacityOf<CharType, EnableSSO>::Value;
+    static constexpr bool EnableSSO          = string_detail::IsSsoEnabled<SsoPolicy>::value;
+    static constexpr std::size_t SSOCapacity = string_detail::SsoCapacityOf<CharType, EnableSSO>::Value;
     using StorageType = string_detail::StringStorage<CharType, SSOCapacity>;
 
     // ------------------------------------------------------------------ 布局契约
@@ -162,7 +161,7 @@ private:
 
     // ------------------------------------------------------------------ 模式与访问
     NODISCARD string_detail::EStringMode mode() const noexcept {
-        return string_detail::modeOf(InnerStorage);
+        return string_detail::getModeOf(InnerStorage);
     }
 
     const CharType *getDataPtr() const noexcept {
@@ -556,7 +555,7 @@ public:
         append(View.data(), View.size());
     }
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
     /** @brief 从标准库 string_view 构造(C++17+ 互操作) */
     BasicString(std::basic_string_view<CharType> View) : BasicString(view_type(View)) {
     }
@@ -598,7 +597,7 @@ public:
         return *this;
     }
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
     BasicString &operator=(std::basic_string_view<CharType> View) {
         return operator=(view_type(View));
     }

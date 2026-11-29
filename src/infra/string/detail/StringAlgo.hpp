@@ -1,4 +1,4 @@
-//
+﻿//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -82,7 +82,7 @@ struct CharTypeOf<C *> {
 // ---------------------------------------------------------------------------
 
 /**
- * @brief 一次分配拼接: 计算总长 → 一次分配 → 顺序写入, 零中间临时
+ * @brief 一次分配拼接: 其不会有中间的临时对象
  * @tparam FirstFragmentType 首个片段类型(推导结果字符类型)
  * @tparam RestFragmentTypes 其余片段类型
  * @param FirstFragment 首个片段(视图/拥有字符串/定长串/NUL 字面量)

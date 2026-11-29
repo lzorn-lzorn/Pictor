@@ -48,13 +48,13 @@
 #  define PICTOR_LANGUAGE_LEVEL __cplusplus
 #endif
 
-#define PICTOR_HAS_CPP14 (PICTOR_LANGUAGE_LEVEL >= 201402L)
-#define PICTOR_HAS_CPP17 (PICTOR_LANGUAGE_LEVEL >= 201703L)
-#define PICTOR_HAS_CPP20 (PICTOR_LANGUAGE_LEVEL >= 202002L)
-#define PICTOR_HAS_CPP23 (PICTOR_LANGUAGE_LEVEL >= 202302L)
+#define HAS_CPP14 (PICTOR_LANGUAGE_LEVEL >= 201402L)
+#define HAS_CPP17 (PICTOR_LANGUAGE_LEVEL >= 201703L)
+#define HAS_CPP20 (PICTOR_LANGUAGE_LEVEL >= 202002L)
+#define HAS_CPP23 (PICTOR_LANGUAGE_LEVEL >= 202302L)
 
 // @notice 语言级别宏必须先于下面的条件包含与属性探测定义。
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 #  include <charconv>
 #  include <optional>
 #  include <string_view>
@@ -70,7 +70,7 @@
 #endif
 
 // [[nodiscard]]（C++17）
-#if PICTOR_HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(nodiscard) >= 201907L
+#if HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(nodiscard) >= 201907L
 #  define NODISCARD [[nodiscard]]
 #  define PICTOR_NODISCARD [[nodiscard]]
 #else
@@ -79,7 +79,7 @@
 #endif
 
 // [[maybe_unused]]（C++17）
-#if PICTOR_HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(maybe_unused) >= 201603L
+#if HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(maybe_unused) >= 201603L
 #  define MAYBE_UNUSED [[maybe_unused]]
 #  define PICTOR_MAYBE_UNUSED [[maybe_unused]]
 #else
@@ -88,7 +88,7 @@
 #endif
 
 // [[no_unique_address]]（C++20）
-#if PICTOR_HAS_CPP20 && PICTOR_HAS_ATTRIBUTE(no_unique_address) >= 201803L
+#if HAS_CPP20 && PICTOR_HAS_ATTRIBUTE(no_unique_address) >= 201803L
 #  define NO_UNIQUE_ADDRESS [[no_unique_address]]
 #  define PICTOR_NO_UNIQUE_ADDRESS [[no_unique_address]]
 #else
@@ -97,7 +97,7 @@
 #endif
 
 // [[likely]] / [[unlikely]]（C++20）
-#if PICTOR_HAS_CPP20 && PICTOR_HAS_ATTRIBUTE(likely) >= 201803L
+#if HAS_CPP20 && PICTOR_HAS_ATTRIBUTE(likely) >= 201803L
 #  define LIKELY [[likely]]
 #  define UNLIKELY [[unlikely]]
 #else
@@ -106,7 +106,7 @@
 #endif
 
 // [[fallthrough]]（C++17）
-#if PICTOR_HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(fallthrough) >= 201603L
+#if HAS_CPP17 && PICTOR_HAS_ATTRIBUTE(fallthrough) >= 201603L
 #  define FALLTHROUGH [[fallthrough]]
 #else
 #  define FALLTHROUGH
@@ -117,7 +117,7 @@
 // ========================================================================== //
 // @notice C++11 的 constexpr 只能单 return、成员函数隐式 const，无法表达循环体
 //         与多语句，因此此类函数用 CONSTEXPR（C++11 下退化为普通函数）。
-#if PICTOR_HAS_CPP14
+#if HAS_CPP14
 #  define CONSTEXPR constexpr
 #  define PICTOR_CONSTEXPR14 constexpr
 #else
@@ -127,7 +127,7 @@
 
 // @notice C++17 起 constexpr 静态数据成员隐式 inline；C++11/14 若被 odr-use
 //         需要类外定义（配合使用）。
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 #  define INLINE_VARIABLE inline
 #  define PICTOR_INLINE_VARIABLE inline
 #else
@@ -146,7 +146,7 @@ namespace compat {
 // --------------------------------------------------------------------------
 template <typename Ty>
 Ty *launder(Ty *Ptr) noexcept {
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
     return std::launder(Ptr);
 #else
     return Ptr;
@@ -155,7 +155,7 @@ Ty *launder(Ty *Ptr) noexcept {
 
 template <typename Ty>
 Ty const *launder(Ty const *Ptr) noexcept {
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
     return std::launder(Ptr);
 #else
     return Ptr;
@@ -167,7 +167,7 @@ Ty const *launder(Ty const *Ptr) noexcept {
 // --------------------------------------------------------------------------
 template <typename Ty, typename... Args>
 Ty *construct_at(Ty *Ptr, Args &&...Arguments) {
-#if defined(__cpp_lib_construct_at) || PICTOR_HAS_CPP20
+#if defined(__cpp_lib_construct_at) || HAS_CPP20
     return std::construct_at(Ptr, std::forward<Args>(Arguments)...);
 #else
     return ::new (static_cast<void *>(Ptr)) Ty(std::forward<Args>(Arguments)...);
@@ -179,7 +179,7 @@ Ty *construct_at(Ty *Ptr, Args &&...Arguments) {
 // --------------------------------------------------------------------------
 template <typename Ty>
 void destroy_at(Ty *Ptr) noexcept {
-#if defined(__cpp_lib_destroy_at) || PICTOR_HAS_CPP17
+#if defined(__cpp_lib_destroy_at) || HAS_CPP17
     std::destroy_at(Ptr);
 #else
     Ptr->~Ty();
@@ -227,7 +227,7 @@ int countr_zero(UInt Value) noexcept {
 // --------------------------------------------------------------------------
 // C++14 std::make_unique
 // --------------------------------------------------------------------------
-#if PICTOR_HAS_CPP14
+#if HAS_CPP14
 using std::make_unique;
 #else
 template <typename Ty, typename... Args>
@@ -318,7 +318,7 @@ using remove_pointer_t = typename std::remove_pointer<Ty>::type;
 // --------------------------------------------------------------------------
 // C++17 std::invoke_result（C++11 用 std::result_of 回退）
 // --------------------------------------------------------------------------
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 template <typename F, typename... Args>
 struct invoke_result {
     using type = typename std::invoke_result<F, Args...>::type;
@@ -344,7 +344,7 @@ using bool_constant = std::integral_constant<bool, B>;
 // @notice C++11 下 constexpr 函数仅支持单 return，故查找/子串类操作非 constexpr；
 //         需要编译期执行的调用方请配合 CONSTEXPR。
 // --------------------------------------------------------------------------
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 template <typename CharT, typename Traits = std::char_traits<CharT>>
 using basic_string_view = std::basic_string_view<CharT, Traits>;
 
@@ -429,7 +429,7 @@ using string_view = basic_string_view<char>;
 // @notice 垫片实现：整数为手写十进制解析/格式化；浮点经 strtod/snprintf，
 //         不保证与 std::to_chars 的最短往返表示完全一致，仅作兼容回退。
 // --------------------------------------------------------------------------
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
 using to_chars_result = std::to_chars_result;
 using from_chars_result = std::from_chars_result;
 using std::to_chars;

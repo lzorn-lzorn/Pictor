@@ -12,6 +12,7 @@
 # depends on common (VersionCompatibility); C++11 compatible with C++20 upgrades.
 add_library(InfraString INTERFACE
         String.hpp
+        detail/UtfEncoding.md
         detail/Policies.hpp
         detail/Allocator.hpp
         detail/Unicode.hpp

@@ -1,4 +1,4 @@
-//
+﻿//
 // Created by Administrator on 2026/11/29.
 //
 
@@ -66,7 +66,7 @@ public:
                                                                                Size(Size) {
     }
 
-#if PICTOR_HAS_CPP17
+#if HAS_CPP17
     /** @brief 从标准库 string_view 构造(C++17+ 互操作) */
     BasicStringView(std::basic_string_view<CharType> View) noexcept
         : Data(View.data()),

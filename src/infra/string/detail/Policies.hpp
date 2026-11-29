@@ -161,7 +161,7 @@ enum class EStringMode : std::uint8_t {
 // ---------------------------------------------------------------------------
 // 24 字节三态联合(小端; 末字节为判别位)
 // 注: SSO 标志不再作为 SSO 结构成员 —— char32_t 下 SSO 结构天然不足 24 字节,
-//     判别位统一读写联合的固定末字节(字节 23, 见 BasicString 的 modeOf/setModeByte)。
+//     判别位统一读写联合的固定末字节(字节 23, 见 BasicString 的 getModeOf/setModeByte)。
 // ---------------------------------------------------------------------------
 
 template<typename CharType, std::size_t SSOCapacity>
