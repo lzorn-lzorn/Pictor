@@ -1,0 +1,123 @@
+#ifndef INFRA_PAGEALLOCATOR_H
+#define INFRA_PAGEALLOCATOR_H
+
+
+#include <infra/memory/detail/MemoryCommon.hpp>
+#include <infra/memory/detail/VirtualMemory.hpp>
+#include <infra/memory/detail/BootstrapAllocator.hpp>
+#include <infra/memory/detail/RadixTreeMap.hpp>
+#include <infra/memory/detail/MemoryVisibility.hpp>
+
+namespace infra::mem{
+/**
+ * @brief 页分配器：从 VirtualMemory 切出连续的 PageSpan，并按线程哈希分片。
+ * @note 每个 shard 独立维护 Region 链表、RegionIndex 与 FreeSpanCache，降低页级竞争。
+ */
+class PageAllocator {
+    static constexpr size_t        MaxShardCount      = PageAllocatorMaxShardCount;
+    static constexpr std::uint32_t DecommitSampleMask = PageAllocatorDecommitSampleMask;
+
+    struct RegionCursor {
+        VirtualRegion Region;
+        uint64_t      RegionId      = 0;
+        size_t        ReservedPages = 0;
+        size_t        NextPage      = 0;
+        // 该 region 内空闲 span 集合, 按偏移升序; 释放时与相邻空闲 span 合并
+        // (coalesce), 获取时对更大 span 做头部拆分 (split)。
+        std::vector<PageSpan, BootstrapAllocator<PageSpan> > FreeSpans;
+        RegionCursor*                                        Next = nullptr;
+    };
+
+    // RadixTreeMap 配置：L0=8,L1=8,L2=8 -> 24 位键空间(1600w)
+    // 池容量：每 shard 最多 ~16 个 L1 节点、32 个 L2 节点
+    using RegionIndexType = RadixTreeMap<std::uint64_t, RegionCursor *, 0, 8, 8, 8, 16, 32>;
+
+    struct Shard {
+        SpinLock        Mutex;
+        RegionCursor*   RegionsHead = nullptr;
+        RegionIndexType RegionIndex;
+        uint64_t        NextRegionId    = 1;
+        std::uint32_t   DecommitCounter = 0;
+        // 上次成功 bump 的 cursor 缓存: 多 region shard 上避免每次分配
+        // 都线性扫描 Region 链表(仅在锁内读写).
+        RegionCursor*   LastBumpCursor = nullptr;
+    };
+
+public:
+    struct RegionIndexPoolStats {
+        size_t RegionCount                = 0;
+        size_t EntryCount                 = 0;
+        size_t Level1NodesUsed            = 0;
+        size_t Level1NodesCapacity        = 0;
+        size_t Level2NodesUsed            = 0;
+        size_t Level2NodesCapacity        = 0;
+        double Level1UsageRatio           = 0.0;
+        double Level2UsageRatio           = 0.0;
+        size_t PoolExhaustionWarningCount = 0;
+    };
+
+    explicit PageAllocator(const AllocatorConfig &InConfig);
+
+    ~PageAllocator();
+
+    PageAllocator(const PageAllocator &) = delete;
+
+    PageAllocator &operator=(const PageAllocator &) = delete;
+
+    [[nodiscard]] size_t getPageSize() const noexcept {
+        return PageSize;
+    }
+
+    /**
+     * @brief 读取 RegionIndex 对象池的容量/用量统计。
+     * @return RegionIndexPoolStats 各 shard 聚合后的池状态
+     */
+    [[nodiscard]] RegionIndexPoolStats getRegionIndexPoolStats();
+
+    /**
+     * @brief 获取一块连续的 PageCount 页 span。
+     * @param PageCount 请求页数（>0）
+     * @return 有效的 PageSpan；失败返回无效 span（isValid()==false）
+     */
+    [[nodiscard]] PageSpan acquireSpan(size_t PageCount);
+
+    /**
+     * @brief 归还 span（进入 FreeSpanCache，懒提交下按采样 decommit）。
+     * @param Span 之前由 acquireSpan 返回的 span
+     * @return void
+     */
+    void releaseSpan(const PageSpan &Span);
+
+private:
+    [[nodiscard]] static double toUsageRatio(size_t Used, size_t Capacity) noexcept;
+
+    [[nodiscard]] static size_t determineShardCount() noexcept;
+
+    [[nodiscard]] size_t decommitThresholdBytes() const noexcept;
+
+    [[nodiscard]] size_t selectShardIndex() const noexcept;
+
+    [[nodiscard]] Shard &getShardForCurrentThread() const noexcept {
+        return Shards[selectShardIndex()];
+    }
+
+    [[nodiscard]] Shard &getShard(uint64_t RegionId) const noexcept;
+
+    // 在空闲 span 集合中找首个满足页数的 span, 若更大则头部拆分; 返回属主 cursor。
+    [[nodiscard]] static bool tryPopFreeSpanLocked(Shard &       ShardState,
+                                                   size_t        PageCount,
+                                                   RegionCursor*&OutCursor,
+                                                   PageSpan &    OutSpan);
+
+    // 把 span 插入属主 region 的空闲集合, 并与前后相邻空闲 span 合并。
+    static void insertFreeSpanLocked(RegionCursor &Cursor, const PageSpan &Span);
+
+    AllocatorConfig Config;
+    size_t          PageSize         = 0;
+    size_t          ActiveShardCount = 0;
+    Shard*          Shards           = nullptr;
+};
+};
+
+
+#endif //INFRA_PAGEALLOCATOR_H

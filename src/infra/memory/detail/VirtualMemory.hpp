@@ -1,8 +1,10 @@
 #ifndef PICTOR_VIRTUALMEMORY_HPP
 #define PICTOR_VIRTUALMEMORY_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <infra/memory/detail/MemoryVisibility.hpp>
 
 #if defined(_WIN32)
 #   ifndef NOMINMAX
@@ -28,16 +30,43 @@ struct VirtualRegion
 {
     std::byte *Base      = nullptr; // 区间起始地址
     size_t ReservedSize  = 0;       // 已 reserve 的总大小
-    size_t CommittedSize = 0;       // 已 commit 的大小
+    // @note: 同一 region 的 commit/decommit 可能由多个线程并发执行
+    //        (PageAllocator 在锁外提交不同 span), 因此用原子维护提交水位,
+    //        消除 releaseSpan 反查/decommit 路径上的数据竞争.
+    std::atomic<size_t> CommittedSize{0};
     size_t PageSize      = 0;       // 该区间使用的页大小
     int32_t NumaNode     = -1;      // NUMA 偏好
     bool HugePage        = false;   // 是否使用大页
+
+    VirtualRegion() = default;
+
+    VirtualRegion(const VirtualRegion &Other) noexcept {
+        copyFrom(Other);
+    }
+
+    VirtualRegion &operator=(const VirtualRegion &Other) noexcept {
+        if (this != &Other) {
+            copyFrom(Other);
+        }
+        return *this;
+    }
 
     [[nodiscard]] bool isValid() const noexcept {
         return Base != nullptr;
     }
 
     void reset() noexcept;
+
+private:
+    void copyFrom(const VirtualRegion &Other) noexcept {
+        Base         = Other.Base;
+        ReservedSize = Other.ReservedSize;
+        CommittedSize.store(Other.CommittedSize.load(std::memory_order_relaxed),
+                            std::memory_order_relaxed);
+        PageSize  = Other.PageSize;
+        NumaNode  = Other.NumaNode;
+        HugePage  = Other.HugePage;
+    }
 };
 
 /**
@@ -60,11 +89,20 @@ struct PageSpan
     }
 };
 
-class VirtualMemoryBackend
+class VirtualMemory
 {
 public:
     [[nodiscard]] static size_t getSystemPageSize() noexcept;
     [[nodiscard]] static size_t getHugePageSize() noexcept;
+
+    /**
+     * @brief 绑定事件总线：reserve/commit/decommit/release 成功时广播对应事件。
+     * @note 仅广播慢路径（syscall）事件；无 observer 时 emit 自行短路。
+     *       引擎在 MemoryAllocatorEngine 构造时绑定一次。
+     * @return
+     *     - void
+     */
+    static void bindEventBus(const MemoryEventBus *Bus) noexcept;
 
     /**
      * @brief 向操作系统提出内存申请, 但是 OS 不会真的分配内存, 只是标记虚拟内存地址
@@ -108,6 +146,8 @@ private:
         const DWORD Protect,
         const std::int32_t NumaNode) noexcept;
 #endif
+    static void emitBackendEvent(MemoryEventType Type, void *Base, std::size_t Bytes) noexcept;
+    static std::atomic<const MemoryEventBus *> EventSink;
 };
 
 }

@@ -1,19 +1,22 @@
 #include "VirtualMemory.hpp"
-#include "infra/common/BasicTools.hpp"
-#include "infra/memory/RadixTreeMap.hpp"
+#include "infra/common/Basic.hpp"
+#include "infra/memory/detail/RadixTreeMap.hpp"
 
 namespace infra::mem{
+
+std::atomic<const MemoryEventBus *> VirtualMemory::EventSink{nullptr};
+
 void VirtualRegion::reset() noexcept {
     Base          = nullptr;
     ReservedSize  = 0;
-    CommittedSize = 0;
+    CommittedSize.store(0, std::memory_order_relaxed);
     PageSize      = 0;
     NumaNode      = -1;
     HugePage      = false;
 }
 
 
-size_t VirtualMemoryBackend::getSystemPageSize() noexcept {
+size_t VirtualMemory::getSystemPageSize() noexcept {
 #if defined(_WIN32)
     SYSTEM_INFO Info{};
     ::GetSystemInfo(&Info);
@@ -24,7 +27,7 @@ size_t VirtualMemoryBackend::getSystemPageSize() noexcept {
 #endif
 }
 
-size_t VirtualMemoryBackend::getHugePageSize() noexcept {
+size_t VirtualMemory::getHugePageSize() noexcept {
 #if defined(_WIN32)
     const SIZE_T Value = ::GetLargePageMinimum();
     return Value == 0 ? 0u : static_cast<std::size_t>(Value);
@@ -33,7 +36,30 @@ size_t VirtualMemoryBackend::getHugePageSize() noexcept {
 #endif
 }
 
-VirtualRegion VirtualMemoryBackend::reserve(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode) noexcept {
+void VirtualMemory::bindEventBus(const MemoryEventBus* Bus) noexcept {
+    EventSink.store(Bus, std::memory_order_relaxed);
+}
+
+void VirtualMemory::emitBackendEvent(
+    const MemoryEventType Type,
+    void*                 Base,
+    const std::size_t     Bytes) noexcept {
+    // 无 observer 时短路，额外开销仅一次 relaxed load。
+    const MemoryEventBus* Bus = EventSink.load(std::memory_order_relaxed);
+    if (!Bus || !Bus->hasObservers()) {
+        return;
+    }
+
+    MemoryEvent Event;
+    Event.Type      = Type;
+    Event.UserPtr   = Base;
+    Event.Size      = Bytes;
+    Event.Timestamp = getTimestampNs();
+    Event.ThreadId  = std::this_thread::get_id();
+    Bus->emit(Event);
+}
+
+VirtualRegion VirtualMemory::reserve(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode) noexcept {
     const std::size_t systemPageSize  = getSystemPageSize();
     const std::size_t hugePageSize    = getHugePageSize();
     const bool requestHugePage        = IsHugePage && hugePageSize > 0;
@@ -71,7 +97,7 @@ VirtualRegion VirtualMemoryBackend::reserve(size_t RequestedBytes, bool IsHugePa
     Region.HugePage     = HugePageMapped;
     return Region;
 #else
-    constexpr int Flags           = MAP_PRIVATE | MAP_ANONYMOUS;
+    int Flags             = MAP_PRIVATE | MAP_ANONYMOUS;
     bool HugePageMapped = false;
 #   if defined(MAP_HUGETLB)
     if (requestHugePage) {
@@ -103,7 +129,7 @@ VirtualRegion VirtualMemoryBackend::reserve(size_t RequestedBytes, bool IsHugePa
 #endif
 }
 
-bool VirtualMemoryBackend::commit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
+bool VirtualMemory::commit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
     if (!Region.isValid()) {
         return false;
     }
@@ -127,11 +153,19 @@ bool VirtualMemoryBackend::commit(VirtualRegion &Region, size_t Offset, size_t B
     }
 #endif
 
-    Region.CommittedSize = std::max(Region.CommittedSize, AlignedOffset + AlignedBytes);
+    // @note: 提交水位为原子, 允许同 region 并发 commit 时安全推进.
+    size_t CommittedBytes = Region.CommittedSize.load(std::memory_order_relaxed);
+    while (CommittedBytes < AlignedOffset + AlignedBytes &&
+           !Region.CommittedSize.compare_exchange_weak(
+               CommittedBytes,
+               AlignedOffset + AlignedBytes,
+               std::memory_order_relaxed,
+               std::memory_order_relaxed)) {
+    }
     return true;
 }
 
-bool VirtualMemoryBackend::decommit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
+bool VirtualMemory::decommit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
     if (!Region.isValid()) {
         return false;
     }
@@ -152,14 +186,15 @@ bool VirtualMemoryBackend::decommit(VirtualRegion &Region, size_t Offset, size_t
     }
 #endif
 
-    if (AlignedOffset + AlignedBytes >= Region.CommittedSize) {
-        Region.CommittedSize = AlignedOffset;
+    if (AlignedOffset + AlignedBytes >=
+        Region.CommittedSize.load(std::memory_order_relaxed)) {
+        Region.CommittedSize.store(AlignedOffset, std::memory_order_relaxed);
     }
 
     return true;
 }
 
-void VirtualMemoryBackend::release(VirtualRegion &Region) noexcept {
+void VirtualMemory::release(VirtualRegion &Region) noexcept {
     if (!Region.isValid()) {
         return;
     }
@@ -174,7 +209,7 @@ void VirtualMemoryBackend::release(VirtualRegion &Region) noexcept {
 }
 
 #if defined(_WIN32)
-[[nodiscard]] void *VirtualMemoryBackend::allocateWindows(
+[[nodiscard]] void *VirtualMemory::allocateWindows(
     void *Hint,
     const std::size_t Size,
     const DWORD AllocType,

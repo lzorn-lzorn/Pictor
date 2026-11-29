@@ -3,7 +3,8 @@
  *
  * @brief C++23 单头文件 benchmark / 性能分析工具。
  *
- * @notice 整个库只由这一个头文件组成，仅依赖 C++ 标准库（C++23）。提供三种互补的模式：
+ * @notice 除 infra/functions/FileWriter.hpp（FileWriter 抽象 + 基于它的 JsonWriter 实现）外，
+ *   整个库只由这一个头文件组成，仅依赖 C++ 标准库（C++23）。提供三种互补的模式：
  *   - 迭代基准：注册一个 void() 函数，多轮增长自动校准迭代次数，统计
  *     min/max/median/stddev 与百分位（p90/p95/p99），支持重复轮（repetitions）聚合，
  *     序列化为 JSON；
@@ -14,7 +15,8 @@
  *   内置编译器屏障（doNotOptimize / clobberMemory）防止被测代码被优化器消除；
  *   提供单线程 BenchmarkManager 与线程安全 ThreadSafeBenchmarkManager 两个独立单例；
  *   支持时间单位切换（默认 ms）、单次测量输出槽（sink）；附带 BENCHMARK_MAIN 命令行入口。
- *   所有 JSON 输出统一由 JsonWriter 模块生成。
+ *   所有 JSON 输出统一由 JsonWriter 模块生成（见 infra/functions/FileWriter.hpp，
+ *   JsonWriter 基于 FileWriter 抽象实现，此处以 Detail::JsonWriter 别名复用）。
  *
  * @code
  *   #include "Benchmark.hpp"
@@ -73,6 +75,10 @@
 #include <intrin.h>
 #endif
 
+// @brief 所有 JSON 输出统一走 infra::FileWriter 抽象下的 JsonWriter 实现
+//        (详见 infra/functions/FileWriter.hpp)。
+#include <infra/functions/FileWriter.hpp>
+
 #ifdef max
 #undef max
 #endif
@@ -81,10 +87,11 @@
 #endif
 
 // ---------------------------------------------------------------------------
-// 本头文件保持"单头文件、仅依赖 C++ 标准库"的自包含契约, 因此自行检测异常支持:
+// 本头文件唯一的项目内依赖是 infra/functions/FileWriter.hpp(FileWriter 抽象与
+// JsonWriter 实现), 其余部分仅依赖 C++ 标准库, 因此自行检测异常支持:
 // 关闭异常(-fno-exceptions)时 throw 退化为 std::terminate, try/catch 经宏兼容
 // (try 体照常执行, catch 体成为死代码但仍参与编译)。与 infra/common/Exception.hpp
-// 的 PICTOR_TRY/PICTOR_CATCH 同构, 此处不复用是为了不引入项目内头文件。
+// 的 PICTOR_TRY/PICTOR_CATCH 同构, 此处不复用是为了保持命名与语义自洽。
 // ---------------------------------------------------------------------------
 #if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
 #  define BM_HAS_EXCEPTIONS 1
@@ -165,6 +172,12 @@ enum class ETimeUnit {
 
 namespace Detail{
 
+// @brief JSON 写出器与数值格式化复用 infra/functions/FileWriter.hpp 模块
+//        (FileWriter 抽象 + 基于它的 JsonWriter 实现)。此处以别名引入, 保持
+//        既有调用点(Detail::JsonWriter / formatDouble)不变。
+using ::infra::detail::formatDouble;
+using JsonWriter = ::infra::JsonWriter;
+
 /**
  * @brief 返回时间单位的名称。
  * @param Unit 时间单位。
@@ -232,40 +245,6 @@ inline double convertNanoseconds(double Nanoseconds, ETimeUnit Unit) {
 }
 
 /**
- * @brief 以固定精度格式化浮点数并去除末尾多余的 0。
- * @param Value 待格式化的值。
- * @return 格式化后的字符串；非有限值返回 "null"（合法 JSON 字面量）。
- * @notice 基于 std::to_chars：无 locale 依赖，速度远快于 iostream。
- */
-inline std::string formatDouble(double Value) {
-    if (!std::isfinite(Value)) {
-        return "null";
-    }
-
-    char Buffer[384];
-    const auto [Ptr, Ec] =
-        std::to_chars(Buffer, Buffer + sizeof(Buffer), Value, std::chars_format::fixed, 9);
-    if (Ec != std::errc()) {
-        return "0";
-    }
-
-    std::string Text(Buffer, static_cast<std::size_t>(Ptr - Buffer));
-
-    if (Text.find('.') != std::string::npos) {
-        while (!Text.empty() && Text.back() == '0') {
-            Text.pop_back();
-        }
-        if (!Text.empty() && Text.back() == '.') {
-            Text.pop_back();
-        }
-    }
-    if (Text == "-0") {
-        Text = "0";
-    }
-    return Text;
-}
-
-/**
  * @brief 将纳秒按目标单位格式化。
  * @param Nanoseconds 纳秒值。
  * @param Unit 目标单位。
@@ -284,229 +263,6 @@ inline std::string formatNanoseconds(std::int64_t Nanoseconds, ETimeUnit Unit) {
 inline std::string formatNanoseconds(double Nanoseconds, ETimeUnit Unit) {
     return formatDouble(convertNanoseconds(Nanoseconds, Unit));
 }
-
-/**
- * @brief 最小化的 JSON 字符串转义。
- * @param Value 待转义的字符串。
- * @return 转义后的字符串。
- * @notice UTF-8 字节原样透传（JSON 允许），控制字符转义为 \\u00XX。
- */
-inline std::string escapeJson(std::string_view Value) {
-    std::string Result;
-    Result.reserve(Value.size());
-
-    for (char Character: Value) {
-        switch (Character) {
-            case '"':
-                Result += "\\\"";
-                break;
-            case '\\':
-                Result += "\\\\";
-                break;
-            case '\b':
-                Result += "\\b";
-                break;
-            case '\f':
-                Result += "\\f";
-                break;
-            case '\n':
-                Result += "\\n";
-                break;
-            case '\r':
-                Result += "\\r";
-                break;
-            case '\t':
-                Result += "\\t";
-                break;
-            default:
-                if (static_cast<unsigned char>(Character) < 0x20) {
-                    char HexBuffer[8];
-                    std::snprintf(HexBuffer, sizeof(HexBuffer), "\\u%04x",
-                                  static_cast<unsigned>(static_cast<unsigned char>(Character)));
-                    Result += HexBuffer;
-                }
-                else {
-                    Result += Character;
-                }
-        }
-    }
-
-    return Result;
-}
-
-/**
- * @brief 极简的 JSON 写出器，支持缩进。
- * @notice 采用“尾随逗号 + 关闭容器时去除”策略，稳定生成合法 JSON；
- *         非有限浮点数自动写成 null。所有输出模块共享它。
- */
-class JsonWriter {
-public:
-    /**
-     * @brief 构造。
-     * @param Pretty 是否缩进美化。
-     * @param IndentSize 每层缩进空格数。
-     */
-    explicit JsonWriter(bool Pretty = true, int IndentSize = 2)
-        : Pretty(Pretty),
-          IndentSize(IndentSize) {
-        Out.reserve(1024);
-    }
-
-    void beginObject() {
-        writeValueStart();
-        Out += '{';
-        Stack.push_back(Frame());
-    }
-
-    void endObject() {
-        endContainer('}');
-    }
-
-    void beginArray() {
-        writeValueStart();
-        Out += '[';
-        Stack.push_back(Frame());
-    }
-
-    void endArray() {
-        endContainer(']');
-    }
-
-    void writeKey(std::string_view Key) {
-        writeNewlineAndIndent();
-        Out      += '"' + escapeJson(Key) + "\": ";
-        AfterKey = true;
-    }
-
-    void writeString(std::string_view Value) {
-        writeValueStart();
-        Out += '"' + escapeJson(Value) + '"';
-        writeValueEnd();
-    }
-
-    void writeInt(std::int64_t Value) {
-        writeValueStart();
-        char Buffer[32];
-        const auto [Ptr, Ec] = std::to_chars(Buffer, Buffer + sizeof(Buffer), Value);
-        Out.append(Buffer, static_cast<std::size_t>(Ec == std::errc() ? Ptr - Buffer : 0));
-        writeValueEnd();
-    }
-
-    void writeUInt(std::uint64_t Value) {
-        writeValueStart();
-        char Buffer[32];
-        const auto [Ptr, Ec] = std::to_chars(Buffer, Buffer + sizeof(Buffer), Value);
-        Out.append(Buffer, static_cast<std::size_t>(Ec == std::errc() ? Ptr - Buffer : 0));
-        writeValueEnd();
-    }
-
-    void writeDouble(double Value) {
-        if (!std::isfinite(Value)) {
-            writeNull();
-            return;
-        }
-        writeValueStart();
-        Out += formatDouble(Value);
-        writeValueEnd();
-    }
-
-    void writeBool(bool Value) {
-        writeValueStart();
-        Out += Value ? "true" : "false";
-        writeValueEnd();
-    }
-
-    void writeNull() {
-        writeValueStart();
-        Out += "null";
-        writeValueEnd();
-    }
-
-    void writeRaw(std::string_view Raw) {
-        writeValueStart();
-        Out += Raw;
-        writeValueEnd();
-    }
-
-    /**
-     * @brief 返回生成的 JSON 字符串。
-     * @return JSON 字符串副本。
-     */
-    [[nodiscard]] std::string toString() const {
-        return Out;
-    }
-
-    /**
-     * @brief 返回当前输出长度。
-     * @return 字节数。
-     */
-    [[nodiscard]] std::size_t size() const {
-        return Out.size();
-    }
-
-private:
-    struct Frame {
-        bool HasElement      = false;
-        std::size_t CommaPos = 0;
-    };
-
-    /**
-     * @brief 值写入前的准备：处理缩进并标记当前容器已有元素。
-     */
-    void writeValueStart() {
-        if (!AfterKey) {
-            writeNewlineAndIndent();
-        }
-        AfterKey = false;
-
-        if (!Stack.empty()) {
-            Stack.back().HasElement = true;
-        }
-    }
-
-    /**
-     * @brief 值写入后追加尾随逗号并记录其位置。
-     */
-    void writeValueEnd() {
-        if (!Stack.empty()) {
-            Out                   += ',';
-            Stack.back().CommaPos = Out.size() - 1;
-        }
-    }
-
-    /**
-     * @brief 结束容器：去除最后一个尾随逗号后写入闭合符。
-     * @param Closing 闭合字符('}' 或 ']')。
-     */
-    void endContainer(char Closing) {
-        if (!Stack.empty() && Stack.back().HasElement) {
-            Out.erase(Stack.back().CommaPos, 1);
-        }
-        Stack.pop_back();
-        writeNewlineAndIndent();
-        Out += Closing;
-
-        if (!Stack.empty()) {
-            writeValueEnd();
-        }
-    }
-
-    /**
-     * @brief 写出换行与缩进。
-     */
-    void writeNewlineAndIndent() {
-        if (Pretty && !Out.empty()) {
-            Out += '\n';
-            Out.append(static_cast<std::size_t>(Stack.size() * IndentSize), ' ');
-        }
-    }
-
-    std::string Out;
-    std::vector<Frame> Stack;
-    bool Pretty;
-    int IndentSize;
-    bool AfterKey = false;
-};
 
 /**
  * @brief 返回当前时间点。

@@ -2,7 +2,7 @@
 # (e.g. SIMDControlByte / BasicTools). Header-only, no dependencies.
 add_library(InfraCommon INTERFACE
         SIMDControlByte.hpp
-        BasicTools.hpp
+        Basic.hpp
         Exception.hpp
 )
 
