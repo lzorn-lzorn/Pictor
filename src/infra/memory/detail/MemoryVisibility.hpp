@@ -510,6 +510,8 @@ struct AllocatorRuntimeStatsSnapshot {
 /**
  * @brief 轻量统计观察者：per-thread 桶计数 + 读时聚合.
  * @note 计数按线程哈希写入独立桶(64 桶), 热路径上没有共享计数器竞争；
+ *       桶本身为原子计数: 线程哈希冲突时多个线程可能落到同一桶,
+ *       原子 fetch_add 保证不丢计数(代价仅为冲突时的 cache-line 竞争).
  *       仅 CurrentBytes/PeakBytes 是共享原子(存活字节必须全局一致).
  *       getSnapshot() 读取普通 uint64_t 桶, 存在良性竞态(结果可能略滞后),
  *       不保证精确时刻一致性.reset() 需在无并发分配活动时调用(帧边界/
@@ -528,60 +530,60 @@ public:
         const size_t Bucket = getThreadBucketIndex();
         switch (event.Type) {
             case MemoryEventType::Allocate:
-                ++Counts[CounterAllocate][Bucket];
+                Counts[CounterAllocate][Bucket].fetch_add(1, std::memory_order_relaxed);
                 CurrentBytes.fetch_add(event.Size, std::memory_order_relaxed);
                 updatePeak();
                 if (event.FromOS) {
-                    ++Counts[CounterOsAllocate][Bucket];
+                    Counts[CounterOsAllocate][Bucket].fetch_add(1, std::memory_order_relaxed);
                 }
                 break;
 
             case MemoryEventType::Deallocate:
-                ++Counts[CounterDeallocate][Bucket];
+                Counts[CounterDeallocate][Bucket].fetch_add(1, std::memory_order_relaxed);
                 subtractCurrentBytes(event.Size);
                 if (event.FromOS) {
-                    ++Counts[CounterOsRelease][Bucket];
+                    Counts[CounterOsRelease][Bucket].fetch_add(1, std::memory_order_relaxed);
                 }
                 break;
 
             case MemoryEventType::ThreadCacheHit:
-                ++Counts[CounterThreadCacheHit][Bucket];
+                Counts[CounterThreadCacheHit][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::ThreadCacheMiss:
-                ++Counts[CounterThreadCacheMiss][Bucket];
+                Counts[CounterThreadCacheMiss][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::CentralFetch:
-                ++Counts[CounterCentralFetch][Bucket];
+                Counts[CounterCentralFetch][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::CentralReturn:
-                ++Counts[CounterCentralReturn][Bucket];
+                Counts[CounterCentralReturn][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::Reserve:
-                ++Counts[CounterReserve][Bucket];
+                Counts[CounterReserve][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::Commit:
-                ++Counts[CounterCommit][Bucket];
+                Counts[CounterCommit][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::Decommit:
-                ++Counts[CounterDecommit][Bucket];
+                Counts[CounterDecommit][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::Release:
-                ++Counts[CounterRelease][Bucket];
+                Counts[CounterRelease][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::GuardCorruption:
-                ++Counts[CounterGuardCorruption][Bucket];
+                Counts[CounterGuardCorruption][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             case MemoryEventType::UseAfterFree:
-                ++Counts[CounterUseAfterFree][Bucket];
+                Counts[CounterUseAfterFree][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
             default:
@@ -623,7 +625,7 @@ public:
     void reset() noexcept {
         for (auto &Counter: Counts) {
             for (auto &Bucket: Counter) {
-                Bucket = 0;
+                Bucket.store(0, std::memory_order_relaxed);
             }
         }
 
@@ -658,8 +660,8 @@ private:
 
     [[nodiscard]] uint64_t getSumCounter(const CounterIndex Index) const noexcept {
         uint64_t Sum = 0;
-        for (const uint64_t Bucket: Counts[Index]) {
-            Sum += Bucket;
+        for (const auto &Bucket: Counts[Index]) {
+            Sum += Bucket.load(std::memory_order_relaxed);
         }
         return Sum;
     }
@@ -686,9 +688,9 @@ private:
         }
     }
 
-    std::array<std::array<std::uint64_t, ThreadBucketCount>, CounterCount> Counts       = {};
-    std::atomic<size_t>                                                    CurrentBytes = 0;
-    std::atomic<size_t>                                                    PeakBytes    = 0;
+    std::array<std::array<std::atomic<std::uint64_t>, ThreadBucketCount>, CounterCount> Counts = {};
+    std::atomic<size_t>                                                                    CurrentBytes = 0;
+    std::atomic<size_t>                                                                    PeakBytes    = 0;
 };
 
 
@@ -1149,12 +1151,9 @@ public:
      *     - void
      */
     void onMemoryEvent(const MemoryEvent &Event) {
-        if constexpr (!isCompiledEnabled()) {
-            (void) Event;
-            return;
+        if constexpr (isCompiledEnabled()) {
+            global().recordEngineEvent(Event);
         }
-
-        global().recordEngineEvent(Event);
     }
 
     /**
@@ -1719,11 +1718,8 @@ private:
     }
 
     void recordEngineEvent(const MemoryEvent &Event) {
-        if constexpr (!isCompiledEnabled()) {
-            (void) Event;
-            return;
-        }
-
+        // 守卫未启用时整个函数体被丢弃, 避免产生不可达代码告警.
+        if constexpr (isCompiledEnabled()) {
         HookSuppressionScope Scope;
         std::lock_guard      Lock(Mutex);
         ++Statistics.EngineEventCount;
@@ -1885,6 +1881,7 @@ private:
 
             default:
                 break;
+        }
         }
     }
 

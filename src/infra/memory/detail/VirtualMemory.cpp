@@ -129,6 +129,62 @@ VirtualRegion VirtualMemory::reserve(size_t RequestedBytes, bool IsHugePage, int
 #endif
 }
 
+VirtualRegion VirtualMemory::reserveAndCommit(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode) noexcept {
+    const std::size_t systemPageSize  = getSystemPageSize();
+    const std::size_t hugePageSize    = getHugePageSize();
+    const bool requestHugePage        = IsHugePage && hugePageSize > 0;
+    const std::size_t requestPageSize = requestHugePage ? hugePageSize : systemPageSize;
+    const std::size_t AlignedBytes    = alignup(RequestedBytes, requestPageSize);
+    if (AlignedBytes == 0) {
+        return {};
+    }
+
+#if defined(_WIN32)
+    if (!requestHugePage) {
+        // 非大页: MEM_RESERVE | MEM_COMMIT 一次完成, 节省一次 syscall
+        // (dedicated 大对象分配/释放热路径).
+        std::byte* Base = static_cast<std::byte *>(allocateWindows(
+            nullptr, AlignedBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, NumaNode));
+        if (Base) {
+            VirtualRegion Region;
+            Region.Base         = Base;
+            Region.ReservedSize = AlignedBytes;
+            Region.PageSize     = systemPageSize;
+            Region.NumaNode     = NumaNode;
+            Region.HugePage     = false;
+            Region.CommittedSize.store(AlignedBytes, std::memory_order_relaxed);
+            return Region;
+        }
+    }
+#else
+    // POSIX: mmap 一次性映射可读写(按需提交), 天然一步完成.
+    int Flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    if (requestHugePage) {
+#   if defined(MAP_HUGETLB)
+        Flags |= MAP_HUGETLB;
+#   endif
+    }
+    void* Base = ::mmap(nullptr, AlignedBytes, PROT_READ | PROT_WRITE, Flags, -1, 0);
+    if (Base != MAP_FAILED) {
+        VirtualRegion Region;
+        Region.Base         = static_cast<std::byte *>(Base);
+        Region.ReservedSize = AlignedBytes;
+        Region.PageSize     = requestPageSize;
+        Region.NumaNode     = NumaNode;
+        Region.HugePage     = requestHugePage;
+        Region.CommittedSize.store(AlignedBytes, std::memory_order_relaxed);
+        return Region;
+    }
+#endif
+
+    // 回退: 大页/失败路径按 reserve + commit 两步走.
+    VirtualRegion Region = reserve(RequestedBytes, IsHugePage, NumaNode);
+    if (Region.isValid()) {
+        (void)commit(Region, 0, Region.ReservedSize);
+    }
+    return Region;
+}
+
 bool VirtualMemory::commit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
     if (!Region.isValid()) {
         return false;

@@ -15,6 +15,8 @@
 #   TestMain.cpp            统一入口（子命令分发）
 #   TestFramework.h         轻量测试框架（断言、注册、控制台 + txt/XML 报告）
 #   containers/             FlatHashTable / LinkedHashTable / IntrusiveRBTree 测试
+#   functions/              infra::Optional 测试
+#   memory/                 AllocatorFacade 内存分配器测试
 #   serde/                  Ini / SerdeEngine 测试（依赖 tests/config.ini）
 #   benchmark/              性能基准：哈希表 vs std::unordered_map，红黑树 vs std::set
 
@@ -24,11 +26,13 @@ add_executable(InfraTests
     containers/LinkedHashTableTests.cpp
     containers/IntrusiveRBTreeTests.cpp
     functions/OptionalTests.cpp
+    memory/MemoryAllocatorTests.cpp
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     benchmark/BenchmarkMain.cpp
     benchmark/HashTableBenchmark.cpp
     benchmark/RBTreeBenchmark.cpp
+    benchmark/MemoryAllocatorBenchmark.cpp
 )
 
 target_link_libraries(InfraTests PRIVATE Infra)

@@ -447,6 +447,9 @@ namespace PictorBench
         Detail::writeMarkdownSuite(Output, "哈希表：FlatHashTable / LinkedHashTable vs std::unordered_map",
                                    "hashtable", Groups);
         Detail::writeMarkdownSuite(Output, "红黑树：IntrusiveRBTree vs std::set", "rbtree", Groups);
+        Detail::writeMarkdownSuite(Output,
+                                   "内存分配器：AllocatorFacade vs malloc vs new（ns/op = 每对分配/释放）",
+                                   "allocator", Groups);
 
         return static_cast<bool>(Output);
     }

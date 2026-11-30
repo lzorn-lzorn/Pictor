@@ -21,10 +21,19 @@ ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorCo
 
     for (size_t I = 0; I < NumSizeClasses; ++I)
     {
-        const size_t BlockSize      = classIndexToSize(static_cast<uint16_t>(I));
+        const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
+
+        // @note: 中类预算曲线: 每类目标 = max(MaxBytes/NumClasses, BlockSize*512),
+        //        上界 MaxBytes/2. 旧策略下 4KB 类仅 ~74 块、64KB 类仅 ~4 块,
+        //        稍大工作集即 100% 回流中央池(锁竞争 + 页表查找);
+        //        调大后 4KB 类可本地保留 512 块(2MB)、64KB 类 128 块(8MB),
+        //        全局 MaxBytes 仍由 deallocate 的 trim 路径兜底, 不失控.
+        const size_t PerClassTarget = std::max<size_t>(
+            BytesPerClass,
+            std::min<size_t>(BlockSize * 512, Config.ThreadCacheMaxBytes / 2));
         const size_t CountFromBytes = std::max<size_t>(
             ThreadCacheMinObjectsPerClass,
-            BytesPerClass / BlockSize);
+            PerClassTarget / BlockSize);
         const size_t Capped = std::min<size_t>(CountFromBytes, Config.ThreadCacheMaxPerClass);
         FreeLists[I].setMaxCount(static_cast<uint16_t>(Capped));
     }

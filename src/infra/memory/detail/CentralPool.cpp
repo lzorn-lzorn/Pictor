@@ -4,8 +4,6 @@
 
 #include <infra/memory/detail/CentralPool.hpp>
 
-#include <shared_mutex>
-
 namespace infra::mem{
 CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator)
     : PageAllocator(&InPageAllocator),
@@ -142,7 +140,7 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
         SizeClassBucketShard &    Shard = Bucket.Shards[normalizeShardIndex(SpanObj->getBucketShardIndex())];
         std::lock_guard<SpinLock> Lock(Shard.Lock);
         applyReturnedBatchLocked(Shard, *SpanObj, Block, Block, 1);
-        DeferredReleased = trimEmptySpansLocked(Shard, DeferredReleased);
+        DeferredReleased = trimEmptySpansLocked(Shard, SpanObj->getBytes(), DeferredReleased);
     };
 
     void*    Current  = Head;
@@ -191,7 +189,7 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
         SizeClassBucketShard &    Shard = Bucket.Shards[normalizeShardIndex(Batch.ShardIndex)];
         std::lock_guard<SpinLock> Lock(Shard.Lock);
         applyReturnedBatchLocked(Shard, *Batch.SpanObj, Batch.Head, Batch.Tail, Batch.Count);
-        DeferredReleased = trimEmptySpansLocked(Shard, DeferredReleased);
+        DeferredReleased = trimEmptySpansLocked(Shard, Batch.SpanObj->getBytes(), DeferredReleased);
     }
 
     // 锁外完成空 span 的页映射反注册与页归还（syscall 不进自旋锁）
@@ -212,11 +210,8 @@ size_t CentralPool::determineBucketShardCount() noexcept {
 CentralPool::PageToSpanPoolStats CentralPool::getPageToSpanPoolStats() {
     PageToSpanPoolStats stats;
 
-    for (size_t I = 0; I < CentralPoolPageMapShardCount; ++I) {
-        const PageMapShard &Shard = PageToSpanShards[I];
-        std::shared_lock    Lock(Shard.Mutex);
-        stats.EntryCount += Shard.Map.size();
-    }
+    // 两级页表: 注册页数由原子计数维护, 统计无需遍历/加锁.
+    stats.EntryCount = PageTable.registeredCount();
 
     {
         std::lock_guard storageLock(SpanStorageMutex);
@@ -233,8 +228,17 @@ CentralPool::PageToSpanPoolStats CentralPool::getPageToSpanPoolStats() {
 SizeClass CentralPool::buildSizeClass(size_t PageSize, uint32_t BlockSize) noexcept {
     const auto AlignedBlockSize = static_cast<uint32_t>(alignup(static_cast<size_t>(BlockSize), SmallBlockAlignment));
 
-    const size_t TargetBytes = AlignedBlockSize <= 4096 ? 128u * 1024u : 256u * 1024u;
-    size_t       Blocks      = std::max<size_t>(32, TargetBytes / AlignedBlockSize);
+    // @note: 每个 span 的目标块数 ≈ 128, 把 span 创建(页获取/commit/页映射注册)
+    //        的固定开销摊薄到足够多的块上; span 字节限制在 [128KB, 2MB],
+    //        避免过大 span 造成页映射膨胀与空 span 保留内存恶化. 旧策略对
+    //        1KB~16KB 类只有 16~32 块/span, 单块成本被 span 创建主导
+    //        (实测 4KB 类 >800ns/对), 调大后显著摊薄.
+    const size_t TargetSpanBytes = std::clamp<size_t>(
+        static_cast<size_t>(AlignedBlockSize) * 128,
+        128u * 1024u,
+        2u * 1024u * 1024u);
+
+    size_t Blocks = std::max<size_t>(32, TargetSpanBytes / AlignedBlockSize);
 
     size_t SpanBytes = alignup(Blocks * static_cast<size_t>(AlignedBlockSize), PageSize);
     size_t Pages     = std::max<size_t>(1, SpanBytes / PageSize);
@@ -288,8 +292,16 @@ MemSpan *CentralPool::createSpanForClass(
     return SpanRawPtr;
 }
 
-MemSpan *CentralPool::trimEmptySpansLocked(SizeClassBucketShard &Shard, MemSpan* DeferredHead) {
-    while (Shard.EmptySpanCount > MaxRetainedEmptySpansPerClass) {
+MemSpan *CentralPool::trimEmptySpansLocked(SizeClassBucketShard &Shard, const size_t SpanBytes, MemSpan* DeferredHead) {
+    // 空 span 按字节自适应保留: 每分片目标保留约 4MB 量级的空 span,
+    // 小 span 多留几个(摊销后续 span 创建), 大 span 至少保留下限数量,
+    // 避免空 span 保留内存失控.
+    const size_t RetainLimit = std::clamp<size_t>(
+        CentralPoolEmptySpanRetainTargetBytes / std::max<size_t>(1, SpanBytes),
+        CentralPoolMaxRetainedEmptySpansPerClass,
+        8);
+
+    while (Shard.EmptySpanCount > RetainLimit) {
         MemSpan* SpanObj = Shard.EmptySpans;
         if (!SpanObj) {
             break;
@@ -431,26 +443,9 @@ bool CentralPool::registerSpanPages(MemSpan &InSpan) {
     const auto   Base      = reinterpret_cast<uintptr_t>(InSpan.getSpanBase());
     const size_t PageCount = InSpan.getBackingSpan().PageCount;
 
-    // 连续页基址映射到连续 shard 索引: 按"同 shard 连续段"分组加锁写入,
-    // 无需 std::vector 分桶（消除锁内/热路径上的堆分配）。
-    size_t I = 0;
-    while (I < PageCount) {
-        const auto   FirstPageBase = static_cast<uint64_t>(Base + I * PageSize);
-        const size_t ShardIndex    = pageMapShardIndex(FirstPageBase);
-
-        size_t J = I + 1;
-        while (J < PageCount &&
-               pageMapShardIndex(static_cast<uint64_t>(Base + J * PageSize)) == ShardIndex) {
-            ++J;
-        }
-
-        PageMapShard &   Shard = PageToSpanShards[ShardIndex];
-        std::unique_lock Lock(Shard.Mutex);
-        for (size_t K = I; K < J; ++K) {
-            Shard.Map.insert_or_assign(static_cast<uint64_t>(Base + K * PageSize), &InSpan);
-        }
-
-        I = J;
+    // 两级页表: 逐页 release store, 无锁、无哈希、无堆分配.
+    for (size_t I = 0; I < PageCount; ++I) {
+        PageTable.registerPage(Base + I * PageSize, &InSpan);
     }
 
     return true;
@@ -467,37 +462,15 @@ void CentralPool::unregisterSpanPages(const MemSpan &InSpan) {
     const uintptr_t Base      = reinterpret_cast<uintptr_t>(InSpan.getSpanBase());
     const size_t    PageCount = InSpan.getBackingSpan().PageCount;
 
-    // 与 registerSpanPages 对称: 按同 shard 连续段分组加锁擦除, 无堆分配。
-    size_t I = 0;
-    while (I < PageCount) {
-        const uint64_t FirstPageBase = static_cast<uint64_t>(Base + I * PageSize);
-        const size_t   ShardIndex    = pageMapShardIndex(FirstPageBase);
-
-        size_t J = I + 1;
-        while (J < PageCount &&
-               pageMapShardIndex(static_cast<uint64_t>(Base + J * PageSize)) == ShardIndex) {
-            ++J;
-        }
-
-        PageMapShard &   Shard = PageToSpanShards[ShardIndex];
-        std::unique_lock Lock(Shard.Mutex);
-        for (size_t K = I; K < J; ++K) {
-            Shard.Map.erase(static_cast<uint64_t>(Base + K * PageSize));
-        }
-
-        I = J;
+    for (size_t I = 0; I < PageCount; ++I) {
+        PageTable.unregisterPage(Base + I * PageSize);
     }
 }
 
 MemSpan *CentralPool::findSpanSnapshot(void* Ptr) const {
-    const auto          Address  = reinterpret_cast<uintptr_t>(Ptr);
-    const auto          PageBase = static_cast<uint64_t>(Address & ~(PageSize - 1));
-    const PageMapShard &Shard    = getPageMapShard(PageBase);
-
-    // 共享锁读：读者之间不互斥，只有稀疏的注册/反注册写路径才需要独占锁。
-    std::shared_lock Lock(Shard.Mutex);
-    const auto       It = Shard.Map.find(PageBase);
-    return It != Shard.Map.end() ? It->second : nullptr;
+    const auto Address = reinterpret_cast<uintptr_t>(Ptr);
+    // 两级页表查找: 两次 acquire load, 无锁(多线程释放热路径零锁开销).
+    return PageTable.lookup(Address);
 }
 
 bool CentralPool::isBlockInSpan(const MemSpan &InSpan, const void* Ptr) noexcept {

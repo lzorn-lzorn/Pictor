@@ -1,0 +1,43 @@
+[ RUN      ] MemoryConfigureAndPageSizes
+[       OK ] MemoryConfigureAndPageSizes (1.79 ms)
+[ RUN      ] MemoryAllocateDeallocateAcrossSizes
+[       OK ] MemoryAllocateDeallocateAcrossSizes (1.22 ms)
+[ RUN      ] MemoryAlignmentGuarantees
+[       OK ] MemoryAlignmentGuarantees (0.04 ms)
+[ RUN      ] MemoryZeroMemoryFill
+[       OK ] MemoryZeroMemoryFill (0.04 ms)
+[ RUN      ] MemoryZeroSizeSentinel
+[       OK ] MemoryZeroSizeSentinel (0.04 ms)
+[ RUN      ] MemoryInvalidAlignmentRejected
+[       OK ] MemoryInvalidAlignmentRejected (0.04 ms)
+[ RUN      ] MemoryLifetimeVariants
+[       OK ] MemoryLifetimeVariants (0.49 ms)
+[ RUN      ] MemoryReallocateSemantics
+[       OK ] MemoryReallocateSemantics (0.01 ms)
+[ RUN      ] MemoryStatisticsObserverCounts
+[       OK ] MemoryStatisticsObserverCounts (0.10 ms)
+[ RUN      ] MemoryLeakDetectorTracksLiveAllocations
+[       OK ] MemoryLeakDetectorTracksLiveAllocations (0.01 ms)
+[ RUN      ] MemoryFrameTracking
+[       OK ] MemoryFrameTracking (0.03 ms)
+[ RUN      ] MemoryPrewarmReturnsRequestedCount
+[       OK ] MemoryPrewarmReturnsRequestedCount (0.03 ms)
+[ RUN      ] MemoryThreadCacheWrappers
+[       OK ] MemoryThreadCacheWrappers (0.02 ms)
+[ RUN      ] MemoryPageAllocatorWrappers
+[       OK ] MemoryPageAllocatorWrappers (0.01 ms)
+[ RUN      ] MemoryVirtualMemoryWrappers
+[       OK ] MemoryVirtualMemoryWrappers (0.00 ms)
+[ RUN      ] MemoryTrackerReportFlush
+[       OK ] MemoryTrackerReportFlush (0.32 ms)
+[ RUN      ] MemoryEngineAllocatorWithStlContainer
+[       OK ] MemoryEngineAllocatorWithStlContainer (0.86 ms)
+[ RUN      ] MemoryEngineMemoryResourceWithPmrContainer
+[       OK ] MemoryEngineMemoryResourceWithPmrContainer (0.01 ms)
+[ RUN      ] MemoryMultithreadedChurnNoLeak
+[       OK ] MemoryMultithreadedChurnNoLeak (232.34 ms)
+[ RUN      ] MemoryDedicatedWrongSizeDeallocInDebugBuild
+[       OK ] MemoryDedicatedWrongSizeDeallocInDebugBuild (0.19 ms)
+[==========] 20 test(s) from 20 test case(s) ran (0.24 s total)
+[  PASSED  ] 20 test(s).
+[==========] 106 check(s), 0 failure(s).

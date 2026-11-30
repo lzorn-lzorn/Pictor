@@ -114,6 +114,16 @@ public:
     [[nodiscard]] static VirtualRegion reserve(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode = -1) noexcept;
 
     /**
+     * @brief 一次性保留并提交一段地址空间(1 次 syscall, 非大页时).
+     * @param RequestedBytes 申请的内存大小
+     * @param IsHugePage 是否申请大页面
+     * @param NumaNode NUMA 节点偏好, 负数表示默认
+     * @note 大页无法一次性提交时回退为 reserve + commit 两步.
+     * @return 失败返回空 VirtualRegion.
+     */
+    [[nodiscard]] static VirtualRegion reserveAndCommit(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode = -1) noexcept;
+
+    /**
      * @brief 向操作系统申请实际物理内存
      * @param Region
      * @param Offset Region Base 开始的偏移量

@@ -1,0 +1,131 @@
+//
+// PageTable.hpp — 两级页表: 4KB 页 -> MemSpan* 的无锁映射
+//
+// 替换 CentralPool 原先的"64 分片 RwSpinLock + unordered_map"页映射:
+//   * 查找 = 2 次 acquire load, 无锁、无哈希、无节点追逐(多线程释放路径
+//     不再有 shared_lock 的锁申请/解锁开销);
+//   * 注册/反注册 = 逐页 release store(数组写), 远快于 hash insert/erase;
+//   * 内存: L1 固定 2MB(.bss), L2 chunk 每 1GB 被触碰的地址空间 2MB,
+//     从 BootstrapArena 惰性分配(单调, 永不回收, 与页表生命周期一致).
+//
+// 并发时序与旧实现保持同一不变量: span 在分发任何块之前注册, 且仅在全部
+// 块回收后(先置 isReleased)才反注册; 读取方发现 Released 或空条目时回退.
+//
+
+#ifndef PICTOR_PAGETABLE_HPP
+#define PICTOR_PAGETABLE_HPP
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+
+#include <infra/memory/detail/BootstrapAllocator.hpp>
+#include <infra/memory/detail/MemSpan.hpp>
+
+namespace infra::mem{
+
+class PageToSpanTable {
+public:
+    static constexpr size_t PageShift = 12;  // 4KB 页
+    static constexpr size_t L1Bits    = 18;  // L1 覆盖 2^36 页 = 256TB 虚拟地址
+    static constexpr size_t L2Bits    = 18;  // 每个 L2 chunk 覆盖 1GB
+    static constexpr size_t L1Size    = size_t{1} << L1Bits;
+    static constexpr size_t L2Size    = size_t{1} << L2Bits;
+
+    using Entry = std::atomic<MemSpan *>;
+
+    struct Chunk {
+        std::array<Entry, L2Size> Entries{};
+    };
+
+    /**
+     * @brief 注册一页(4KB 对齐地址 -> span).
+     * @param Address 页内任意地址(自动截断到页基址).
+     */
+    void registerPage(const std::uintptr_t Address, MemSpan *Span) noexcept {
+        if (Entry *E = entryFor(Address)) {
+            if (E->exchange(Span, std::memory_order_release) == nullptr) {
+                RegisteredPages.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    /**
+     * @brief 反注册一页.
+     */
+    void unregisterPage(const std::uintptr_t Address) noexcept {
+        if (Entry *E = entryFor(Address)) {
+            if (E->exchange(nullptr, std::memory_order_release) != nullptr) {
+                RegisteredPages.fetch_sub(1, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    /**
+     * @brief 查找页属主 span. 无锁: 两次 acquire load.
+     * @return 属主 span; 未注册返回 nullptr.
+     */
+    [[nodiscard]] MemSpan *lookup(const std::uintptr_t Address) const noexcept {
+        const std::uintptr_t Page = Address >> PageShift;
+        const size_t         L1   = static_cast<size_t>(Page >> L2Bits);
+        if (L1 >= L1Size) [[unlikely]] {
+            return nullptr;
+        }
+
+        const Chunk *ChunkPtr = Level1[L1].load(std::memory_order_acquire);
+        if (!ChunkPtr) {
+            return nullptr;
+        }
+
+        const size_t L2 = static_cast<size_t>(Page & (L2Size - 1));
+        return ChunkPtr->Entries[L2].load(std::memory_order_acquire);
+    }
+
+    /** @brief 当前注册页数(供统计). */
+    [[nodiscard]] size_t registeredCount() const noexcept {
+        return RegisteredPages.load(std::memory_order_relaxed);
+    }
+
+private:
+    [[nodiscard]] Entry *entryFor(const std::uintptr_t Address) noexcept {
+        const std::uintptr_t Page = Address >> PageShift;
+        const size_t         L1   = static_cast<size_t>(Page >> L2Bits);
+        if (L1 >= L1Size) [[unlikely]] {
+            return nullptr;
+        }
+
+        Chunk *ChunkPtr = Level1[L1].load(std::memory_order_acquire);
+        if (!ChunkPtr) {
+            // 惰性创建 L2 chunk(2MB), 内存来自单调 BootstrapArena.
+            void *Mem = BootstrapArena::self().allocate(sizeof(Chunk), alignof(Chunk));
+            if (!Mem) [[unlikely]] {
+                return nullptr;
+            }
+
+            auto *NewChunk = new (Mem) Chunk();
+            Chunk *Expected = nullptr;
+            if (!Level1[L1].compare_exchange_strong(
+                    Expected,
+                    NewChunk,
+                    std::memory_order_release,
+                    std::memory_order_relaxed)) {
+                // 其他线程已创建: 我们的 chunk 留作 arena 冗余(单调, 无泄漏问题).
+                ChunkPtr = Expected;
+            }
+            else {
+                ChunkPtr = NewChunk;
+            }
+        }
+
+        const size_t L2 = static_cast<size_t>(Page & (L2Size - 1));
+        return &ChunkPtr->Entries[L2];
+    }
+
+    std::array<std::atomic<Chunk *>, L1Size> Level1{}; // 2MB, .bss 零初始化
+    std::atomic<size_t>                      RegisteredPages = 0;
+};
+
+} // namespace infra::mem
+
+#endif //PICTOR_PAGETABLE_HPP

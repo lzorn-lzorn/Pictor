@@ -130,25 +130,29 @@ public:
      *     - ThreadCache&  当前线程缓存引用.
      */
     [[nodiscard]] static ThreadCache &self() {
+        // 热路径: 缓存已存在时仅一次 TLS 读, 零原子开销
+        // (绑定指针的 acquire load 只在冷路径创建缓存时需要).
+        if (ThreadCache* Cache = Slot.Cache) [[likely]] {
+            return *Cache;
+        }
+
         CentralPool*           CentralPool = CentralPoolRef.load(std::memory_order_acquire);
         const AllocatorConfig* Config      = ConfigRef.load(std::memory_order_acquire);
         assert(CentralPool && "ThreadCacheRegistry is not bound to a CentralPool");
         assert(Config && "ThreadCacheRegistry is not bound to an AllocatorConfig");
 
-        if (!Slot.Cache) {
-            // 优先复用线程退出时回收的缓存对象
-            {
-                std::lock_guard<SpinLock> Lock(RecycleLock);
-                if (RecycleList) {
-                    Slot.Cache              = RecycleList;
-                    RecycleList             = RecycleList->RecycleNext;
-                    Slot.Cache->RecycleNext = nullptr;
-                }
+        // 优先复用线程退出时回收的缓存对象
+        {
+            std::lock_guard<SpinLock> Lock(RecycleLock);
+            if (RecycleList) {
+                Slot.Cache              = RecycleList;
+                RecycleList             = RecycleList->RecycleNext;
+                Slot.Cache->RecycleNext = nullptr;
             }
+        }
 
-            if (!Slot.Cache) {
-                Slot.Cache = new ThreadCache(*CentralPool, *Config);
-            }
+        if (!Slot.Cache) {
+            Slot.Cache = new ThreadCache(*CentralPool, *Config);
         }
 
         return *Slot.Cache;

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="InfraTests" tests="20" failures="0" errors="0" time="0.237746">
+  <testsuite name="InfraTests" tests="20" failures="0" errors="0" time="0.237746">
+    <testcase name="MemoryConfigureAndPageSizes" classname="InfraTests" time="0.0017877">
+    </testcase>
+    <testcase name="MemoryAllocateDeallocateAcrossSizes" classname="InfraTests" time="0.0012166">
+    </testcase>
+    <testcase name="MemoryAlignmentGuarantees" classname="InfraTests" time="4e-05">
+    </testcase>
+    <testcase name="MemoryZeroMemoryFill" classname="InfraTests" time="3.98e-05">
+    </testcase>
+    <testcase name="MemoryZeroSizeSentinel" classname="InfraTests" time="4.05e-05">
+    </testcase>
+    <testcase name="MemoryInvalidAlignmentRejected" classname="InfraTests" time="4.24e-05">
+    </testcase>
+    <testcase name="MemoryLifetimeVariants" classname="InfraTests" time="0.0004868">
+    </testcase>
+    <testcase name="MemoryReallocateSemantics" classname="InfraTests" time="8e-06">
+    </testcase>
+    <testcase name="MemoryStatisticsObserverCounts" classname="InfraTests" time="0.0001039">
+    </testcase>
+    <testcase name="MemoryLeakDetectorTracksLiveAllocations" classname="InfraTests" time="6.6e-06">
+    </testcase>
+    <testcase name="MemoryFrameTracking" classname="InfraTests" time="2.64e-05">
+    </testcase>
+    <testcase name="MemoryPrewarmReturnsRequestedCount" classname="InfraTests" time="2.97e-05">
+    </testcase>
+    <testcase name="MemoryThreadCacheWrappers" classname="InfraTests" time="2.19e-05">
+    </testcase>
+    <testcase name="MemoryPageAllocatorWrappers" classname="InfraTests" time="8.4e-06">
+    </testcase>
+    <testcase name="MemoryVirtualMemoryWrappers" classname="InfraTests" time="4.9e-06">
+    </testcase>
+    <testcase name="MemoryTrackerReportFlush" classname="InfraTests" time="0.000323">
+    </testcase>
+    <testcase name="MemoryEngineAllocatorWithStlContainer" classname="InfraTests" time="0.000861">
+    </testcase>
+    <testcase name="MemoryEngineMemoryResourceWithPmrContainer" classname="InfraTests" time="1.34e-05">
+    </testcase>
+    <testcase name="MemoryMultithreadedChurnNoLeak" classname="InfraTests" time="0.232341">
+    </testcase>
+    <testcase name="MemoryDedicatedWrongSizeDeallocInDebugBuild" classname="InfraTests" time="0.0001865">
+    </testcase>
+  </testsuite>
+</testsuites>

@@ -17,6 +17,7 @@
 
 #include <infra/memory/detail/MemoryCommon.hpp>
 #include <infra/memory/detail/MemSpan.hpp>
+#include <infra/memory/detail/PageTable.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
 #include <infra/memory/detail/MemoryVisibility.hpp>
 #include <infra/memory/detail/PageAllocator.hpp>
@@ -58,13 +59,12 @@ inline constexpr size_t ClassQuantumShift = []
 }();
 
 inline constexpr size_t CentralPoolBucketMaxShardCount           = 64;  // 中央池每个 size-class 的最大分片数(按硬件并发自适应，不超过该上限).
-inline constexpr size_t CentralPoolPageMapShardCount             = 64;  // 中央池 page->span 映射分片数，降低注册/查询的锁竞争.
 inline constexpr size_t CentralPoolMaxReturnBatchGroups          = 8;   // returnBatch 批处理分组上限，避免热路径动态分配.
-inline constexpr size_t CentralPoolMaxRetainedEmptySpansPerClass = 2;   // 每个分片最多保留空 span 数，超过后归还给页分配器.
+inline constexpr size_t CentralPoolMaxRetainedEmptySpansPerClass = 2;   // 每个分片至少保留的空 span 数(按 span 字节数自适应上调，见 trimEmptySpansLocked).
+inline constexpr size_t CentralPoolEmptySpanRetainTargetBytes    = 4u * 1024u * 1024u; // 空 span 保留目标: 每分片约保留 4MB 量级的空 span.
 inline constexpr size_t CentralPoolSpanPoolChunkSize             = 256; // span 元数据对象池每次扩容块大小.
 inline constexpr size_t CentralPoolMinShardCount                 = 8;   // 中央池分片数的最小值.
 inline constexpr size_t CentralPoolShardScale                    = 2;   // 中央池分片数相对硬件线程数的缩放倍数.
-inline constexpr size_t CentralPoolPageShift                     = 12;  // page-base 分片哈希右移位数(4KB 页对齐).
 
 inline constexpr size_t ClassLookupCount               = (MaxSmallAllocation / ClassQuantum) + 1;
 inline constexpr size_t MaxRetainedEmptySpansPerClass  = CentralPoolMaxRetainedEmptySpansPerClass;
@@ -207,15 +207,9 @@ private:
         std::array<SizeClassBucketShard, CentralPoolBucketMaxShardCount> Shards{};
     };
 
-    // 页基址 -> MemSpan* 映射.
-    // 读写自旋锁：注册/反注册为写路径(独占，频率低)，returnBatch 查询为读路径
-    // (读者并发)，避免页映射锁成为多线程释放路径的瓶颈.
-    using PageToSpanMap = std::unordered_map<std::uint64_t, MemSpan *>;
-
-    struct PageMapShard {
-        mutable RwSpinLock Mutex;
-        PageToSpanMap      Map;
-    };
+    // 页基址 -> MemSpan* 映射: 两级页表(PageToSpanTable), 查找/注册均为无锁
+    // 原子操作, 替代原先 64 分片 RwSpinLock + unordered_map(多线程释放路径
+    // 每个块一次 shared_lock 锁申请/解锁曾是中央池的主要锁竞争来源).
 
     [[nodiscard]] static size_t determineBucketShardCount() noexcept;
 
@@ -227,18 +221,6 @@ private:
 
     [[nodiscard]] size_t normalizeShardIndex(const uint16_t ShardIndex) const noexcept {
         return static_cast<size_t>(ShardIndex) % ActiveBucketShardCount;
-    }
-
-    [[nodiscard]] static size_t pageMapShardIndex(const uint64_t PageBase) noexcept {
-        return static_cast<size_t>((PageBase >> CentralPoolPageShift) % CentralPoolPageMapShardCount);
-    }
-
-    [[nodiscard]] PageMapShard &getPageMapShard(const uint64_t PageBase) noexcept {
-        return PageToSpanShards[pageMapShardIndex(PageBase)];
-    }
-
-    [[nodiscard]] PageMapShard &getPageMapShard(const uint64_t PageBase) const noexcept {
-        return const_cast<PageMapShard &>(PageToSpanShards[pageMapShardIndex(PageBase)]);
     }
 
     [[nodiscard]] static double toUsageRatio(size_t used, size_t capacity) noexcept;
@@ -270,8 +252,9 @@ private:
         MemSpan*&OutSpan);
 
     // 在锁内收集超限空 span(标记 released)，返回待回收链表; 锁外完成
-    // 页映射反注册与页归还, 避免自旋锁内做 syscall / 页映射写锁.
-    MemSpan *trimEmptySpansLocked(SizeClassBucketShard &Shard, MemSpan* DeferredHead);
+    // 页映射反注册与页归还, 避免自旋锁内做 syscall.
+    // SpanBytes 用于按字节自适应空 span 保留数量(小 span 多留、大 span 少留).
+    MemSpan *trimEmptySpansLocked(SizeClassBucketShard &Shard, size_t SpanBytes, MemSpan* DeferredHead);
 
     void releaseDeferredSpans(MemSpan* Head);
 
@@ -295,9 +278,11 @@ private:
     size_t         PageSize               = 0;
     size_t         ActiveBucketShardCount = 8;
 
-    std::array<SizeClass, NumSizeClasses>                  Classes          = {};
-    std::array<SizeClassBucket, NumSizeClasses>            Buckets          = {};
-    std::array<PageMapShard, CentralPoolPageMapShardCount> PageToSpanShards = {};
+    std::array<SizeClass, NumSizeClasses>       Classes = {};
+    std::array<SizeClassBucket, NumSizeClasses> Buckets = {};
+
+    // 两级页表: 页 -> span 无锁映射(替代原分片哈希页映射).
+    PageToSpanTable PageTable;
 
     std::mutex                                         SpanStorageMutex;
     std::atomic<MemSpan *>                             SpanFreeList           = nullptr;

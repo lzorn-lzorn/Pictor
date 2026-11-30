@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <thread>
@@ -76,11 +77,41 @@ public:
             return getZeroSizeAllocationPointer();
         }
 
+        const bool HasObservers = EventBus.hasObservers();
+
+        // —— Turbo 直通快路径: Release 构建(无守卫/UAF)、无观察者、对齐 ≤ 16、
+        //    小对象、非 Persistent 时, 完全绕过管线(Context 构造/校验/布局/
+        //    事件广播), 直接走线程缓存 —— 与 malloc 的 lookaside 快路径同量级.
+        //    守卫关闭时 HeaderSize/UserOffset 均为 0, 用户指针即块指针.
+        if constexpr (!MemoryCompileEnableDebugGuards && !MemoryCompileEnableUseAfterFreeDetection) {
+            if (!HasObservers &&
+                Lifetime != AllocationLifetime::Persistent &&
+                isPowerOfTwo(Descriptor.Alignment) &&
+                Descriptor.Alignment <= SmallBlockAlignment &&
+                Descriptor.Size <= MaxSmallAllocation) [[likely]] {
+                const std::uint16_t ClassIndex = sizeToClassIndex(Descriptor.Size);
+                if (ClassIndex != InvalidSizeClass) {
+                    ThreadCache &               Cache    = ThreadCacheRegistry::self();
+                    const ThreadCacheAllocation Decision = Cache.allocate(
+                                                                          ClassIndex,
+                                                                          classIndexToSize(ClassIndex));
+                    if (Decision.Block) [[likely]] {
+                        void *UserPtr = Decision.Block;
+                        if (Descriptor.IsZeroMemory) {
+                            std::memset(UserPtr, 0, Descriptor.Size);
+                        }
+                        return UserPtr;
+                    }
+                    // 线程缓存与中央池都拿不到块: 与完整管线失败语义一致.
+                    return nullptr;
+                }
+            }
+        }
+
         AllocationContext Context;
         Context.Descriptor    = Descriptor;
         Context.Runtime.Owner = this;
 
-        const bool HasObservers = EventBus.hasObservers();
         prepareContext(Context, HasObservers);
         if (!validateRequest(Context)) {
             emitValidationFailure(Context);
@@ -111,12 +142,33 @@ public:
             return;
         }
 
+        const bool HasObservers = EventBus.hasObservers();
+
+        // —— Turbo 直通快路径(与分配侧对称): 直接按调用方尺寸还入线程缓存,
+        //    跳过 Context/校验/布局/页表反查. Release 契约: 尺寸/对齐必须与
+        //    分配时一致(AllocatorFacade 文档已声明).
+        if constexpr (!MemoryCompileEnableDebugGuards && !MemoryCompileEnableUseAfterFreeDetection) {
+            if (!HasObservers &&
+                Lifetime != AllocationLifetime::Persistent &&
+                isPowerOfTwo(Descriptor.Alignment) &&
+                Descriptor.Alignment <= SmallBlockAlignment &&
+                Descriptor.Size <= MaxSmallAllocation) [[likely]] {
+                const std::uint16_t ClassIndex = sizeToClassIndex(Descriptor.Size);
+                if (ClassIndex != InvalidSizeClass) {
+                    ThreadCacheRegistry::self().deallocate(
+                                                           ClassIndex,
+                                                           classIndexToSize(ClassIndex),
+                                                           Ptr);
+                    return;
+                }
+            }
+        }
+
         AllocationContext Context;
         Context.Descriptor      = Descriptor;
         Context.Runtime.Owner   = this;
         Context.Runtime.UserPtr = static_cast<std::byte *>(Ptr);
 
-        const bool HasObservers = EventBus.hasObservers();
         prepareContext(Context, HasObservers);
         if (!validateRequest(Context)) {
             emitValidationFailure(Context);
@@ -129,9 +181,9 @@ public:
         }
 
         // @note 多线程释放热路径优化: Release 构建(无调试守卫/UAF 检测)按调用方
-        //       size/alignment 直接释放, 跳过页映射反查(RwSpinLock 共享锁 +
-        //       unordered_map 哈希) — 每线程释放路径零共享争用.调用方契约:
-        //       必须传入与分配时一致的 Size/Alignment(AllocatorFacade 已声明).
+        //       size/alignment 直接释放, 跳过页表反查 — 每线程释放路径零共享
+        //       争用.调用方契约: 必须传入与分配时一致的 Size/Alignment
+        //       (AllocatorFacade 已声明).
         constexpr bool ReleaseFastPath =
             !MemoryCompileEnableDebugGuards && !MemoryCompileEnableUseAfterFreeDetection;
 
@@ -351,10 +403,14 @@ private:
             return false;
         }
 
-        if (!VirtualMemory::commit(Region, 0, Region.ReservedSize)) {
-            VirtualMemory::release(Region);
-            Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
-            return false;
+        // reserveAndCommit 返回的区域已提交; 缓存命中路径的区域在入缓存前已
+        // decommit, 仍需显式提交.
+        if (Region.CommittedSize.load(std::memory_order_relaxed) < Region.ReservedSize) {
+            if (!VirtualMemory::commit(Region, 0, Region.ReservedSize)) {
+                VirtualMemory::release(Region);
+                Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
+                return false;
+            }
         }
 
         const uintptr_t RawAddress     = reinterpret_cast<uintptr_t>(Region.Base);
@@ -532,7 +588,8 @@ private:
         }
 
         INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::DedicatedCacheAcquireMiss);
-        return VirtualMemory::reserve(Bytes, Config.EnableHugePage, Config.PreferredNumaNode);
+        // reserve + commit 一步完成(1 次 syscall), 节省 dedicated 大对象热路径开销.
+        return VirtualMemory::reserveAndCommit(Bytes, Config.EnableHugePage, Config.PreferredNumaNode);
     }
 
     void releaseDedicatedRegion(VirtualRegion &Region, const AllocationLifetime Lifetime) noexcept;

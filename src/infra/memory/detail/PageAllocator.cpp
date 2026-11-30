@@ -331,10 +331,14 @@ void PageAllocator::releaseSpan(const PageSpan& Span)
 
         if constexpr (MemoryCompileLazyCommit)
         {
-            const bool LargeSpan = SpanBytes >= decommitThresholdBytes();
-            const bool Sampled =
-                (ShardState.DecommitCounter++ & DecommitSampleMask) == 0;
-            ShouldDecommit = LargeSpan || Sampled;
+            // @note: 大 span 不再"每次归还都 decommit"(churn 场景变成反复
+            //        commit/decommit 的纯开销), 改为 1/2 采样; 小 span 维持
+            //        1/8 采样, 兼顾内存回收与分配性能.
+            const uint32_t Counter     = ShardState.DecommitCounter++;
+            const bool     LargeSpan   = SpanBytes >= decommitThresholdBytes();
+            const bool     Sampled     = (Counter & DecommitSampleMask) == 0;
+            const bool     LargeSample = (Counter & 1) == 0;
+            ShouldDecommit             = LargeSpan ? LargeSample : Sampled;
         }
     }
 
