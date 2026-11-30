@@ -25,6 +25,11 @@ inline constexpr uint32_t ThreadCacheTrimMaxBatchesFactor   = 2;   // 单次 tri
 inline constexpr uint16_t ThreadCacheDeferredDrainMinBatch  = 16;  // DeferredList 单次向 central 回流的最小批量.
 inline constexpr uint16_t ThreadCacheDeferredDrainMaxBatch  = 128; // DeferredList 单次向 central 回流的最大批量.
 inline constexpr size_t   ThreadCacheDeferredBudgetDivisor  = 2;   // Deferred 总预算占 ThreadCache 总预算的分母（1/2）.
+// M3: 释放热路径的排水/trim 批次数上限 —— 单次 free 不再允许扫过全部
+// size class(旧上限 112 批, 最坏可放大到毫秒级延迟尖峰); 超额部分由
+// onIdle(帧边界)/flushAll(线程退出)全量回收, 预算最终仍收敛.
+inline constexpr uint16_t ThreadCacheDeferredDrainHotPathMaxBatches = 8;
+inline constexpr uint16_t ThreadCacheTrimHotPathMaxBatches          = 4;
 
 // 线程私有的次级溢出缓冲：freelist 超预算时先 spill 到这里，
 // 避免每次溢出都直接打中央池锁.
@@ -218,9 +223,10 @@ private:
     struct ThreadLocalSlot {
         ThreadCache* Cache = nullptr;
 
-        ~ThreadLocalSlot() {
-            recycleCurrentCache();
-        }
+        // M2: 析构定义移至 ThreadCache.cpp —— 线程死亡时先排空本线程
+        // quarantine 分片(需要 MemoryAllocatorEngine 接口, 避免在头文件
+        // 中引入引擎依赖), 再回收缓存对象.
+        ~ThreadLocalSlot();
     };
 
     static std::atomic<CentralPool *>           CentralPoolRef;

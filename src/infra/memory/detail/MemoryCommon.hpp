@@ -318,6 +318,7 @@ enum class MemoryEventType : uint8_t {
     PageFree,
     GuardCorruption,
     UseAfterFree,
+    DoubleFree,
     ValidationError,
 };
 

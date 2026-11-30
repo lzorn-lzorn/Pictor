@@ -516,6 +516,59 @@ PICTOR_TEST_CASE(MemoryDedicatedWrongSizeDeallocInDebugBuild)
 }
 #endif
 
+// ---------------------------------------------------------------- 调试守卫构建
+// (M1 修复验证: 二次释放被拒绝并广播 DoubleFree 事件, 不再把同一地址二次
+//  压入 freelist 造成重复分发; H2 修复验证: realloc 对已释放指针/虚报旧尺寸
+//  失败关闭)
+
+#if INFRA_MEM_ENABLE_DEBUG_GUARDS
+PICTOR_TEST_CASE(MemoryDoubleFreeRejectedInGuardBuild)
+{
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+
+    void* Ptr = AllocatorFacade::allocate(64, 16);
+    PICTOR_CHECK(Ptr != nullptr);
+    if (Ptr)
+    {
+        AllocatorFacade::deallocate(Ptr, 64, 16);
+        // 二次释放: destroyLayout 已把 header Magic 置零, 引擎拒绝再次归还
+        // 并广播 DoubleFree 事件(否则同一地址会二次进入 freelist).
+        AllocatorFacade::deallocate(Ptr, 64, 16);
+        AllocatorFacade::flushDeferredFrees();
+
+        const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
+        PICTOR_CHECK_EQ(Snap.DoubleFreeCount, std::uint64_t{1});
+    }
+
+    AllocatorFacade::unbindObserver(Stats);
+}
+
+PICTOR_TEST_CASE(MemoryReallocValidationInGuardBuild)
+{
+    // H2: 已释放指针的 realloc 原地路径被拒绝(不再"原地成功"返回悬空指针).
+    void* Ptr = AllocatorFacade::allocate(64, 16);
+    PICTOR_CHECK(Ptr != nullptr);
+    if (Ptr)
+    {
+        AllocatorFacade::deallocate(Ptr, 64, 16);
+        PICTOR_CHECK_EQ(AllocatorFacade::reallocate(Ptr, 64, 96, 16, 0, true), nullptr);
+
+        // H2: 虚报 OldSize(超出分配时记录的真实请求尺寸)被拒绝,
+        // 防止跨类路径 memcpy 越界读旧块.
+        void* Live = AllocatorFacade::allocate(64, 16);
+        PICTOR_CHECK(Live != nullptr);
+        if (Live)
+        {
+            PICTOR_CHECK_EQ(AllocatorFacade::reallocate(Live, 64 * 1024, 96, 16, 0, true), nullptr);
+            AllocatorFacade::deallocate(Live, 64, 16);
+        }
+    }
+
+    AllocatorFacade::flushDeferredFrees();
+}
+#endif
+
 // ---------------------------------------------------------------- 健壮性
 // (P0-2 修复验证: 释放路径经页表反查真实归属, 错尺寸释放不再污染/泄漏)
 

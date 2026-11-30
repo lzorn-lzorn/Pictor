@@ -4,6 +4,7 @@
 
 #include <infra/memory/detail/ThreadCache.hpp>
 
+#include <infra/memory/detail/MemoryAllocEngine.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
 
 namespace infra::mem
@@ -12,6 +13,19 @@ namespace infra::mem
 thread_local ThreadCacheRegistry::ThreadLocalSlot ThreadCacheRegistry::Slot = {};
 
 void ThreadCacheRegistry::ensureLinked() noexcept {
+}
+
+ThreadCacheRegistry::ThreadLocalSlot::~ThreadLocalSlot() {
+    // M2: 线程死亡兜底 —— 先排空本线程 quarantine 分片再回收缓存对象.
+    // 仅显式调用 onThreadExit() 才能排空 quarantine; 普通线程结束(如
+    // std::thread 直接返回、线程池线程复用前的裸退出)不会经过该入口,
+    // 而 quarantine 分片按线程哈希绑定, 若无其他线程共享同一分片, 滞留
+    // 条目会被永久钉住(有界泄漏). 在 TLS 析构里兜底后该窗口被关闭.
+    // @note 析构期访问的其它 thread_local(线程哈希等)均为平凡可析构类型,
+    //       其存储在线程完全退出前保持有效; 引擎单例为进程级静态存储,
+    //       不受 TLS 析构顺序影响.
+    MemoryAllocatorEngine::Self().flushQuarantine();
+    recycleCurrentCache();
 }
 
 ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorConfig &Config)
@@ -295,8 +309,11 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll)
             std::min<uint32_t>(
                 ThreadCacheDeferredDrainMaxBatch,
                 RefillBatch)));
-    const uint32_t MaxBatches = static_cast<uint32_t>(NumSizeClasses) *
-                                ThreadCacheTrimMaxBatchesFactor;
+    // M3: 热路径批量上限(8 批) —— 单次 free 不再允许扫过全部 size class
+    // 造成毫秒级尾部延迟; 超额部分由 onIdle/flushAll 全量回收, 预算收敛
+    // 只是被分摊到多次释放上.
+    const uint32_t MaxBatches = static_cast<uint32_t>(
+        ThreadCacheDeferredDrainHotPathMaxBatches);
 
     for (uint32_t Batch = 0; Batch < MaxBatches && DeferredBytes > DeferredBudgetBytes; ++Batch)
     {
@@ -403,8 +420,11 @@ void ThreadCache::trimToBudget(bool ForceAll)
     const size_t TargetBytes =
         (MaxBytes * ThreadCacheTrimTargetNumerator) /
         ThreadCacheTrimTargetDenominator;
-    constexpr uint32_t MaxBatchesPerPass =
-        static_cast<uint32_t>(NumSizeClasses) * ThreadCacheTrimMaxBatchesFactor;
+    // M3: 热路径批量上限(4 批 × 8~32 块) —— 与 deferred 排水一致, 单次
+    // free 的 trim 工作量有界; 超出预算的部分由 onIdle(帧边界)/flushAll
+    // (线程退出)完成, 保留内存不超过触发阈值即渐进收敛.
+    const uint32_t MaxBatchesPerPass = static_cast<uint32_t>(
+        ThreadCacheTrimHotPathMaxBatches);
     for (uint32_t batch = 0; batch < MaxBatchesPerPass && CurrentBytes > TargetBytes; ++batch)
     {
         bool Drained = false;

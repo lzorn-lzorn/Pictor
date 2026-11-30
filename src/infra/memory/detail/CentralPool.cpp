@@ -4,6 +4,8 @@
 
 #include <infra/memory/detail/CentralPool.hpp>
 
+#include <algorithm>
+
 #include <infra/memory/detail/MemoryBench.hpp>
 
 namespace infra::mem{

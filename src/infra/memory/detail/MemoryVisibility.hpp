@@ -165,6 +165,7 @@ struct MemoryStatisticsSnapshot {
     uint64_t ReleaseCount         = 0;
     uint64_t GuardCorruptionCount = 0;
     uint64_t UseAfterFreeCount    = 0;
+    uint64_t DoubleFreeCount      = 0;
     size_t   CurrentBytes         = 0;
     size_t   PeakBytes            = 0;
 };
@@ -248,6 +249,10 @@ public:
                 Counts[CounterUseAfterFree][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
+            case MemoryEventType::DoubleFree:
+                Counts[CounterDoubleFree][Bucket].fetch_add(1, std::memory_order_relaxed);
+                break;
+
             default:
                 break;
         }
@@ -273,6 +278,7 @@ public:
         Value.ReleaseCount         = getSumCounter(CounterRelease);
         Value.GuardCorruptionCount = getSumCounter(CounterGuardCorruption);
         Value.UseAfterFreeCount    = getSumCounter(CounterUseAfterFree);
+        Value.DoubleFreeCount      = getSumCounter(CounterDoubleFree);
         Value.CurrentBytes         = CurrentBytes.load(std::memory_order_relaxed);
         Value.PeakBytes            = PeakBytes.load(std::memory_order_relaxed);
         return Value;
@@ -311,6 +317,7 @@ private:
         CounterRelease,
         CounterGuardCorruption,
         CounterUseAfterFree,
+        CounterDoubleFree,
         CounterCount
     };
 
@@ -1270,6 +1277,8 @@ private:
                 return "GuardCorruption";
             case MemoryEventType::UseAfterFree:
                 return "UseAfterFree";
+            case MemoryEventType::DoubleFree:
+                return "DoubleFree";
             case MemoryEventType::ValidationError:
                 return "ValidationError";
             case MemoryEventType::Reserve:
@@ -1635,6 +1644,21 @@ private:
                                    Event.Size,
                                    Event.Alignment,
                                    "Use-after-free detected from allocator quarantine validation.",
+                                   {},
+                                   Event.Timestamp,
+                                   threadIdFrom(Event.ThreadId));
+                    break;
+
+                case MemoryEventType::DoubleFree:
+                    ++Shard.Statistics.DoubleFreeCount;
+                    addIssueLocked(
+                                   Shard,
+                                   EMemoryIssueType::DoubleFree,
+                                   EHookAllocationOp::Unknown,
+                                   reinterpret_cast<std::uintptr_t>(Event.UserPtr),
+                                   Event.Size,
+                                   Event.Alignment,
+                                   "Double free detected: block was released again after its header was invalidated.",
                                    {},
                                    Event.Timestamp,
                                    threadIdFrom(Event.ThreadId));

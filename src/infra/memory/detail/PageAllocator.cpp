@@ -112,6 +112,14 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
         return {};
     }
 
+    // L3: 页数 × 页大小乘法回绕防护 —— 调用方传入超大 PageCount 时乘积
+    // 回绕成小值, 会 reserve 偏小的 region 却记录超大的 PageCount,
+    // 后续 commit/触页越界. 先拒绝再进入分配.
+    if (PageCount > std::numeric_limits<size_t>::max() / PageSize) [[unlikely]]
+    {
+        return {};
+    }
+
     Shard& ShardState = getShardForCurrentThread();
 
     enum class PendingKind : uint8_t
@@ -354,13 +362,22 @@ void PageAllocator::releaseSpan(const PageSpan& Span) noexcept
             }
         }
 
-        Offset = static_cast<size_t>(Span.Base - Owner->Region.Base);
-        const size_t SpanBytes = Span.getBytes();
-        if (Offset > Owner->Region.ReservedSize ||
-            SpanBytes > Owner->Region.ReservedSize - Offset)
+        // L3: 整数地址运算替代跨分配单元指针相减(后者形式上为 UB), 并以
+        // 减法形式校验区间, 防止 SpanBytes 乘法回绕后通过边界检查.
+        const uintptr_t SpanAddress   = reinterpret_cast<uintptr_t>(Span.Base);
+        const uintptr_t RegionAddress = reinterpret_cast<uintptr_t>(Owner->Region.Base);
+        if (SpanAddress < RegionAddress)
         {
             return;
         }
+
+        Offset = static_cast<size_t>(SpanAddress - RegionAddress);
+        if (Offset > Owner->Region.ReservedSize ||
+            Span.PageCount > (Owner->Region.ReservedSize - Offset) / Span.PageSize)
+        {
+            return;
+        }
+        const size_t SpanBytes = Span.PageCount * Span.PageSize;
 
         if constexpr (MemoryCompileLazyCommit)
         {

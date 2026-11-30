@@ -47,7 +47,9 @@ bool BootstrapArena::growArena(size_t MinBytes) noexcept {
     // double-check：可能在等锁期间其他线程已经扩容了
     if (Chunk* Current = CurrentChunk.load(std::memory_order_acquire)) {
         size_t const Cur = Current->Offset.load(std::memory_order_relaxed);
-        if (Cur + MinBytes <= Current->Capacity) {
+        // L2: 减法形式比较 —— 旧写法 Cur + MinBytes 在 MinBytes ≥ 2^63 时
+        // 回绕误判"已扩容", 使 allocate 空转 MaxRetries 次后才失败.
+        if (Cur <= Current->Capacity && MinBytes <= Current->Capacity - Cur) {
             return true; // 其他线程已扩容, 直接用
         }
     }

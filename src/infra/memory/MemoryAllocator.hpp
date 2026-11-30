@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory_resource>
+#include <typeinfo>
 #include <vector>
 
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
@@ -143,6 +144,10 @@ public:
      *     - ResourceId  std::uint32_t 可选的资源分组 id.
      * @usage
      *     - 始终传入与分配时相同的 Size/Alignment 元数据.
+     * @note L4: 释放路径经页表反查真实归属, 错尺寸释放安全(不泄漏/不污染);
+     *       但 Release 构建无 header 元数据, 错尺寸释放的统计事件以调用方
+     *       尺寸计账, CurrentBytes 等字节口径为近似值(调试守卫构建下以
+     *       header 真实尺寸计账, 精确平衡).
      * @return
      *     - void
      */
@@ -164,6 +169,9 @@ public:
      * @usage 常规路径仍应使用 deallocate() 以获得最优性能; 本入口经页表
      *        反查真实 size class(小对象)或按指针反查 dedicated 表, 无法
      *        识别无效指针时静默丢弃.
+     * @note L4: 统计口径 —— Release 构建以块尺寸近似计账; 调试守卫构建下
+     *        以 header 真实请求尺寸计账. M1: 守卫构建下已释放块(header
+     *        Magic 失效)被拒绝并广播 DoubleFree 事件, 不再二次入链.
      */
     static void deallocateUnknown(void* Ptr) noexcept {
         if (!Ptr) {
@@ -184,6 +192,12 @@ public:
      * @usage
      *     - 新旧尺寸落在同一 size class 且对齐不变时原地返回(O(1)),
      *       否则分配新块、拷贝 min(Old,New) 字节并释放旧块.
+     * @note H2: 快/慢路径之前先校验指针归属(野指针/已释放指针一律失败关闭,
+     *       不再"原地成功"返回悬空指针); 调试守卫构建下同时校验 OldSize
+     *       不超出分配时记录的真实请求尺寸, 防止 memcpy 越界读旧块.
+     * @note L9: 本接口不携带生命周期参数, 新块与旧块均按 Default 生命周期
+     *       处理(生命周期仅为路由提示, 不影响正确性; dedicated 释放侧仍按
+     *       分配时记录的 Record.Lifetime 决策缓存).
      * @return
      *     - void*  新指针(可能等于 Ptr).
      */
@@ -200,6 +214,15 @@ public:
 
         if (NewSize == 0) {
             deallocate(Ptr, OldSize, Alignment, ResourceId);
+            return nullptr;
+        }
+
+        // H2: 先验证源指针归属与旧尺寸(守卫构建下), 再决定快/慢路径:
+        // 野指针、已释放指针或虚报的 OldSize 一律失败关闭.
+        if (!mem::MemoryAllocatorEngine::Self().validateReallocSource(Ptr, OldSize)) {
+            if (!IsNoThrow) {
+                throwBadAllocException();
+            }
             return nullptr;
         }
 
@@ -697,8 +720,10 @@ protected:
         // 门面为无状态全局分配器: 所有 EngineMemoryResource 实例语义等价,
         // 恒等比较使 pmr 容器跨实例 move/splice 可以窃取缓冲区
         // (否则会退化为逐元素拷贝).
-        (void)other;
-        return true;
+        // L7: 仅对同类型实例判等 —— 与其他 memory_resource 实现(如
+        // monotonic_buffer_resource)判等会让容器在无关分配器间 splice
+        // 缓冲区, 语义错误.
+        return typeid(other) == typeid(EngineMemoryResource);
     }
 };
 } // namespace infra

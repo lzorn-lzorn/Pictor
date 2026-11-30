@@ -298,6 +298,19 @@ public:
             // 假 GuardCorruption 与假 UAF(poison 范围与扫描范围一致).
             if constexpr (MemoryCompileEnableDebugGuards) {
                 applyHeaderSizeToContext(Context, Probe);
+
+                // M1: 二次释放拒绝. destroyLayout 会在每次成功释放时把
+                // header Magic 置零, 因此"仍落在存活 span 内但 Magic 已失效"
+                // 的块只可能是已释放块(或 header 被破坏的块). 继续归还会把
+                // 同一地址再次压入 freelist, 之后被两次分发造成堆破坏.
+                // 拒绝(广播 DoubleFree 事件)而不是再次归还.
+                // @note Release 构建无 header 元数据, 无法检测 double-free,
+                //       与主流分配器一致(见 callerClassIndexFor 附近语义).
+                const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
+                if (Header->Magic != DebugHeaderMagic) {
+                    emitDoubleFreeEvent(Context);
+                    return;
+                }
             }
         }
         else {
@@ -350,6 +363,14 @@ public:
 
     void flushDeferredFrees() noexcept;
 
+    /**
+     * @brief 排空当前线程的 quarantine 分片(显式冲刷 + 线程退出兜底).
+     * @note 仅作用于当前线程哈希命中的分片; ThreadCache 的 TLS 槽析构在
+     *       线程死亡时调用本函数, 避免"线程退出未调用 onThreadExit()"时
+     *       该分片的滞留条目被永久钉住(有界泄漏).
+     */
+    void flushQuarantine() noexcept;
+
     [[nodiscard]] RuntimeStats getRuntimeStats() noexcept;
 
     /**
@@ -367,6 +388,20 @@ public:
      * @param NewSize size_t 新的请求尺寸.
      */
     void notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept;
+
+    /**
+     * @brief realloc 源指针校验(H2): 确认 Ptr 确属本分配器且(守卫构建下)
+     *        调用方声明的 OldSize 不超出分配时记录的真实请求尺寸.
+     * @param Ptr void*  待重分配的旧指针(可为零尺寸哨兵).
+     * @param OldSize size_t  调用方声明的旧尺寸.
+     * @usage AllocatorFacade::reallocate 在快/慢路径之前调用: 野指针、已释放
+     *        指针或虚报的旧尺寸一律返回 false(失败关闭), 杜绝"原地返回
+     *        悬空指针"与"memcpy 越界读旧块".
+     * @return bool  指针归属可确认且旧尺寸可信时为 true.
+     * @note Release 构建无 header 元数据, 只能校验归属无法校验尺寸;
+     *       零尺寸哨兵与 nullptr 视为已知(仅 0 字节拷贝语义).
+     */
+    [[nodiscard]] bool validateReallocSource(void* Ptr, const size_t OldSize) noexcept;
 
     // ---- 内部系统外部封装(供 infra::AllocatorFacade 转发) ---------------------
 
@@ -706,8 +741,6 @@ private:
 
     [[nodiscard]] bool isQuarantinePatternIntact(const SmallBlockQuarantineEntry &Entry) const noexcept;
 
-    void flushQuarantine() noexcept;
-
     template<AllocationLifetime Lifetime>
     [[nodiscard]] VirtualRegion acquireDedicatedRegion(const size_t Bytes) {
         // Default/Transient 均复用 region cache(大对象 churn 时省下
@@ -771,6 +804,9 @@ private:
     void emitGuardCorruption(AllocationContext &Context) noexcept;
 
     void emitUseAfterFree(const SmallBlockQuarantineEntry &Entry) noexcept;
+
+    /** @brief 广播 DoubleFree 事件(二次释放被拒绝时, 见 deallocateWithLifetime). */
+    void emitDoubleFreeEvent(AllocationContext &Context) noexcept;
 
     [[nodiscard]] std::uint32_t captureStackId() const noexcept;
 

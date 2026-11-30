@@ -204,6 +204,43 @@ void MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize
     }
 }
 
+bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSize) noexcept {
+    // H2: realloc 源校验 —— 野指针/已释放指针失败关闭, 杜绝"原地返回
+    // 悬空指针"与"memcpy 越界读旧块". nullptr 与零尺寸哨兵由门面先行
+    // 处理(仅 0 字节拷贝语义), 直接视为已知.
+    if (!Ptr || isZeroSizeAllocationPointer(Ptr)) {
+        return true;
+    }
+
+    // 小对象: 页表反查确认归属; 守卫构建下进一步校验 header 完好且
+    // 调用方声明尺寸不超分配时记录的真实请求尺寸.
+    const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
+    if (Probe.Valid) {
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
+            return Header->Magic == DebugHeaderMagic && OldSize <= Header->RequestedSize;
+        }
+        else {
+            return true;
+        }
+    }
+
+    // 大对象/高对齐: dedicated 表按指针反查.
+    DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Ptr);
+    std::lock_guard           Lock(Shard.Mutex);
+    const auto                It = Shard.Allocations.find(dedicatedAllocationKey(Ptr));
+    if (It == Shard.Allocations.end()) {
+        return false;
+    }
+
+    if constexpr (MemoryCompileEnableDebugGuards) {
+        return OldSize <= It->second->Record.RequestedSize;
+    }
+    else {
+        return true;
+    }
+}
+
 void MemoryAllocatorEngine::deallocateUnknown(void* Ptr) noexcept {
     if (!Ptr || isZeroSizeAllocationPointer(Ptr)) {
         return;
@@ -224,6 +261,19 @@ void MemoryAllocatorEngine::deallocateUnknown(void* Ptr) noexcept {
         Context.Runtime.IsFromThreadCache = true;
         // 无尺寸释放: 以块尺寸作为统计口径的近似值(请求尺寸不可知).
         Context.Descriptor.Size = Probe.BlockSize;
+
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
+            if (Header->Magic != DebugHeaderMagic) {
+                // M1: 已释放块(destroyLayout 已把 Magic 置零)拒绝再次归还,
+                // 防止同一地址二次入链被两次分发.
+                emitDoubleFreeEvent(Context);
+                return;
+            }
+            // L4: 守卫构建下以 header 真实请求尺寸计账, 统计精确平衡
+            // (Release 无元数据, 仍为块尺寸近似口径).
+            Context.Descriptor.Size = Header->RequestedSize;
+        }
 
         ThreadCacheRegistry::self().deallocate(
                                                 Probe.SizeClassIndex,
@@ -694,13 +744,16 @@ void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const 
             const size_t BucketLimit = std::min<size_t>(
                                                                   DedicatedCacheBucketCapacity,
                                                                   Config.DedicatedRegionCacheMaxEntriesPerSize);
+            // L5: 与 acquire 侧对称, 本桶满/超总预算时【continue】探测相邻桶,
+            // 而不是 break 放弃整个缓存(此前前 4 个探测桶恰好占满时, 本可
+            // 容纳的区域也会被直接归还系统, 缓存命中率受损).
             if (Bucket.Count >= BucketLimit) {
-                break;
+                continue;
             }
 
             const size_t CurrentCachedBytes = DedicatedCacheBytes.load(std::memory_order_relaxed);
             if (CurrentCachedBytes + Region.ReservedSize > Config.DedicatedRegionCacheLimitBytes) {
-                break;
+                continue;
             }
 
             INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::DedicatedCacheRecycle);
@@ -913,8 +966,26 @@ void MemoryAllocatorEngine::emitGuardCorruption(AllocationContext &Context) noex
     EventBus.emit(Event);
 }
 
-void MemoryAllocatorEngine::emitUseAfterFree(const SmallBlockQuarantineEntry &Entry) noexcept {
+void MemoryAllocatorEngine::emitDoubleFreeEvent(AllocationContext &Context) noexcept {
     if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
+        return;
+    }
+
+    MemoryEvent Event;
+    Event.Type         = MemoryEventType::DoubleFree;
+    Event.UserPtr      = Context.Runtime.UserPtr;
+    Event.Size         = Context.Descriptor.Size;
+    Event.Alignment    = Context.Descriptor.Alignment;
+    Event.AllocationId = Context.Metadata.AllocationId;
+    Event.Timestamp    = Context.Metadata.Timestamp;
+    Event.ThreadId     = Context.Metadata.ThreadId;
+    Event.FrameIndex   = Context.Metadata.FrameIndex;
+    Event.ResourceId   = Context.Metadata.ResourceId;
+    Event.Context      = &Context;
+    EventBus.emit(Event);
+}
+
+void MemoryAllocatorEngine::emitUseAfterFree(const SmallBlockQuarantineEntry &Entry) noexcept {    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
         return;
     }
 
@@ -1029,15 +1100,18 @@ bool MemoryAllocatorEngine::growDedicatedNodePoolLocked(DedicatedNodePoolShard &
     // @note: chunk 与节点数组改从 BootstrapArena 切出(不再用系统 new):
     //        引擎元数据分配不走全局 operator new, 避免全局 new/delete 被
     //        替换后发生自递归/自锁(此前持锁状态下 new 会重入分配器).
-    void *ChunkMem = BootstrapArena::self().allocate(
-        sizeof(DedicatedAllocationNodeChunk), alignof(DedicatedAllocationNodeChunk));
-    if (!ChunkMem) {
-        return false;
-    }
-
+    // L8: 先申请大块(节点数组)再申请小块(chunk 头): 单调 arena 失败无法
+    //     回收, 此顺序保证"大块成功后才可能浪费小块", 而不是反过来
+    //     (旧顺序下 chunk 成功、节点失败会永久浪费 chunk 且不入链).
     void *NodesMem = BootstrapArena::self().allocate(
         sizeof(DedicatedAllocationNode) * ChunkNodeCount, alignof(DedicatedAllocationNode));
     if (!NodesMem) {
+        return false;
+    }
+
+    void *ChunkMem = BootstrapArena::self().allocate(
+        sizeof(DedicatedAllocationNodeChunk), alignof(DedicatedAllocationNodeChunk));
+    if (!ChunkMem) {
         return false;
     }
 

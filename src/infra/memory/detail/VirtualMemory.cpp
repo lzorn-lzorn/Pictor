@@ -80,6 +80,9 @@ VirtualRegion VirtualMemory::reserve(size_t RequestedBytes, bool IsHugePage, int
         return {};
     }
 
+    // L6: NUMA 绑定仅 Windows 实现(VirtualAllocExNuma); POSIX 侧 NumaNode
+    // 参数被忽略(绑定需要 mbind/libnuma 依赖), 调用方应知晓该限制.
+
 #if defined(_WIN32)
     std::byte *Base     = nullptr;
     bool HugePageMapped = false;
@@ -169,20 +172,33 @@ VirtualRegion VirtualMemory::reserveAndCommit(size_t RequestedBytes, bool IsHuge
     }
 #else
     // POSIX: mmap 一次性映射可读写(按需提交), 天然一步完成.
-    int Flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    if (requestHugePage) {
+    int  Flags          = MAP_PRIVATE | MAP_ANONYMOUS;
+    bool HugePageMapped = false;
 #   if defined(MAP_HUGETLB)
-        Flags |= MAP_HUGETLB;
-#   endif
+    if (requestHugePage) {
+        Flags          |= MAP_HUGETLB;
+        HugePageMapped = true;
     }
+#   endif
     void* Base = ::mmap(nullptr, AlignedBytes, PROT_READ | PROT_WRITE, Flags, -1, 0);
+
+#   if defined(MAP_HUGETLB)
+    if (Base == MAP_FAILED && HugePageMapped) {
+        // L6: 大页映射失败时回退普通页, 且必须回退 HugePage/PageSize 标记
+        // (此前恒写 requestHugePage, 与实际映射不符, 与 reserve 语义不一致).
+        Flags          &= ~MAP_HUGETLB;
+        HugePageMapped = false;
+        Base           = ::mmap(nullptr, AlignedBytes, PROT_READ | PROT_WRITE, Flags, -1, 0);
+    }
+#   endif
+
     if (Base != MAP_FAILED) {
         VirtualRegion Region;
         Region.Base         = static_cast<std::byte *>(Base);
         Region.ReservedSize = AlignedBytes;
-        Region.PageSize     = requestPageSize;
+        Region.PageSize     = HugePageMapped ? hugePageSize : systemPageSize;
         Region.NumaNode     = NumaNode;
-        Region.HugePage     = requestHugePage;
+        Region.HugePage     = HugePageMapped;
         Region.CommittedSize.store(AlignedBytes, std::memory_order_relaxed);
         return Region;
     }
@@ -266,10 +282,13 @@ bool VirtualMemory::decommit(VirtualRegion &Region, size_t Offset, size_t Bytes)
 #   endif
 #endif
 
-    if (AlignedOffset + AlignedBytes >=
-        Region.CommittedSize.load(std::memory_order_relaxed)) {
-        Region.CommittedSize.store(AlignedOffset, std::memory_order_relaxed);
-    }
+    // L1: CommittedSize 的语义收紧为"整个区域已提交"的布尔标记.
+    // 旧实现按 max(decommit 起点) 压缩水位: 部分 decommit 产生空洞、并发
+    // decommit/commit 乱序时, 高偏移的 decommit 可能把水位压到仍提交的低
+    // 区间之下, 让复用侧误判"已提交"而跳过 commit → 触碰未提交页崩溃.
+    // 任何 decommit 后保守归零: 复用侧(dedicated region cache)据此重新
+    // 整体 commit, commit 幂等, 冗余提交安全且仅一次 syscall 代价.
+    Region.CommittedSize.store(0, std::memory_order_relaxed);
 
     return true;
 }
