@@ -458,13 +458,13 @@ inline std::string formatThroughput(double OpsPerSecond) {
 
 /**
  * @brief 单个基准注册条目。
- * @notice 使用 C++23 std::move_only_function：move-only lambda 也可以注册；
+ * @notice 使用 std::function：本工具链(libc++ 22)未提供 std::move_only_function；
  *         Function 为 mutable —— move_only_function::operator() 非 const，
  *         而条目经 const& 传入 runOne。
  */
 struct BenchmarkEntry {
     std::string Name;
-    mutable std::move_only_function<void()> Function;
+    mutable std::function<void()> Function;
 };
 
 /**
@@ -484,7 +484,7 @@ inline std::vector<BenchmarkEntry> &getRegistry() {
  * @notice 同名注册会被忽略：这是为了支持"基准头被多个翻译单元包含"的场景。
  *         两个不同基准撞名时同样会被静默忽略 —— 用 containsBenchmark() 自查。
  */
-inline void registerBenchmarkImpl(std::string Name, std::move_only_function<void()> Function) {
+inline void registerBenchmarkImpl(std::string Name, std::function<void()> Function) {
     std::vector<BenchmarkEntry> &Registry = getRegistry();
 
     for (const BenchmarkEntry &Entry: Registry) {
@@ -504,7 +504,7 @@ struct BenchmarkRegistrar {
     template<typename F>
     BenchmarkRegistrar(std::string Name, F &&Function) {
         registerBenchmarkImpl(std::move(Name),
-                              std::move_only_function<void()>(std::forward<F>(Function)));
+                              std::function<void()>(std::forward<F>(Function)));
     }
 };
 } // namespace Detail
@@ -661,7 +661,7 @@ template<typename F>
     requires std::is_invocable_v<std::remove_cvref_t<F> &>
 void registerBenchmark(std::string Name, F &&Function) {
     Detail::registerBenchmarkImpl(std::move(Name),
-                                  std::move_only_function<void()>(std::forward<F>(Function)));
+                                  std::function<void()>(std::forward<F>(Function)));
 }
 
 /**

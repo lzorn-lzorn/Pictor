@@ -17,9 +17,11 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
+#include <infra/common/Basic.hpp>
 #include <infra/memory/detail/BootstrapAllocator.hpp>
 #include <infra/memory/detail/MemSpan.hpp>
 
@@ -27,11 +29,14 @@ namespace infra::mem{
 
 class PageToSpanTable {
 public:
-    static constexpr size_t PageShift = 12;  // 4KB 页
-    static constexpr size_t L1Bits    = 18;  // L1 覆盖 2^36 页 = 256TB 虚拟地址
-    static constexpr size_t L2Bits    = 18;  // 每个 L2 chunk 覆盖 1GB
-    static constexpr size_t L1Size    = size_t{1} << L1Bits;
-    static constexpr size_t L2Size    = size_t{1} << L2Bits;
+    // @note: PageShift 为运行期成员(不再硬编码 4KB): 系统页大小为 16KB 的
+    //        平台(Apple Silicon)下, 若仍按 12 位移, 注册地址(Base + I*16KB)
+    //        与查询地址(Address >> 12)错位, 任何系统页内偏移 ≥4KB 的地址都会
+    //        查不到 span, 导致释放路径误判. 现在按实际系统页大小取整.
+    static constexpr size_t L1Bits = 18;  // L1 覆盖 2^36 页(4KB 页时为 256TB 虚拟地址)
+    static constexpr size_t L2Bits = 18;  // 每个 L2 chunk 覆盖 2^18 页
+    static constexpr size_t L1Size = size_t{1} << L1Bits;
+    static constexpr size_t L2Size = size_t{1} << L2Bits;
 
     using Entry = std::atomic<MemSpan *>;
 
@@ -40,7 +45,14 @@ public:
     };
 
     /**
-     * @brief 注册一页(4KB 对齐地址 -> span).
+     * @brief 以系统页大小构造页表(页大小必须为 2 的幂, 否则回退 4KB).
+     */
+    explicit PageToSpanTable(const size_t PageSize) noexcept
+        : PageShift(infra::isPowerOfTwo(PageSize) ? std::bit_width(PageSize) - 1 : 12) {
+    }
+
+    /**
+     * @brief 注册一页(系统页对齐地址 -> span).
      * @param Address 页内任意地址(自动截断到页基址).
      */
     void registerPage(const std::uintptr_t Address, MemSpan *Span) noexcept {
@@ -124,6 +136,7 @@ private:
 
     std::array<std::atomic<Chunk *>, L1Size> Level1{}; // 2MB, .bss 零初始化
     std::atomic<size_t>                      RegisteredPages = 0;
+    const size_t                             PageShift       = 12; // 运行期系统页位移(4KB→12, 16KB→14)
 };
 
 } // namespace infra::mem

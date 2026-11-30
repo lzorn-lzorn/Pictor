@@ -20,11 +20,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory_resource>
 #include <vector>
 
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
+#include <infra/memory/detail/MemoryVisibility.hpp>
 
 namespace infra{
 
@@ -57,7 +60,8 @@ public:
      * @brief 从统一分配器管线中分配内存块.
      * @param
      *     - Size        size_t   请求的字节数.
-     *     - Alignment   size_t   要求的 Alignment.
+     *     - Alignment   size_t   要求的 Alignment(须为 2 的幂, 上限 1MB;
+     *                            超限按分配失败处理).
      *     - ResourceId  std::uint32_t 可选的资源分组 id.
      *     - ZeroMemory  bool          用户数据是否应被零填充.
      *     - IsNoThrow   bool          失败时返回 nullptr 而非抛出异常.
@@ -155,6 +159,20 @@ public:
     }
 
     /**
+     * @brief 无尺寸释放: 供 operator delete / 丢失尺寸元数据的场景使用.
+     * @param Ptr void*  待释放指针(可为 nullptr, 安全 no-op).
+     * @usage 常规路径仍应使用 deallocate() 以获得最优性能; 本入口经页表
+     *        反查真实 size class(小对象)或按指针反查 dedicated 表, 无法
+     *        识别无效指针时静默丢弃.
+     */
+    static void deallocateUnknown(void* Ptr) noexcept {
+        if (!Ptr) {
+            return;
+        }
+        mem::MemoryAllocatorEngine::Self().deallocateUnknown(Ptr);
+    }
+
+    /**
      * @brief 重新分配内存：等价于 malloc 语义的 realloc.
      * @param
      *     - Ptr         void*        现有分配(可为 nullptr，等价于 allocate).
@@ -193,6 +211,9 @@ public:
             const std::uint16_t OldClass = mem::sizeToClassIndex(OldSize);
             const std::uint16_t NewClass = mem::sizeToClassIndex(NewSize);
             if (OldClass != InvalidSizeClass && OldClass == NewClass) {
+                // 同步调试守卫头中的请求尺寸与后置守卫(守卫关闭时为空操作):
+                // 否则后续按 NewSize 释放会误报 GuardCorruption / UAF.
+                mem::MemoryAllocatorEngine::Self().notifyInPlaceRealloc(Ptr, NewSize);
                 return Ptr;
             }
         }
@@ -407,6 +428,9 @@ public:
      *     - Observer  ObserverType&  实现了 onMemoryEvent() 的 Observer 实例.
      * @usage
      *     - 无需修改分配器基础设施即可绑定统计/泄漏/性能分析模块.
+     * @note 必须在任何内存分配发生之前绑定: 中途绑定会使此前经 turbo
+     *       快路径分配的块不在观测口径内(统计/泄漏计数缺失, 释放侧产生
+     *       "未知指针"), 且 Observer 实例在解绑前必须保持存活.
      * @return
      *     - void
      */
@@ -624,6 +648,11 @@ public:
      *     - Ty*  带类型存储指针.
      */
     [[nodiscard]] Ty *allocate(const size_t count) {
+        // 溢出防护: count * sizeof(Ty) 回绕会导致少分配 + 越界写.
+        if (count > std::numeric_limits<size_t>::max() / sizeof(Ty)) {
+            throwBadAllocException();
+        }
+
         const size_t bytes = count * sizeof(Ty);
         void*        Ptr   = AllocatorFacade::allocate(bytes, alignof(Ty));
         return static_cast<Ty *>(Ptr);
@@ -665,7 +694,11 @@ protected:
     }
 
     [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override {
-        return this == &other;
+        // 门面为无状态全局分配器: 所有 EngineMemoryResource 实例语义等价,
+        // 恒等比较使 pmr 容器跨实例 move/splice 可以窃取缓冲区
+        // (否则会退化为逐元素拷贝).
+        (void)other;
+        return true;
     }
 };
 } // namespace infra

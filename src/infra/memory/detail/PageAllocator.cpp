@@ -3,6 +3,8 @@
 //
 #include <infra/memory/detail/PageAllocator.hpp>
 
+#include <infra/memory/detail/MemoryBench.hpp>
+
 namespace infra::mem
 {
 
@@ -71,7 +73,11 @@ PageAllocator::RegionIndexPoolStats PageAllocator::getRegionIndexPoolStats()
     for (size_t I = 0; I < ActiveShardCount; ++I)
     {
         Shard& ShardState = Shards[I];
-        std::lock_guard<SpinLock> Lock(ShardState.Mutex);
+        // 统计为近似值: 忙碌分片跳过, 避免 HUD/遥测轮询与分配路径互卡.
+        if (!ShardState.Mutex.tryLock())
+        {
+            continue;
+        }
 
         // Region 数量：遍历 intrusive 链表（比 deque 遍历更缓存友好）
         for (RegionCursor* Cursor = ShardState.RegionsHead;
@@ -88,6 +94,8 @@ PageAllocator::RegionIndexPoolStats PageAllocator::getRegionIndexPoolStats()
         Stats.Level2NodesCapacity += ShardState.RegionIndex.getLevel2NodesCapacity();
         Stats.PoolExhaustionWarningCount +=
             ShardState.RegionIndex.getPoolExhaustionFailureCount();
+
+        ShardState.Mutex.unlock();
     }
 
     Stats.Level1UsageRatio = toUsageRatio(Stats.Level1NodesUsed, Stats.Level1NodesCapacity);
@@ -114,15 +122,17 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
         BumpNew,       // 新建 region bump
     };
 
-    PendingKind Kind            = PendingKind::None;
-    RegionCursor* CommitCursor  = nullptr;
-    PageSpan PendingSpan;
+    PendingKind   Kind           = PendingKind::None;
+    RegionCursor* CommitCursor   = nullptr;
+    bool          IndexInserted  = false;
+    PageSpan      PendingSpan;
 
     // -------- 路径 1/2：元数据在锁内, commit syscall 在锁外 --------
     {
         std::lock_guard<SpinLock> Lock(ShardState.Mutex);
 
-        // 路径 1：空闲 span 命中（支持头部拆分）
+        // 路径 1：空闲 span 命中（支持头部拆分）; OwnerRegion 随 span 保存,
+        // 此处继承即可(释放侧经 OwnerRegion 直连属主 cursor).
         if (tryPopFreeSpanLocked(ShardState, PageCount, CommitCursor, PendingSpan))
         {
             Kind = PendingKind::FreeSpan;
@@ -141,6 +151,7 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
                     PendingSpan.Base           = Cursor->Region.Base + Cursor->NextPage * PageSize;
                     PendingSpan.PageCount      = PageCount;
                     PendingSpan.PageSize       = PageSize;
+                    PendingSpan.OwnerRegion    = Cursor;
                     PendingSpan.OwnerRegionId  = Cursor->RegionId;
                     Cursor->NextPage          += PageCount;
                     CommitCursor               = Cursor;
@@ -167,6 +178,7 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
                     PendingSpan.Base           = It->Region.Base + It->NextPage * PageSize;
                     PendingSpan.PageCount      = PageCount;
                     PendingSpan.PageSize       = PageSize;
+                    PendingSpan.OwnerRegion    = It;
                     PendingSpan.OwnerRegionId  = It->RegionId;
                     It->NextPage              += PageCount;
                     CommitCursor               = It;
@@ -212,15 +224,13 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
             NewCursor->RegionId = ShardState.NextRegionId;
             ShardState.NextRegionId += ActiveShardCount;
 
-            // 插入索引（失败时归还地址空间；cursor 内存来自 arena，不回收）
+            // 插入索引(容量耗尽时不再视为致命失败: 释放侧经 OwnerRegion
+            // 直连属主, 索引仅用于统计与防御交叉校验; 耗尽计数由
+            // RegionIndex 内部维护, 供 getRegionIndexPoolStats 观察).
             const auto InsertResult = ShardState.RegionIndex.insertOrAssign(
                 NewCursor->RegionId, NewCursor);
-            if (InsertResult != RegionIndexType::InsertResult::Inserted &&
-                InsertResult != RegionIndexType::InsertResult::Replaced)
-            {
-                VirtualMemory::release(Region);
-                return {};
-            }
+            IndexInserted = InsertResult == RegionIndexType::InsertResult::Inserted ||
+                            InsertResult == RegionIndexType::InsertResult::Replaced;
 
             // 头插链表
             NewCursor->Next = ShardState.RegionsHead;
@@ -229,6 +239,7 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
             PendingSpan.Base = Region.Base;
             PendingSpan.PageCount = PageCount;
             PendingSpan.PageSize = PageSize;
+            PendingSpan.OwnerRegion = NewCursor;
             PendingSpan.OwnerRegionId = NewCursor->RegionId;
             NewCursor->NextPage = PageCount;
             CommitCursor = NewCursor;
@@ -246,57 +257,70 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
             return PendingSpan;
         }
 
-        std::lock_guard<SpinLock> Lock(ShardState.Mutex);
-
-        if (Kind == PendingKind::FreeSpan)
+        // 回滚路径的插入若因 arena 耗尽抛异常, 降级为 decommit + 放弃合并,
+        // 不让异常穿透分配失败语义.
+        PICTOR_TRY
         {
-            // 空闲 span 提交失败：放回空闲集合（会与邻居合并）
-            insertFreeSpanLocked(*CommitCursor, PendingSpan);
+            std::lock_guard<SpinLock> Lock(ShardState.Mutex);
+
+            if (Kind == PendingKind::FreeSpan)
+            {
+                // 空闲 span 提交失败：放回空闲集合（会与邻居合并）
+                insertFreeSpanLocked(*CommitCursor, PendingSpan);
+                return {};
+            }
+
+            // bump 路径：只有本 span 仍是游标尾部时才能回卷
+            const size_t TailPages = Offset / PageSize + PageCount;
+            if (CommitCursor->NextPage == TailPages)
+            {
+                CommitCursor->NextPage = Offset / PageSize;
+
+                if (Kind == PendingKind::BumpNew)
+                {
+                    // 新 cursor 未被其他线程继续使用：完整移除并归还地址空间
+                    if (IndexInserted)
+                    {
+                        ShardState.RegionIndex.erase(CommitCursor->RegionId);
+                    }
+
+                    RegionCursor** Link = &ShardState.RegionsHead;
+                    while (*Link && *Link != CommitCursor)
+                    {
+                        Link = &(*Link)->Next;
+                    }
+                    if (*Link == CommitCursor)
+                    {
+                        *Link = CommitCursor->Next;
+                    }
+                    CommitCursor->Next = nullptr;
+
+                    // cursor 缓存失效: 该 cursor 已被移除
+                    if (ShardState.LastBumpCursor == CommitCursor)
+                    {
+                        ShardState.LastBumpCursor = nullptr;
+                    }
+
+                    VirtualMemory::release(CommitCursor->Region);
+                }
+            }
+            else
+            {
+                // 其他线程已继续 bump：保留地址空间, 登记为空闲等待复用
+                insertFreeSpanLocked(*CommitCursor, PendingSpan);
+            }
+
             return {};
         }
-
-        // bump 路径：只有本 span 仍是游标尾部时才能回卷
-        const size_t TailPages = Offset / PageSize + PageCount;
-        if (CommitCursor->NextPage == TailPages)
+        PICTOR_CATCH_ALL
         {
-            CommitCursor->NextPage = Offset / PageSize;
-
-            if (Kind == PendingKind::BumpNew)
-            {
-                // 新 cursor 未被其他线程继续使用：完整移除并归还地址空间
-                ShardState.RegionIndex.erase(CommitCursor->RegionId);
-
-                RegionCursor** Link = &ShardState.RegionsHead;
-                while (*Link && *Link != CommitCursor)
-                {
-                    Link = &(*Link)->Next;
-                }
-                if (*Link == CommitCursor)
-                {
-                    *Link = CommitCursor->Next;
-                }
-                CommitCursor->Next = nullptr;
-
-                // cursor 缓存失效: 该 cursor 已被移除
-                if (ShardState.LastBumpCursor == CommitCursor)
-                {
-                    ShardState.LastBumpCursor = nullptr;
-                }
-
-                VirtualMemory::release(CommitCursor->Region);
-            }
+            (void)VirtualMemory::decommit(CommitCursor->Region, Offset, PendingSpan.getBytes());
+            return {};
         }
-        else
-        {
-            // 其他线程已继续 bump：保留地址空间, 登记为空闲等待复用
-            insertFreeSpanLocked(*CommitCursor, PendingSpan);
-        }
-
-        return {};
     }
 }
 
-void PageAllocator::releaseSpan(const PageSpan& Span)
+void PageAllocator::releaseSpan(const PageSpan& Span) noexcept
 {
     INFRA_MEM_BENCH_SCOPE(mem::EMemoryBenchPoint::PageAllocatorReleaseSpan);
 
@@ -313,12 +337,21 @@ void PageAllocator::releaseSpan(const PageSpan& Span)
     {
         std::lock_guard<SpinLock> Lock(ShardState.Mutex);
 
-        // find() 返回 ValueType*(= RegionCursor**), 解引用得到属主 cursor.
-        RegionCursor** OwnerSlot = ShardState.RegionIndex.find(Span.OwnerRegionId);
-        Owner                    = OwnerSlot ? *OwnerSlot : nullptr;
+        // 属主 cursor 经 Span.OwnerRegion 直连(acquireSpan 写入): RegionIndex
+        // 容量耗尽时页分配仍可正常释放, 不再出现"有可用内存却分配失败".
+        Owner = static_cast<RegionCursor*>(Span.OwnerRegion);
         if (!Owner || !Owner->Region.isValid())
         {
             return;
+        }
+
+        // 索引仍作防御性交叉校验(仅当索引中存在该 region 且与直连不一致时丢弃).
+        if (RegionCursor** OwnerSlot = ShardState.RegionIndex.find(Span.OwnerRegionId))
+        {
+            if (*OwnerSlot != Owner)
+            {
+                return;
+            }
         }
 
         Offset = static_cast<size_t>(Span.Base - Owner->Region.Base);
@@ -349,9 +382,17 @@ void PageAllocator::releaseSpan(const PageSpan& Span)
         VirtualMemory::decommit(Owner->Region, Offset, Span.getBytes());
     }
 
+    // 空闲集合插入可能因 BootstrapArena 耗尽抛异常: 本函数 noexcept,
+    // 捕获后降级为 decommit + 放弃合并(损失一次 span 合并机会, 不崩溃、
+    // 不穿透分配器 noexcept 释放链).
+    PICTOR_TRY
     {
         std::lock_guard<SpinLock> Lock(ShardState.Mutex);
         insertFreeSpanLocked(*Owner, Span);
+    }
+    PICTOR_CATCH_ALL
+    {
+        (void)VirtualMemory::decommit(Owner->Region, Offset, Span.getBytes());
     }
 }
 

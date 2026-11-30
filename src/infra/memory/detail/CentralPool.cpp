@@ -4,11 +4,14 @@
 
 #include <infra/memory/detail/CentralPool.hpp>
 
+#include <infra/memory/detail/MemoryBench.hpp>
+
 namespace infra::mem{
 CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator)
     : PageAllocator(&InPageAllocator),
       PageSize(InPageAllocator.getPageSize()),
-      ActiveBucketShardCount(determineBucketShardCount()) {
+      ActiveBucketShardCount(determineBucketShardCount()),
+      PageTable(InPageAllocator.getPageSize()) {
     for (size_t i = 0; i < NumSizeClasses; ++i) {
         Classes[i] = buildSizeClass(InPageAllocator.getPageSize(), SizeClasses[i]);
     }
@@ -229,21 +232,22 @@ SizeClass CentralPool::buildSizeClass(size_t PageSize, uint32_t BlockSize) noexc
     const auto AlignedBlockSize = static_cast<uint32_t>(alignup(static_cast<size_t>(BlockSize), SmallBlockAlignment));
 
     // @note: 每个 span 的目标块数 ≈ 128, 把 span 创建(页获取/commit/页映射注册)
-    //        的固定开销摊薄到足够多的块上; span 字节限制在 [128KB, 2MB],
-    //        避免过大 span 造成页映射膨胀与空 span 保留内存恶化. 旧策略对
-    //        1KB~16KB 类只有 16~32 块/span, 单块成本被 span 创建主导
-    //        (实测 4KB 类 >800ns/对), 调大后显著摊薄.
+    //        的固定开销摊薄到足够多的块上; span 字节【严格】限制在 [128KB, 2MB].
+    //        旧策略以 max(32, ...) 为块数下限, 压过 2MB 上限, 使 128KB/256KB 类
+    //        span 膨胀到 4MB/8MB(单 span 页表注册 1024~2048 页, 空 span 保留
+    //        8~16MB/分片). 现在先钳制字节再反推块数: 256KB 类 → 8 块/2MB span.
     const size_t TargetSpanBytes = std::clamp<size_t>(
         static_cast<size_t>(AlignedBlockSize) * 128,
         128u * 1024u,
         2u * 1024u * 1024u);
 
-    size_t Blocks = std::max<size_t>(32, TargetSpanBytes / AlignedBlockSize);
+    size_t SpanBytes = std::min<size_t>(alignup(TargetSpanBytes, PageSize), 2u * 1024u * 1024u);
+    size_t Blocks    = std::max<size_t>(4, SpanBytes / AlignedBlockSize);
 
-    size_t SpanBytes = alignup(Blocks * static_cast<size_t>(AlignedBlockSize), PageSize);
-    size_t Pages     = std::max<size_t>(1, SpanBytes / PageSize);
-    SpanBytes        = Pages * PageSize;
-    Blocks           = SpanBytes / AlignedBlockSize;
+    SpanBytes = alignup(Blocks * static_cast<size_t>(AlignedBlockSize), PageSize);
+    size_t Pages = std::max<size_t>(1, SpanBytes / PageSize);
+    SpanBytes    = Pages * PageSize;
+    Blocks       = SpanBytes / AlignedBlockSize;
 
     if (Blocks > static_cast<size_t>(std::numeric_limits<uint16_t>::max())) {
         Blocks = std::numeric_limits<uint16_t>::max();
@@ -389,35 +393,53 @@ void CentralPool::releaseSpanObject(MemSpan* InSpan) {
         return;
     }
 
-    const uint16_t ClassIndex = InSpan->getSizeClassIndex();
-    InSpan->reset();
-
     std::lock_guard storageLock(SpanStorageMutex);
 
+    // 延迟复用(退休环): 释放的 span 元数据先入环, 环满时最老的才送回空闲池.
+    // 目的: 关闭"读者已从页表 acquire-load 到 span 指针, 但 span 已被
+    // release/reset/复用"的 ABA 窗口(双重释放场景)——旧实现释放即 reset 并
+    // 立即回池, isReleased 校验在新化身上是失效的. 复用至少延迟
+    // SpanRetirementRingCapacity 次回收周期, 使任何并发在途读者都无法命中
+    // 被复用的对象. 环内 span 不 reset(SizeClassIndex 供回池按类路由),
+    // acquire 时统一 reset.
+    MemSpan* Evicted = SpanRetirementRing[SpanRetirementHead];
+    SpanRetirementRing[SpanRetirementHead] = InSpan;
+    SpanRetirementHead                     = (SpanRetirementHead + 1) % SpanRetirementRingCapacity;
+
+    if (!Evicted) {
+        return;
+    }
+
+    const uint16_t ClassIndex = Evicted->getSizeClassIndex();
     std::atomic<MemSpan *> &Head =
         ClassIndex < NumSizeClasses ? SpanClassFreeLists[ClassIndex] : SpanFreeList;
-    InSpan->PoolNext = Head.load(std::memory_order_relaxed);
-    Head.store(InSpan, std::memory_order_relaxed);
+    Evicted->PoolNext = Head.load(std::memory_order_relaxed);
+    Head.store(Evicted, std::memory_order_relaxed);
 
     SpanPoolFreeCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool CentralPool::growSpanPoolLocked() {
     // 调用方必须已持有 SpanStorageMutex。
-    auto NewChunk = std::unique_ptr<MemSpan[]>(new(std::nothrow) MemSpan[SpanPoolChunkSize]);
-    if (!NewChunk) {
+    // @note: chunk 改从 BootstrapArena 切出(不再用系统 new): 引擎元数据
+    //        分配不走全局 operator new, 避免全局 new/delete 被替换后发生
+    //        自递归/自锁(此前在持锁状态下 new MemSpan[] 会重入分配器,
+    //        进而再次尝试获取 SpanStorageMutex 造成死锁).
+    void* Mem = BootstrapArena::self().allocate(
+        sizeof(MemSpan) * SpanPoolChunkSize, alignof(MemSpan));
+    if (!Mem) {
         return false;
     }
 
-    MemSpan* chunkBase = NewChunk.get();
+    auto*    ChunkBase = static_cast<MemSpan *>(Mem);
     MemSpan* LocalHead = nullptr;
     MemSpan* LocalTail = nullptr;
     for (size_t i = 0; i < SpanPoolChunkSize; ++i) {
-        chunkBase[i].reset();
-        chunkBase[i].PoolNext = LocalHead;
-        LocalHead             = &chunkBase[i];
+        ChunkBase[i].reset();
+        ChunkBase[i].PoolNext = LocalHead;
+        LocalHead             = &ChunkBase[i];
         if (!LocalTail) {
-            LocalTail = &chunkBase[i];
+            LocalTail = &ChunkBase[i];
         }
     }
 
@@ -427,7 +449,7 @@ bool CentralPool::growSpanPoolLocked() {
     }
     SpanFreeList.store(LocalHead, std::memory_order_relaxed);
 
-    SpanPoolChunks.push_back(std::move(NewChunk));
+    SpanPoolChunks.push_back(ChunkBase);
     SpanPoolAllocatedCount.fetch_add(SpanPoolChunkSize, std::memory_order_relaxed);
     SpanPoolFreeCount.fetch_add(SpanPoolChunkSize, std::memory_order_relaxed);
     return true;

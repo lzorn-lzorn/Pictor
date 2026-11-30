@@ -1,362 +1,46 @@
 //
-// Created by Administrator on 2026/11/29.
+// MemoryVisibility.hpp — 内存可观测层(统计/泄漏/跟踪).
+//
+// 自 2026-11-30 重构:
+//   * 基准计时机制拆分至 detail/MemoryBench.hpp;
+//   * AllocatorRuntimeStatsSnapshot 下放至 detail/MemoryCommon.hpp;
+//   * MemoryTracker 由"全局单锁"改造为 16 分片: 存活/已释放映射、统计、
+//     时间线与问题记录全部按指针哈希分片, 消除 debug 构建多线程分配时
+//     的全局互斥串行化.
+//
+// 本头文件仅被需要完整观测能力的上层(如 MemoryAllocator.hpp 门面)包含;
+// 页分配器/中央池等内核头不再依赖本文件.
 //
 
 #ifndef PICTOR_MEMORYVISIBILITY_HPP
 #define PICTOR_MEMORYVISIBILITY_HPP
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <mutex>
-#include <ostream>
-#include <thread>
-#include <unordered_map>
-#include <utility>
-#include <vector>
-#include <algorithm>
-#include <atomic>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include <infra/functions/FileWriter.hpp>
 
+#include <infra/memory/detail/MemoryBench.hpp>
 #include <infra/memory/detail/MemoryCommon.hpp>
 
-#if INFRA_MEM_ENABLE_INTERNAL_BENCH_TIMING
-#   define INFRA_MEM_BENCH_SCOPE(PointValue) ::infra::mem::MemoryBenchScope CoreMemBenchScope_##__LINE__(PointValue)
-#   define INFRA_MEM_BENCH_SCOPE_SC(PointValue, SizeClassValue) \
-    ::infra::mem::MemoryBenchScope CoreMemBenchScope_##__LINE__(PointValue, static_cast<std::uint16_t>(SizeClassValue))
-#else
-#   define INFRA_MEM_BENCH_SCOPE(PointValue) ((void)0)
-#   define INFRA_MEM_BENCH_SCOPE_SC(PointValue, SizeClassValue) ((void)0)
-#endif
-
-
-#if defined(__GNUC__) || defined(__clang__)
-#   define INFRA_MEM_HOOK_RETURN_ADDRESS __builtin_extract_return_addr(__builtin_return_address(0))
-#elif defined(_MSC_VER)
-#   include <intrin.h>
-#   pragma intrinsic(_ReturnAddress)
-#   define INFRA_MEM_HOOK_RETURN_ADDRESS _ReturnAddress()
-#   else
-#   define INFRA_MEM_HOOK_RETURN_ADDRESS ((void*)0)
-#endif
-
-
-namespace infra::mem{
-inline constexpr size_t MemoryBenchThreadGroupBucketCount    = 64; // 线程分组统计桶数(按线程哈希分桶)
-inline constexpr size_t MemoryBenchSizeClassGroupBucketCount = 64; // size-class 分组统计桶数(覆盖当前 56 个 class 并预留扩展)
-inline constexpr size_t MemoryBenchPrintTopThreadGroups      = 4;  // 每个点位打印的线程分组 TopN(按调用次数)
-
-
-[[nodiscard]] inline uint64_t getTimestampNs() noexcept {
-    using clock_type = std::chrono::steady_clock;
-    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clock_type::now().time_since_epoch()).
-        count());
-}
-
-enum class EMemoryBenchPoint : uint8_t {
-    EngineAllocate = 0,
-    EngineDeallocate,
-    QuarantineEnqueue,
-    QuarantineDrain,
-    QuarantineReleaseEntry,
-    DedicatedCacheAcquireHit,
-    DedicatedCacheAcquireMiss,
-    DedicatedCacheRecycle,
-    ThreadCacheAllocate,
-    ThreadCacheDeallocate,
-    ThreadCacheRefillDeferred,
-    ThreadCacheSpillDeferred,
-    ThreadCacheDrainDeferred,
-    ThreadCacheTrimToBudget,
-    CentralPoolFetchBatch,
-    CentralPoolReturnBatch,
-    CentralSpanRegisterPages,
-    CentralSpanUnregisterPages,
-    PageAllocatorAcquireSpan,
-    PageAllocatorReleaseSpan,
-    Count
-};
-
-#if INFRA_MEM_ENABLE_INTERNAL_BENCH_TIMING
-struct MemoryBenchCounter {
-    std::atomic<uint64_t> Calls   = 0;
-    std::atomic<uint64_t> TotalNs = 0;
-    std::atomic<uint64_t> MaxNs   = 0;
-};
-
-[[nodiscard]] inline std::array<MemoryBenchCounter, static_cast<size_t>(EMemoryBenchPoint::Count)> &
-getMemoryBenchCounters() noexcept {
-    static std::array<MemoryBenchCounter, static_cast<size_t>(EMemoryBenchPoint::Count)> Counters{};
-    return Counters;
-}
-
-[[nodiscard]] inline std::array<
-    std::array<MemoryBenchCounter, MemoryBenchThreadGroupBucketCount>,
-    static_cast<size_t>(EMemoryBenchPoint::Count)> &
-getMemoryBenchThreadGroupCounters() noexcept {
-    static std::array<
-        std::array<MemoryBenchCounter, MemoryBenchThreadGroupBucketCount>,
-        static_cast<size_t>(EMemoryBenchPoint::Count)> Counters{};
-    return Counters;
-}
-
-[[nodiscard]] inline std::array<
-    std::array<MemoryBenchCounter, MemoryBenchSizeClassGroupBucketCount>,
-    static_cast<size_t>(EMemoryBenchPoint::Count)> &
-getMemoryBenchSizeClassGroupCounters() noexcept {
-    static std::array<
-        std::array<MemoryBenchCounter, MemoryBenchSizeClassGroupBucketCount>,
-        static_cast<size_t>(EMemoryBenchPoint::Count)> Counters{};
-    return Counters;
-}
-
-[[nodiscard]] inline size_t getMemoryBenchPointIndex(const EMemoryBenchPoint Point) noexcept {
-    return static_cast<size_t>(Point);
-}
-
-[[nodiscard]] inline size_t getMemoryBenchThreadBucketForCurrentThread() noexcept {
-    thread_local const size_t ThreadHash =
-        static_cast<size_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-    return ThreadHash % MemoryBenchThreadGroupBucketCount;
-}
-
-inline void getMemoryBenchUpdateCounter(MemoryBenchCounter &Counter, const uint64_t ElapsedNs) noexcept {
-    Counter.Calls.fetch_add(1, std::memory_order_relaxed);
-    Counter.TotalNs.fetch_add(ElapsedNs, std::memory_order_relaxed);
-
-    uint64_t Max = Counter.MaxNs.load(std::memory_order_relaxed);
-    while (Max < ElapsedNs &&
-           !Counter.MaxNs.compare_exchange_weak(Max, ElapsedNs, std::memory_order_relaxed, std::memory_order_relaxed)) {
-    }
-}
-
-inline void getMemoryBenchPrintCounterLine(
-    const char*    Prefix,
-    const char*    Name,
-    const uint64_t Calls,
-    const uint64_t TotalNs,
-    const uint64_t MaxNs) noexcept {
-    if (Calls == 0) {
-        return;
-    }
-
-    const double AvgNs   = static_cast<double>(TotalNs) / static_cast<double>(Calls);
-    const double TotalMs = static_cast<double>(TotalNs) / 1000000.0;
-    std::printf(
-                "[MEM-BENCH] %s %-30s calls=%llu total_ms=%.3f avg_ns=%.1f max_ns=%llu\n",
-                Prefix,
-                Name,
-                static_cast<unsigned long long>(Calls),
-                TotalMs,
-                AvgNs,
-                static_cast<unsigned long long>(MaxNs));
-}
-
-[[nodiscard]] inline const char *getMemoryBenchPointName(const EMemoryBenchPoint Point) noexcept {
-    switch (Point) {
-        case EMemoryBenchPoint::EngineAllocate:
-            return "engine.allocate";
-        case EMemoryBenchPoint::EngineDeallocate:
-            return "engine.deallocate";
-        case EMemoryBenchPoint::QuarantineEnqueue:
-            return "quarantine.enqueue";
-        case EMemoryBenchPoint::QuarantineDrain:
-            return "quarantine.drain";
-        case EMemoryBenchPoint::QuarantineReleaseEntry:
-            return "quarantine.release_entry";
-        case EMemoryBenchPoint::DedicatedCacheAcquireHit:
-            return "dedicated_cache.acquire_hit";
-        case EMemoryBenchPoint::DedicatedCacheAcquireMiss:
-            return "dedicated_cache.acquire_miss";
-        case EMemoryBenchPoint::DedicatedCacheRecycle:
-            return "dedicated_cache.recycle";
-        case EMemoryBenchPoint::ThreadCacheAllocate:
-            return "thread_cache.allocate";
-        case EMemoryBenchPoint::ThreadCacheDeallocate:
-            return "thread_cache.deallocate";
-        case EMemoryBenchPoint::ThreadCacheRefillDeferred:
-            return "thread_cache.refill_deferred";
-        case EMemoryBenchPoint::ThreadCacheSpillDeferred:
-            return "thread_cache.spill_deferred";
-        case EMemoryBenchPoint::ThreadCacheDrainDeferred:
-            return "thread_cache.drain_deferred";
-        case EMemoryBenchPoint::ThreadCacheTrimToBudget:
-            return "thread_cache.trim_to_budget";
-        case EMemoryBenchPoint::CentralPoolFetchBatch:
-            return "central_pool.fetch_batch";
-        case EMemoryBenchPoint::CentralPoolReturnBatch:
-            return "central_pool.return_batch";
-        case EMemoryBenchPoint::CentralSpanRegisterPages:
-            return "central_pool.register_span_pages";
-        case EMemoryBenchPoint::CentralSpanUnregisterPages:
-            return "central_pool.unregister_span_pages";
-        case EMemoryBenchPoint::PageAllocatorAcquireSpan:
-            return "page_allocator.acquire_span";
-        case EMemoryBenchPoint::PageAllocatorReleaseSpan:
-            return "page_allocator.release_span";
-        default:
-            return "unknown";
-    }
-}
-
-inline void memoryBenchPrintSummary() noexcept {
-    static std::mutex            PrintMutex;
-    std::unique_lock<std::mutex> Lock(PrintMutex, std::try_to_lock);
-    if (!Lock.owns_lock()) {
-        return;
-    }
-
-    auto &Counters          = getMemoryBenchCounters();
-    auto &ThreadCounters    = getMemoryBenchThreadGroupCounters();
-    auto &SizeClassCounters = getMemoryBenchSizeClassGroupCounters();
-    std::printf("[MEM-BENCH] -------- allocator timing summary --------\n");
-    for (size_t I = 0; I < Counters.size(); ++I) {
-        const uint64_t Calls = Counters[I].Calls.load(std::memory_order_relaxed);
-        if (Calls == 0) {
-            continue;
-        }
-
-        const uint64_t TotalNs = Counters[I].TotalNs.load(std::memory_order_relaxed);
-        const uint64_t MaxNs   = Counters[I].MaxNs.load(std::memory_order_relaxed);
-        getMemoryBenchPrintCounterLine(
-                                    "[all]",
-                                    getMemoryBenchPointName(static_cast<EMemoryBenchPoint>(I)),
-                                    Calls,
-                                    TotalNs,
-                                    MaxNs);
-
-        std::array<size_t, MemoryBenchPrintTopThreadGroups> TopThreadBuckets{};
-        TopThreadBuckets.fill(std::numeric_limits<size_t>::max());
-        for (size_t Rank = 0; Rank < TopThreadBuckets.size(); ++Rank) {
-            size_t   BestBucket = std::numeric_limits<size_t>::max();
-            uint64_t BestCalls  = 0;
-            for (size_t Bucket = 0; Bucket < MemoryBenchThreadGroupBucketCount; ++Bucket) {
-                bool AlreadySelected = false;
-                for (size_t Prev = 0; Prev < Rank; ++Prev) {
-                    if (TopThreadBuckets[Prev] == Bucket) {
-                        AlreadySelected = true;
-                        break;
-                    }
-                }
-
-                if (AlreadySelected) {
-                    continue;
-                }
-
-                const uint64_t BucketCalls =
-                    ThreadCounters[I][Bucket].Calls.load(std::memory_order_relaxed);
-                if (BucketCalls > BestCalls) {
-                    BestCalls  = BucketCalls;
-                    BestBucket = Bucket;
-                }
-            }
-
-            if (BestBucket == std::numeric_limits<size_t>::max() || BestCalls == 0) {
-                break;
-            }
-
-            TopThreadBuckets[Rank]      = BestBucket;
-            const auto &   Counter      = ThreadCounters[I][BestBucket];
-            const uint64_t GroupCalls   = Counter.Calls.load(std::memory_order_relaxed);
-            const uint64_t GroupTotalNs = Counter.TotalNs.load(std::memory_order_relaxed);
-            const uint64_t GroupMaxNs   = Counter.MaxNs.load(std::memory_order_relaxed);
-            const double   GroupAvgNs   = static_cast<double>(GroupTotalNs) / static_cast<double>(GroupCalls);
-            std::printf(
-                        "[MEM-BENCH] [thread-bucket] %-30s bucket=%llu calls=%llu total_ms=%.3f avg_ns=%.1f max_ns=%llu\n",
-                        getMemoryBenchPointName(static_cast<EMemoryBenchPoint>(I)),
-                        static_cast<unsigned long long>(BestBucket),
-                        static_cast<unsigned long long>(GroupCalls),
-                        static_cast<double>(GroupTotalNs) / 1000000.0,
-                        GroupAvgNs,
-                        static_cast<unsigned long long>(GroupMaxNs));
-        }
-
-        for (size_t SizeClass = 0; SizeClass < MemoryBenchSizeClassGroupBucketCount; ++SizeClass) {
-            const auto &   Counter    = SizeClassCounters[I][SizeClass];
-            const uint64_t GroupCalls = Counter.Calls.load(std::memory_order_relaxed);
-            if (GroupCalls == 0) {
-                continue;
-            }
-
-            const uint64_t GroupTotalNs = Counter.TotalNs.load(std::memory_order_relaxed);
-            const uint64_t GroupMaxNs   = Counter.MaxNs.load(std::memory_order_relaxed);
-            const double   GroupAvgNs   = static_cast<double>(GroupTotalNs) / static_cast<double>(GroupCalls);
-            std::printf(
-                        "[MEM-BENCH] [size-class] %-30s class=%llu calls=%llu total_ms=%.3f avg_ns=%.1f max_ns=%llu\n",
-                        getMemoryBenchPointName(static_cast<EMemoryBenchPoint>(I)),
-                        static_cast<unsigned long long>(SizeClass),
-                        static_cast<unsigned long long>(GroupCalls),
-                        static_cast<double>(GroupTotalNs) / 1000000.0,
-                        GroupAvgNs,
-                        static_cast<unsigned long long>(GroupMaxNs));
-        }
-    }
-    std::fflush(stdout);
-}
-
-inline void getMemoryBenchRecord(
-    const EMemoryBenchPoint Point,
-    const uint64_t         ElapsedNs,
-    const std::uint16_t    SizeClass = InvalidSizeClass) noexcept {
-    auto &       Counters          = getMemoryBenchCounters();
-    auto &       ThreadCounters    = getMemoryBenchThreadGroupCounters();
-    auto &       SizeClassCounters = getMemoryBenchSizeClassGroupCounters();
-    const size_t PointIndex        = getMemoryBenchPointIndex(Point);
-
-    getMemoryBenchUpdateCounter(Counters[PointIndex], ElapsedNs);
-    getMemoryBenchUpdateCounter(ThreadCounters[PointIndex][getMemoryBenchThreadBucketForCurrentThread()], ElapsedNs);
-    if (SizeClass < MemoryBenchSizeClassGroupBucketCount) {
-        getMemoryBenchUpdateCounter(SizeClassCounters[PointIndex][SizeClass], ElapsedNs);
-    }
-
-    // 摘要不在此打印：周期性打印会在随机分配线程上造成毫秒级卡顿,
-    // 且干扰多线程测量.改由 getMemoryBenchPrintSummary() 显式调用
-    // (线程退出 onThreadExit / 测试结束).
-}
-
-class MemoryBenchScope {
-public:
-    explicit MemoryBenchScope(
-        const EMemoryBenchPoint Point,
-        const std::uint16_t    SizeClass = InvalidSizeClass) noexcept
-        : Point(Point),
-          SizeClass(SizeClass),
-          StartNs(getTimestampNs()) {
-    }
-
-    ~MemoryBenchScope() noexcept {
-        getMemoryBenchRecord(Point, getTimestampNs() - StartNs, SizeClass);
-    }
-
-private:
-    EMemoryBenchPoint Point;
-    std::uint16_t    SizeClass = InvalidSizeClass;
-    uint64_t         StartNs   = 0;
-};
-#else
-class MemoryBenchScope {
-public:
-    constexpr explicit MemoryBenchScope(
-        const EMemoryBenchPoint,
-        const std::uint16_t = InvalidSizeClass) noexcept {
-    }
-};
-
-inline void memoryBenchPrintSummary() noexcept {
-}
-#endif
-} // namespace infra::mem
-
-
 namespace infra{
+
 struct LeakRecord {
     size_t          Size         = 0;
     size_t          Alignment    = 0;
@@ -373,6 +57,8 @@ public:
      * @brief 消费分配器事件并维护存活分配映射.
      * @param Event const MemoryEvent&  分配器管线发出的事件.
      * @usage 在需要泄漏跟踪时绑定此观测器.
+     * @note 必须在任何分配发生之前绑定; 中途绑定会使此前经 turbo 快路径
+     *       分配的块不在统计口径内, 释放时产生"未知指针".
      */
     void onMemoryEvent(const MemoryEvent &Event) {
         if (Event.Type == MemoryEventType::Allocate) {
@@ -481,30 +167,6 @@ struct MemoryStatisticsSnapshot {
     uint64_t UseAfterFreeCount    = 0;
     size_t   CurrentBytes         = 0;
     size_t   PeakBytes            = 0;
-};
-
-struct AllocatorRuntimeStatsSnapshot {
-    size_t DedicatedAllocationCount  = 0;
-    size_t DedicatedCacheBucketCount = 0;
-    size_t DedicatedCacheBytes       = 0;
-    size_t QuarantineEntryCount      = 0;
-    size_t QuarantineBytes           = 0;
-
-    size_t PageToSpanEntryCount = 0;
-
-    size_t SpanObjectPoolAllocated  = 0;
-    size_t SpanObjectPoolInUse      = 0;
-    double SpanObjectPoolUsageRatio = 0.0;
-
-    size_t RegionIndexRegionCount                = 0;
-    size_t RegionIndexEntryCount                 = 0;
-    size_t RegionIndexLevel1NodesUsed            = 0;
-    size_t RegionIndexLevel1NodesCapacity        = 0;
-    double RegionIndexLevel1UsageRatio           = 0.0;
-    size_t RegionIndexLevel2NodesUsed            = 0;
-    size_t RegionIndexLevel2NodesCapacity        = 0;
-    double RegionIndexLevel2UsageRatio           = 0.0;
-    size_t RegionIndexPoolExhaustionWarningCount = 0;
 };
 
 /**
@@ -942,7 +604,7 @@ private:
         }
     }
 
-    static void writeStatistics(const MemoryTrackerStatistics &Stats, FileWriter &Writer) {
+    static void writeStatistics(const MemoryTrackerStatistics &Stats, IFileWriter &Writer) {
         Writer.beginObject();
         Writer.writeKey("engineEventCount");
         Writer.writeUInt(Stats.EngineEventCount);
@@ -1027,7 +689,7 @@ private:
         Writer.endObject();
     }
 
-    static void writeIssues(const std::vector<MemoryIssueRecord> &Issues, FileWriter &Writer) {
+    static void writeIssues(const std::vector<MemoryIssueRecord> &Issues, IFileWriter &Writer) {
         Writer.beginArray();
         for (const MemoryIssueRecord &Issue: Issues) {
             Writer.beginObject();
@@ -1063,7 +725,7 @@ private:
 
     static void writeLiveAllocations(
         const std::vector<LiveAllocationRecord> &LiveAllocations,
-        FileWriter &                             Writer) {
+        IFileWriter &                             Writer) {
         Writer.beginArray();
         for (const LiveAllocationRecord &Record: LiveAllocations) {
             Writer.beginObject();
@@ -1107,7 +769,7 @@ private:
         Writer.endArray();
     }
 
-    static void writeTimeline(const std::vector<TraceRecord> &Timeline, FileWriter &Writer) {
+    static void writeTimeline(const std::vector<TraceRecord> &Timeline, IFileWriter &Writer) {
         Writer.beginArray();
         for (const TraceRecord &Record: Timeline) {
             Writer.beginObject();
@@ -1135,6 +797,12 @@ private:
     }
 };
 
+/**
+ * @brief 全局内存跟踪器: 时间线/统计/问题/存活分配.
+ * @note 2026-11-30 起按指针哈希分片(16 分片): 每分片独立 mutex + 映射 +
+ *       统计 + 时间线, 热路径只锁单个分片, 消除 debug 构建下多线程分配的
+ *       全局串行化. 报告读取时按分片聚合.
+ */
 class MemoryTracker {
 public:
     [[nodiscard]] static constexpr bool isCompiledEnabled() noexcept {
@@ -1147,11 +815,18 @@ public:
      *     - Event  const MemoryEvent&  分配器管线发出的事件.
      * @usage
      *     - 将一个跟踪器实例绑定到 AllocatorFacade 事件总线.
+     * @note 跟踪器自身在做记录/聚合期间(HookSuppressionScope 生效区间)
+     *       发生的嵌套分配事件被跳过: 全局 new 被替换后, 跟踪器内部容器
+     *       的分配会重入事件总线, 若不抑制将在持有分片互斥的情况下再次
+     *       尝试锁定分片造成自死锁.
      * @return
      *     - void
      */
     void onMemoryEvent(const MemoryEvent &Event) {
         if constexpr (isCompiledEnabled()) {
+            if (isTrackingSuppressedForCurrentThread()) {
+                return; // 跟踪器内部分配的自递归防护
+            }
             global().recordEngineEvent(Event);
         }
     }
@@ -1320,37 +995,29 @@ public:
     }
 
     static void setPayloadPreviewBytes(const size_t Bytes) {
-        std::lock_guard Lock(global().Mutex);
-        global().PayloadPreviewBytes = Bytes;
+        global().PayloadPreviewBytes.store(Bytes, std::memory_order_relaxed);
     }
 
     [[nodiscard]] static size_t getPayloadPreviewBytes() {
-        std::lock_guard Lock(global().Mutex);
-        return global().PayloadPreviewBytes;
+        return global().PayloadPreviewBytes.load(std::memory_order_relaxed);
     }
 
     static void setFreedHistoryLimit(const size_t Limit) {
-        std::lock_guard Lock(global().Mutex);
-        global().FreedHistoryLimit = std::max<size_t>(1, Limit);
-        global().trimFreedHistoryLocked();
+        // 分片化后历史上限是全局软限制: 写入原子, 各分片在自身下一次
+        // rememberFreedAllocationLocked 时执行裁剪.
+        global().FreedHistoryLimit.store(std::max<size_t>(1, Limit), std::memory_order_relaxed);
     }
 
     [[nodiscard]] static size_t getFreedHistoryLimit() {
-        std::lock_guard Lock(global().Mutex);
-        return global().FreedHistoryLimit;
+        return global().FreedHistoryLimit.load(std::memory_order_relaxed);
     }
 
     static void setMaxTimelineEntries(const size_t Limit) {
-        std::lock_guard Lock(global().Mutex);
-        global().MaxTimelineEntries = Limit;
-        while (global().Timeline.size() > global().MaxTimelineEntries) {
-            global().Timeline.pop_front();
-        }
+        global().MaxTimelineEntries.store(Limit, std::memory_order_relaxed);
     }
 
     [[nodiscard]] static size_t getMaxTimelineEntries() {
-        std::lock_guard Lock(global().Mutex);
-        return global().MaxTimelineEntries;
+        return global().MaxTimelineEntries.load(std::memory_order_relaxed);
     }
 
     /**
@@ -1394,19 +1061,61 @@ public:
      */
     [[nodiscard]] MemoryTrackerReport getReport() const {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(global().Mutex);
         MemoryTrackerReport  Report;
-        Report.Statistics = global().Statistics;
-        Report.Timeline.assign(global().Timeline.begin(), global().Timeline.end());
-        Report.Issues          = global().Issues;
-        Report.LiveAllocations = global().buildLiveAllocationSnapshotLocked();
+        Report.Statistics = getStatisticsImpl();
+
+        std::vector<TraceRecord> Timeline;
+        for (TrackerShard &Shard: global().Shards) {
+            std::lock_guard Lock(Shard.Mutex);
+            Timeline.insert(Timeline.end(), Shard.Timeline.begin(), Shard.Timeline.end());
+        }
+        std::stable_sort(
+                         Timeline.begin(),
+                         Timeline.end(),
+                         [](const TraceRecord &Left, const TraceRecord &Right) {
+                             return Left.TimestampUs < Right.TimestampUs;
+                         });
+        Report.Timeline = std::move(Timeline);
+
+        for (TrackerShard &Shard: global().Shards) {
+            std::lock_guard Lock(Shard.Mutex);
+            Report.Issues.insert(Report.Issues.end(), Shard.Issues.begin(), Shard.Issues.end());
+        }
+        std::stable_sort(
+                         Report.Issues.begin(),
+                         Report.Issues.end(),
+                         [](const MemoryIssueRecord &Left, const MemoryIssueRecord &Right) {
+                             return Left.TimestampNs < Right.TimestampNs;
+                         });
+
+        for (TrackerShard &Shard: global().Shards) {
+            std::lock_guard Lock(Shard.Mutex);
+            for (const auto &[Ptr, Allocation]: Shard.ActiveAllocations) {
+                LiveAllocationRecord Record;
+                Record.Operation       = Allocation.Operation;
+                Record.Address         = reinterpret_cast<std::uintptr_t>(Ptr);
+                Record.Size            = Allocation.Size;
+                Record.Alignment       = Allocation.Alignment;
+                Record.AllocationId    = Allocation.AllocationId;
+                Record.TimestampNs     = Allocation.TimestampNs;
+                Record.ThreadId        = Allocation.ThreadId;
+                Record.FrameIndex      = Allocation.FrameIndex;
+                Record.ResourceId      = Allocation.ResourceId;
+                Record.FromEngineEvent = Allocation.FromEngineEvent;
+                Record.FromThreadCache = Allocation.FromThreadCache;
+                Record.FromCentralPool = Allocation.FromCentralPool;
+                Record.FromOS          = Allocation.FromOS;
+                Record.LastPayload     = Allocation.LastPayload;
+                Report.LiveAllocations.push_back(std::move(Record));
+            }
+        }
+
         return Report;
     }
 
     [[nodiscard]] MemoryTrackerStatistics getStatistics() const {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(global().Mutex);
-        return global().Statistics;
+        return getStatisticsImpl();
     }
 
     /**
@@ -1420,23 +1129,31 @@ public:
      */
     [[nodiscard]] size_t getEventCount() const {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(global().Mutex);
-        return global().Timeline.size();
+        size_t               Count = 0;
+        for (TrackerShard &Shard: global().Shards) {
+            std::lock_guard Lock(Shard.Mutex);
+            Count += Shard.Timeline.size();
+        }
+        return Count;
     }
 
     void clear() {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(global().Mutex);
-        global().Timeline.clear();
-        global().Issues.clear();
-        global().ActiveAllocations.clear();
-        global().FreedAllocations.clear();
-        global().FreedOrder.clear();
-        global().Statistics        = {};
-        global().NextFreedSequence = 0;
+        for (TrackerShard &Shard: global().Shards) {
+            std::lock_guard Lock(Shard.Mutex);
+            Shard.Timeline.clear();
+            Shard.Issues.clear();
+            Shard.ActiveAllocations.clear();
+            Shard.FreedAllocations.clear();
+            Shard.FreedOrder.clear();
+            Shard.Statistics        = {};
+            Shard.NextFreedSequence = 0;
+        }
     }
 
 private:
+    static constexpr size_t ShardCount = 16;
+
     struct ActiveAllocation {
         EHookAllocationOp     Operation       = EHookAllocationOp::Unknown;
         size_t               Size            = 0;
@@ -1469,6 +1186,17 @@ private:
         uint64_t Sequence = 0;
     };
 
+    struct TrackerShard {
+        std::mutex                           Mutex;
+        std::unordered_map<void *, ActiveAllocation> ActiveAllocations;
+        std::unordered_map<void *, FreedAllocation>  FreedAllocations;
+        std::deque<FreedOrderEntry>                  FreedOrder;
+        std::deque<TraceRecord>                      Timeline;
+        std::vector<MemoryIssueRecord>               Issues;
+        MemoryTrackerStatistics                      Statistics;
+        uint64_t                                     NextFreedSequence = 0;
+    };
+
     [[nodiscard]] static int& getHookSuppressionDepth() noexcept {
         static thread_local int Depth = 0;
         return Depth;
@@ -1487,10 +1215,16 @@ private:
 
     MemoryTracker() = default;
 
-    static void updatePeak(size_t &Peak, const size_t Current) {
-        if (Current > Peak) {
-            Peak = Current;
+    [[nodiscard]] static size_t shardIndexFor(const void* Ptr) noexcept {
+        if (Ptr) {
+            const uintptr_t Address = reinterpret_cast<uintptr_t>(Ptr);
+            const size_t    Mixed   = static_cast<size_t>((Address >> 4) ^ (Address >> 16) ^ (Address >> 32));
+            return Mixed % ShardCount;
         }
+
+        thread_local const size_t ThreadHash =
+            static_cast<size_t>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+        return ThreadHash % ShardCount;
     }
 
     [[nodiscard]] static std::uint32_t threadIdFrom(const std::thread::id &Id) {
@@ -1557,6 +1291,63 @@ private:
         }
     }
 
+    [[nodiscard]] MemoryTrackerStatistics getStatisticsImpl() const {
+        MemoryTrackerStatistics Aggregated;
+        for (TrackerShard &Shard: global().Shards) {
+            std::lock_guard Lock(Shard.Mutex);
+            aggregateStatisticsInto(Aggregated, Shard.Statistics);
+        }
+        return Aggregated;
+    }
+
+    static void aggregateStatisticsInto(MemoryTrackerStatistics &Dst, const MemoryTrackerStatistics &Src) noexcept {
+        Dst.EngineEventCount += Src.EngineEventCount;
+        Dst.HookEventCount   += Src.HookEventCount;
+
+        Dst.AllocateCount        += Src.AllocateCount;
+        Dst.DeallocateCount      += Src.DeallocateCount;
+        Dst.ThreadCacheHitCount  += Src.ThreadCacheHitCount;
+        Dst.ThreadCacheMissCount += Src.ThreadCacheMissCount;
+        Dst.CentralFetchCount    += Src.CentralFetchCount;
+        Dst.CentralReturnCount   += Src.CentralReturnCount;
+        Dst.OsAllocateCount      += Src.OsAllocateCount;
+        Dst.OsReleaseCount       += Src.OsReleaseCount;
+        Dst.GuardCorruptionCount += Src.GuardCorruptionCount;
+        Dst.UseAfterFreeCount    += Src.UseAfterFreeCount;
+        Dst.ValidationErrorCount += Src.ValidationErrorCount;
+
+        Dst.HookAllocationCount        += Src.HookAllocationCount;
+        Dst.HookFreeCount              += Src.HookFreeCount;
+        Dst.HookReallocCount           += Src.HookReallocCount;
+        Dst.HookNullFreeCount          += Src.HookNullFreeCount;
+        Dst.HookAllocationFailureCount += Src.HookAllocationFailureCount;
+
+        Dst.HookNewCount           += Src.HookNewCount;
+        Dst.HookDeleteCount        += Src.HookDeleteCount;
+        Dst.HookNewArrayCount      += Src.HookNewArrayCount;
+        Dst.HookDeleteArrayCount   += Src.HookDeleteArrayCount;
+        Dst.HookMallocCount        += Src.HookMallocCount;
+        Dst.HookFreeFunctionCount  += Src.HookFreeFunctionCount;
+        Dst.HookCallocCount        += Src.HookCallocCount;
+        Dst.HookAlignedNewCount    += Src.HookAlignedNewCount;
+        Dst.HookAlignedDeleteCount += Src.HookAlignedDeleteCount;
+
+        Dst.DoubleAllocationCount       += Src.DoubleAllocationCount;
+        Dst.DoubleFreeCount             += Src.DoubleFreeCount;
+        Dst.InvalidFreeCount            += Src.InvalidFreeCount;
+        Dst.MismatchedFreeFunctionCount += Src.MismatchedFreeFunctionCount;
+        Dst.SizeMismatchCount           += Src.SizeMismatchCount;
+        Dst.AlignmentMismatchCount      += Src.AlignmentMismatchCount;
+        Dst.IssueCount                  += Src.IssueCount;
+
+        Dst.TotalAllocatedBytes += Src.TotalAllocatedBytes;
+        Dst.TotalFreedBytes     += Src.TotalFreedBytes;
+        Dst.CurrentLiveBytes    += Src.CurrentLiveBytes;
+        Dst.PeakLiveBytes       = std::max(Dst.PeakLiveBytes, Src.PeakLiveBytes);
+        Dst.CurrentLiveBlocks   += Src.CurrentLiveBlocks;
+        Dst.PeakLiveBlocks      = std::max(Dst.PeakLiveBlocks, Src.PeakLiveBlocks);
+    }
+
     [[nodiscard]] MemoryPayloadPreview capturePayloadPreview(const void* Ptr, const size_t Size) const {
         MemoryPayloadPreview Preview;
         Preview.OriginalBytes = Size;
@@ -1565,11 +1356,12 @@ private:
             return Preview;
         }
 
-        if (!Ptr || Size == 0 || PayloadPreviewBytes == 0) {
+        const size_t PreviewBytes = PayloadPreviewBytes.load(std::memory_order_relaxed);
+        if (!Ptr || Size == 0 || PreviewBytes == 0) {
             return Preview;
         }
 
-        const size_t CaptureBytes = std::min(Size, PayloadPreviewBytes);
+        const size_t CaptureBytes = std::min(Size, PreviewBytes);
         Preview.CapturedBytes     = CaptureBytes;
         const auto* Bytes         = static_cast<const uint8_t *>(Ptr);
 
@@ -1587,6 +1379,7 @@ private:
     }
 
     void appendTimelineLocked(
+        TrackerShard &       Shard,
         const std::string &  Name,
         const std::string &  Source,
         const uint64_t       TimestampNs,
@@ -1606,25 +1399,28 @@ private:
         Record.Alignment    = Alignment;
         Record.AllocationId = AllocationId;
         Record.ResourceId   = ResourceId;
-        if (MaxTimelineEntries == 0) {
+
+        const size_t Limit = MaxTimelineEntries.load(std::memory_order_relaxed);
+        if (Limit == 0) {
             return;
         }
-        Timeline.push_back(std::move(Record));
-        if (Timeline.size() > MaxTimelineEntries) {
-            Timeline.pop_front();
+        Shard.Timeline.push_back(std::move(Record));
+        if (Shard.Timeline.size() > Limit) {
+            Shard.Timeline.pop_front();
         }
     }
 
     void addIssueLocked(
-        const EMemoryIssueType       Type,
-        const EHookAllocationOp      Operation,
-        const std::uintptr_t        Address,
-        const size_t                Size,
-        const size_t                Alignment,
-        const std::string &         Message,
+        TrackerShard &             Shard,
+        const EMemoryIssueType     Type,
+        const EHookAllocationOp    Operation,
+        const std::uintptr_t       Address,
+        const size_t               Size,
+        const size_t               Alignment,
+        const std::string &        Message,
         const MemoryPayloadPreview &Payload,
-        const uint64_t              TimestampNs,
-        const std::uint32_t         ThreadId) {
+        const uint64_t             TimestampNs,
+        const std::uint32_t        ThreadId) {
         MemoryIssueRecord Issue;
         Issue.Type        = Type;
         Issue.Operation   = Operation;
@@ -1635,82 +1431,57 @@ private:
         Issue.ThreadId    = ThreadId;
         Issue.Message     = Message;
         Issue.Payload     = Payload;
-        Issues.push_back(std::move(Issue));
-        ++Statistics.IssueCount;
+        Shard.Issues.push_back(std::move(Issue));
+        ++Shard.Statistics.IssueCount;
     }
 
-    void rememberFreedAllocationLocked(void* Ptr, const FreedAllocation &Record) {
-        FreedAllocations[Ptr] = Record;
-        FreedOrder.push_back(FreedOrderEntry{Ptr, Record.Sequence});
-        trimFreedHistoryLocked();
+    void rememberFreedAllocationLocked(TrackerShard &Shard, void* Ptr, const FreedAllocation &Record) {
+        Shard.FreedAllocations[Ptr] = Record;
+        Shard.FreedOrder.push_back(FreedOrderEntry{Ptr, Record.Sequence});
+        trimFreedHistoryLocked(Shard);
     }
 
-    void trimFreedHistoryLocked() {
-        while (FreedOrder.size() > FreedHistoryLimit) {
-            const FreedOrderEntry Entry = FreedOrder.front();
-            FreedOrder.pop_front();
+    void trimFreedHistoryLocked(TrackerShard &Shard) {
+        const size_t Limit = FreedHistoryLimit.load(std::memory_order_relaxed);
+        while (Shard.FreedOrder.size() > Limit) {
+            const FreedOrderEntry Entry = Shard.FreedOrder.front();
+            Shard.FreedOrder.pop_front();
 
-            auto Iter = FreedAllocations.find(Entry.Ptr);
-            if (Iter != FreedAllocations.end() && Iter->second.Sequence == Entry.Sequence) {
-                FreedAllocations.erase(Iter);
+            auto Iter = Shard.FreedAllocations.find(Entry.Ptr);
+            if (Iter != Shard.FreedAllocations.end() && Iter->second.Sequence == Entry.Sequence) {
+                Shard.FreedAllocations.erase(Iter);
             }
         }
     }
 
-    [[nodiscard]] std::vector<LiveAllocationRecord> buildLiveAllocationSnapshotLocked() const {
-        std::vector<LiveAllocationRecord> Snapshot;
-        Snapshot.reserve(ActiveAllocations.size());
-
-        for (const auto &[Ptr, Allocation]: ActiveAllocations) {
-            LiveAllocationRecord Record;
-            Record.Operation       = Allocation.Operation;
-            Record.Address         = reinterpret_cast<std::uintptr_t>(Ptr);
-            Record.Size            = Allocation.Size;
-            Record.Alignment       = Allocation.Alignment;
-            Record.AllocationId    = Allocation.AllocationId;
-            Record.TimestampNs     = Allocation.TimestampNs;
-            Record.ThreadId        = Allocation.ThreadId;
-            Record.FrameIndex      = Allocation.FrameIndex;
-            Record.ResourceId      = Allocation.ResourceId;
-            Record.FromEngineEvent = Allocation.FromEngineEvent;
-            Record.FromThreadCache = Allocation.FromThreadCache;
-            Record.FromCentralPool = Allocation.FromCentralPool;
-            Record.FromOS          = Allocation.FromOS;
-            Record.LastPayload     = Allocation.LastPayload;
-            Snapshot.push_back(std::move(Record));
-        }
-
-        return Snapshot;
-    }
-
-    void updateHookOperationCountersLocked(const EHookAllocationOp Operation) {
+    void updateHookOperationCountersLocked(TrackerShard &Shard, const EHookAllocationOp Operation) {
         switch (Operation) {
             case EHookAllocationOp::New:
-                ++Statistics.HookNewCount;
+                ++Shard.Statistics.HookNewCount;
                 break;
             case EHookAllocationOp::Delete:
-                ++Statistics.HookDeleteCount;
+                ++Shard.Statistics.HookDeleteCount;
                 break;
             case EHookAllocationOp::NewArray:
-                ++Statistics.HookNewArrayCount;
+                ++Shard.Statistics.HookNewArrayCount;
                 break;
             case EHookAllocationOp::DeleteArray:
-                ++Statistics.HookDeleteArrayCount;
+                ++Shard.Statistics.HookDeleteArrayCount;
                 break;
             case EHookAllocationOp::Malloc:
-                ++Statistics.HookMallocCount;
+                ++Shard.Statistics.HookMallocCount;
                 break;
             case EHookAllocationOp::Free:
-                ++Statistics.HookFreeFunctionCount;
+                ++Shard.Statistics.HookFreeFunctionCount;
                 break;
             case EHookAllocationOp::Calloc:
-                ++Statistics.HookCallocCount;
+                ++Shard.Statistics.HookCallocCount;
                 break;
             case EHookAllocationOp::AlignedNew:
-                ++Statistics.HookAlignedNewCount;
+                ++Shard.Statistics.HookAlignedNewCount;
                 break;
             case EHookAllocationOp::AlignedDelete:
-                ++Statistics.HookAlignedDeleteCount;
+                ++Shard.Statistics.HookAlignedDeleteCount;
                 break;
             default:
                 break;
@@ -1720,168 +1491,173 @@ private:
     void recordEngineEvent(const MemoryEvent &Event) {
         // 守卫未启用时整个函数体被丢弃, 避免产生不可达代码告警.
         if constexpr (isCompiledEnabled()) {
-        HookSuppressionScope Scope;
-        std::lock_guard      Lock(Mutex);
-        ++Statistics.EngineEventCount;
+            HookSuppressionScope Scope;
+            TrackerShard &       Shard = Shards[shardIndexFor(Event.UserPtr)];
+            std::lock_guard      Lock(Shard.Mutex);
+            ++Shard.Statistics.EngineEventCount;
 
-        appendTimelineLocked(
-                             eventTypeName(Event.Type),
-                             "engine",
-                             Event.Timestamp,
-                             threadIdFrom(Event.ThreadId),
-                             reinterpret_cast<std::uintptr_t>(Event.UserPtr),
-                             Event.Size,
-                             Event.Alignment,
-                             Event.AllocationId,
-                             Event.ResourceId);
+            appendTimelineLocked(
+                                 Shard,
+                                 eventTypeName(Event.Type),
+                                 "engine",
+                                 Event.Timestamp,
+                                 threadIdFrom(Event.ThreadId),
+                                 reinterpret_cast<std::uintptr_t>(Event.UserPtr),
+                                 Event.Size,
+                                 Event.Alignment,
+                                 Event.AllocationId,
+                                 Event.ResourceId);
 
-        switch (Event.Type) {
-            case MemoryEventType::Allocate: {
-                ++Statistics.AllocateCount;
-                Statistics.TotalAllocatedBytes += Event.Size;
-                Statistics.CurrentLiveBytes    += Event.Size;
-                ++Statistics.CurrentLiveBlocks;
-                updatePeak(Statistics.PeakLiveBytes, Statistics.CurrentLiveBytes);
-                updatePeak(Statistics.PeakLiveBlocks, Statistics.CurrentLiveBlocks);
+            switch (Event.Type) {
+                case MemoryEventType::Allocate: {
+                    ++Shard.Statistics.AllocateCount;
+                    Shard.Statistics.TotalAllocatedBytes += Event.Size;
+                    Shard.Statistics.CurrentLiveBytes    += Event.Size;
+                    ++Shard.Statistics.CurrentLiveBlocks;
+                    updatePeak(Shard.Statistics.PeakLiveBytes, Shard.Statistics.CurrentLiveBytes);
+                    updatePeak(Shard.Statistics.PeakLiveBlocks, Shard.Statistics.CurrentLiveBlocks);
 
-                if (Event.FromOS) {
-                    ++Statistics.OsAllocateCount;
-                }
-
-                if (Event.UserPtr) {
-                    auto Existing = ActiveAllocations.find(Event.UserPtr);
-                    if (Existing != ActiveAllocations.end() && Existing->second.FromEngineEvent) {
-                        Existing->second.Size            = Event.Size;
-                        Existing->second.Alignment       = Event.Alignment;
-                        Existing->second.AllocationId    = Event.AllocationId;
-                        Existing->second.TimestampNs     = Event.Timestamp;
-                        Existing->second.ThreadId        = threadIdFrom(Event.ThreadId);
-                        Existing->second.FrameIndex      = Event.FrameIndex;
-                        Existing->second.ResourceId      = Event.ResourceId;
-                        Existing->second.FromThreadCache = Event.FromThreadCache;
-                        Existing->second.FromCentralPool = Event.FromCentralPool;
-                        Existing->second.FromOS          = Event.FromOS;
-                        FreedAllocations.erase(Event.UserPtr);
-                        break;
+                    if (Event.FromOS) {
+                        ++Shard.Statistics.OsAllocateCount;
                     }
 
-                    ActiveAllocation Allocation;
-                    Allocation.Operation             = EHookAllocationOp::Unknown;
-                    Allocation.Size                  = Event.Size;
-                    Allocation.Alignment             = Event.Alignment;
-                    Allocation.AllocationId          = Event.AllocationId;
-                    Allocation.TimestampNs           = Event.Timestamp;
-                    Allocation.ThreadId              = threadIdFrom(Event.ThreadId);
-                    Allocation.FrameIndex            = Event.FrameIndex;
-                    Allocation.ResourceId            = Event.ResourceId;
-                    Allocation.FromEngineEvent       = true;
-                    Allocation.FromThreadCache       = Event.FromThreadCache;
-                    Allocation.FromCentralPool       = Event.FromCentralPool;
-                    Allocation.FromOS                = Event.FromOS;
-                    ActiveAllocations[Event.UserPtr] = std::move(Allocation);
-                    FreedAllocations.erase(Event.UserPtr);
+                    if (Event.UserPtr) {
+                        auto Existing = Shard.ActiveAllocations.find(Event.UserPtr);
+                        if (Existing != Shard.ActiveAllocations.end() && Existing->second.FromEngineEvent) {
+                            Existing->second.Size            = Event.Size;
+                            Existing->second.Alignment       = Event.Alignment;
+                            Existing->second.AllocationId    = Event.AllocationId;
+                            Existing->second.TimestampNs     = Event.Timestamp;
+                            Existing->second.ThreadId        = threadIdFrom(Event.ThreadId);
+                            Existing->second.FrameIndex      = Event.FrameIndex;
+                            Existing->second.ResourceId      = Event.ResourceId;
+                            Existing->second.FromThreadCache = Event.FromThreadCache;
+                            Existing->second.FromCentralPool = Event.FromCentralPool;
+                            Existing->second.FromOS          = Event.FromOS;
+                            Shard.FreedAllocations.erase(Event.UserPtr);
+                            break;
+                        }
+
+                        ActiveAllocation Allocation;
+                        Allocation.Operation             = EHookAllocationOp::Unknown;
+                        Allocation.Size                  = Event.Size;
+                        Allocation.Alignment             = Event.Alignment;
+                        Allocation.AllocationId          = Event.AllocationId;
+                        Allocation.TimestampNs           = Event.Timestamp;
+                        Allocation.ThreadId              = threadIdFrom(Event.ThreadId);
+                        Allocation.FrameIndex            = Event.FrameIndex;
+                        Allocation.ResourceId            = Event.ResourceId;
+                        Allocation.FromEngineEvent       = true;
+                        Allocation.FromThreadCache       = Event.FromThreadCache;
+                        Allocation.FromCentralPool       = Event.FromCentralPool;
+                        Allocation.FromOS                = Event.FromOS;
+                        Shard.ActiveAllocations[Event.UserPtr] = std::move(Allocation);
+                        Shard.FreedAllocations.erase(Event.UserPtr);
+                    }
+                    break;
                 }
-                break;
+
+                case MemoryEventType::Deallocate: {
+                    size_t ReleasedSize = Event.Size;
+                    if (Event.UserPtr) {
+                        auto ActiveIter = Shard.ActiveAllocations.find(Event.UserPtr);
+                        if (ActiveIter != Shard.ActiveAllocations.end()) {
+                            ReleasedSize = ActiveIter->second.Size;
+
+                            FreedAllocation Freed;
+                            Freed.Sequence        = ++Shard.NextFreedSequence;
+                            Freed.FreedBy         = EHookAllocationOp::Unknown;
+                            Freed.Size            = ActiveIter->second.Size;
+                            Freed.Alignment       = ActiveIter->second.Alignment;
+                            Freed.TimestampNs     = Event.Timestamp;
+                            Freed.ThreadId        = threadIdFrom(Event.ThreadId);
+                            Freed.FromEngineEvent = true;
+                            rememberFreedAllocationLocked(Shard, Event.UserPtr, Freed);
+                            Shard.ActiveAllocations.erase(ActiveIter);
+                        }
+                        else {
+                            Shard.FreedAllocations.erase(Event.UserPtr);
+                        }
+                    }
+
+                    ++Shard.Statistics.DeallocateCount;
+                    Shard.Statistics.TotalFreedBytes += ReleasedSize;
+                    Shard.Statistics.CurrentLiveBytes = Shard.Statistics.CurrentLiveBytes >= ReleasedSize
+                                                            ? Shard.Statistics.CurrentLiveBytes - ReleasedSize
+                                                            : 0;
+                    if (Shard.Statistics.CurrentLiveBlocks > 0) {
+                        --Shard.Statistics.CurrentLiveBlocks;
+                    }
+                    if (Event.FromOS) {
+                        ++Shard.Statistics.OsReleaseCount;
+                    }
+                    break;
+                }
+
+                case MemoryEventType::ThreadCacheHit:
+                    ++Shard.Statistics.ThreadCacheHitCount;
+                    break;
+
+                case MemoryEventType::ThreadCacheMiss:
+                    ++Shard.Statistics.ThreadCacheMissCount;
+                    break;
+
+                case MemoryEventType::CentralFetch:
+                    ++Shard.Statistics.CentralFetchCount;
+                    break;
+
+                case MemoryEventType::CentralReturn:
+                    ++Shard.Statistics.CentralReturnCount;
+                    break;
+
+                case MemoryEventType::GuardCorruption:
+                    ++Shard.Statistics.GuardCorruptionCount;
+                    addIssueLocked(
+                                   Shard,
+                                   EMemoryIssueType::GuardCorruption,
+                                   EHookAllocationOp::Unknown,
+                                   reinterpret_cast<std::uintptr_t>(Event.UserPtr),
+                                   Event.Size,
+                                   Event.Alignment,
+                                   "Guard bytes were corrupted before deallocation.",
+                                   {},
+                                   Event.Timestamp,
+                                   threadIdFrom(Event.ThreadId));
+                    break;
+
+                case MemoryEventType::UseAfterFree:
+                    ++Shard.Statistics.UseAfterFreeCount;
+                    addIssueLocked(
+                                   Shard,
+                                   EMemoryIssueType::UseAfterFree,
+                                   EHookAllocationOp::Unknown,
+                                   reinterpret_cast<std::uintptr_t>(Event.UserPtr),
+                                   Event.Size,
+                                   Event.Alignment,
+                                   "Use-after-free detected from allocator quarantine validation.",
+                                   {},
+                                   Event.Timestamp,
+                                   threadIdFrom(Event.ThreadId));
+                    break;
+
+                case MemoryEventType::ValidationError:
+                    ++Shard.Statistics.ValidationErrorCount;
+                    addIssueLocked(
+                                   Shard,
+                                   EMemoryIssueType::ValidationError,
+                                   EHookAllocationOp::Unknown,
+                                   reinterpret_cast<std::uintptr_t>(Event.UserPtr),
+                                   Event.Size,
+                                   Event.Alignment,
+                                   "Allocator validation failed for request/deallocation metadata.",
+                                   {},
+                                   Event.Timestamp,
+                                   threadIdFrom(Event.ThreadId));
+                    break;
+
+                default:
+                    break;
             }
-
-            case MemoryEventType::Deallocate: {
-                size_t ReleasedSize = Event.Size;
-                if (Event.UserPtr) {
-                    auto ActiveIter = ActiveAllocations.find(Event.UserPtr);
-                    if (ActiveIter != ActiveAllocations.end()) {
-                        ReleasedSize = ActiveIter->second.Size;
-
-                        FreedAllocation Freed;
-                        Freed.Sequence        = ++NextFreedSequence;
-                        Freed.FreedBy         = EHookAllocationOp::Unknown;
-                        Freed.Size            = ActiveIter->second.Size;
-                        Freed.Alignment       = ActiveIter->second.Alignment;
-                        Freed.TimestampNs     = Event.Timestamp;
-                        Freed.ThreadId        = threadIdFrom(Event.ThreadId);
-                        Freed.FromEngineEvent = true;
-                        rememberFreedAllocationLocked(Event.UserPtr, Freed);
-                        ActiveAllocations.erase(ActiveIter);
-                    }
-                    else {
-                        FreedAllocations.erase(Event.UserPtr);
-                    }
-                }
-
-                ++Statistics.DeallocateCount;
-                Statistics.TotalFreedBytes  += ReleasedSize;
-                Statistics.CurrentLiveBytes = Statistics.CurrentLiveBytes >= ReleasedSize
-                                                  ? Statistics.CurrentLiveBytes - ReleasedSize
-                                                  : 0;
-                if (Statistics.CurrentLiveBlocks > 0) {
-                    --Statistics.CurrentLiveBlocks;
-                }
-                if (Event.FromOS) {
-                    ++Statistics.OsReleaseCount;
-                }
-                break;
-            }
-
-            case MemoryEventType::ThreadCacheHit:
-                ++Statistics.ThreadCacheHitCount;
-                break;
-
-            case MemoryEventType::ThreadCacheMiss:
-                ++Statistics.ThreadCacheMissCount;
-                break;
-
-            case MemoryEventType::CentralFetch:
-                ++Statistics.CentralFetchCount;
-                break;
-
-            case MemoryEventType::CentralReturn:
-                ++Statistics.CentralReturnCount;
-                break;
-
-            case MemoryEventType::GuardCorruption:
-                ++Statistics.GuardCorruptionCount;
-                addIssueLocked(
-                               EMemoryIssueType::GuardCorruption,
-                               EHookAllocationOp::Unknown,
-                               reinterpret_cast<std::uintptr_t>(Event.UserPtr),
-                               Event.Size,
-                               Event.Alignment,
-                               "Guard bytes were corrupted before deallocation.",
-                               {},
-                               Event.Timestamp,
-                               threadIdFrom(Event.ThreadId));
-                break;
-
-            case MemoryEventType::UseAfterFree:
-                ++Statistics.UseAfterFreeCount;
-                addIssueLocked(
-                               EMemoryIssueType::UseAfterFree,
-                               EHookAllocationOp::Unknown,
-                               reinterpret_cast<std::uintptr_t>(Event.UserPtr),
-                               Event.Size,
-                               Event.Alignment,
-                               "Use-after-free detected from allocator quarantine validation.",
-                               {},
-                               Event.Timestamp,
-                               threadIdFrom(Event.ThreadId));
-                break;
-
-            case MemoryEventType::ValidationError:
-                ++Statistics.ValidationErrorCount;
-                addIssueLocked(
-                               EMemoryIssueType::ValidationError,
-                               EHookAllocationOp::Unknown,
-                               reinterpret_cast<std::uintptr_t>(Event.UserPtr),
-                               Event.Size,
-                               Event.Alignment,
-                               "Allocator validation failed for request/deallocation metadata.",
-                               {},
-                               Event.Timestamp,
-                               threadIdFrom(Event.ThreadId));
-                break;
-
-            default:
-                break;
-        }
         }
     }
 
@@ -1892,7 +1668,8 @@ private:
         const size_t           Alignment,
         void*                  Caller) {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(Mutex);
+        TrackerShard &       Shard = Shards[shardIndexFor(Ptr)];
+        std::lock_guard      Lock(Shard.Mutex);
         if (!HookEnabled.load(std::memory_order_acquire)) {
             return;
         }
@@ -1900,11 +1677,12 @@ private:
         const uint64_t      Now = mem::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
 
-        ++Statistics.HookEventCount;
-        ++Statistics.HookAllocationCount;
-        updateHookOperationCountersLocked(Operation);
+        ++Shard.Statistics.HookEventCount;
+        ++Shard.Statistics.HookAllocationCount;
+        updateHookOperationCountersLocked(Shard, Operation);
 
         appendTimelineLocked(
+                             Shard,
                              hookOpName(Operation),
                              "hook",
                              Now,
@@ -1915,70 +1693,7 @@ private:
                              0,
                              0);
 
-        if (!Ptr) {
-            ++Statistics.HookAllocationFailureCount;
-            addIssueLocked(
-                           EMemoryIssueType::AllocationFailure,
-                           Operation,
-                           reinterpret_cast<std::uintptr_t>(Caller),
-                           Size,
-                           Alignment,
-                           "Hook allocation returned null pointer.",
-                           {},
-                           Now,
-                           Tid);
-            return;
-        }
-
-        auto Existing = ActiveAllocations.find(Ptr);
-        if (Existing != ActiveAllocations.end()) {
-            if (Existing->second.FromEngineEvent) {
-                if (Existing->second.Operation == EHookAllocationOp::Unknown) {
-                    Existing->second.Operation = Operation;
-                }
-                FreedAllocations.erase(Ptr);
-                (void) Caller;
-                return;
-            }
-
-            ++Statistics.DoubleAllocationCount;
-            addIssueLocked(
-                           EMemoryIssueType::DoubleAllocation,
-                           Operation,
-                           reinterpret_cast<std::uintptr_t>(Ptr),
-                           Size,
-                           Alignment,
-                           "Pointer was allocated again before being released.",
-                           {},
-                           Now,
-                           Tid);
-
-            Statistics.CurrentLiveBytes = Statistics.CurrentLiveBytes >= Existing->second.Size
-                                              ? Statistics.CurrentLiveBytes - Existing->second.Size
-                                              : 0;
-        }
-        else {
-            ++Statistics.CurrentLiveBlocks;
-            updatePeak(Statistics.PeakLiveBlocks, Statistics.CurrentLiveBlocks);
-        }
-
-        Statistics.TotalAllocatedBytes += Size;
-        Statistics.CurrentLiveBytes    += Size;
-        updatePeak(Statistics.PeakLiveBytes, Statistics.CurrentLiveBytes);
-
-        ActiveAllocation Allocation;
-        Allocation.Operation       = Operation;
-        Allocation.Size            = Size;
-        Allocation.Alignment       = Alignment;
-        Allocation.AllocationId    = 0;
-        Allocation.TimestampNs     = Now;
-        Allocation.ThreadId        = Tid;
-        Allocation.FrameIndex      = 0;
-        Allocation.ResourceId      = 0;
-        Allocation.FromEngineEvent = false;
-        ActiveAllocations[Ptr]     = std::move(Allocation);
-        FreedAllocations.erase(Ptr);
-        (void) Caller;
+        recordHookAllocationNoLock(Shard, Operation, Ptr, Size, Alignment, Now, Tid, Caller);
     }
 
     void recordHookFree(
@@ -1988,7 +1703,8 @@ private:
         const size_t           Alignment,
         void*                  Caller) {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(Mutex);
+        TrackerShard &       Shard = Shards[shardIndexFor(Ptr)];
+        std::lock_guard      Lock(Shard.Mutex);
         if (!HookEnabled.load(std::memory_order_acquire)) {
             return;
         }
@@ -1996,11 +1712,12 @@ private:
         const uint64_t      Now = mem::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
 
-        ++Statistics.HookEventCount;
-        ++Statistics.HookFreeCount;
-        updateHookOperationCountersLocked(Operation);
+        ++Shard.Statistics.HookEventCount;
+        ++Shard.Statistics.HookFreeCount;
+        updateHookOperationCountersLocked(Shard, Operation);
 
         appendTimelineLocked(
+                             Shard,
                              hookOpName(Operation),
                              "hook",
                              Now,
@@ -2011,12 +1728,11 @@ private:
                              0,
                              0);
 
-        recordHookFreeNoLock(Operation, Ptr, Size, Alignment, Caller, Now, Tid);
+        recordHookFreeNoLock(Shard, Operation, Ptr, Size, Alignment, Caller, Now, Tid);
     }
 
     void recordHookReallocate(void* OldPtr, void* NewPtr, const size_t NewSize, void* Caller) {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(Mutex);
         if (!HookEnabled.load(std::memory_order_acquire)) {
             return;
         }
@@ -2024,28 +1740,39 @@ private:
         const uint64_t      Now = mem::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
 
-        ++Statistics.HookEventCount;
-        ++Statistics.HookReallocCount;
-        updateHookOperationCountersLocked(EHookAllocationOp::Realloc);
+        // 分片化: 新旧指针可能落在不同分片, 各自加锁处理, 避免跨分片持锁.
+        {
+            TrackerShard &  Shard = Shards[shardIndexFor(NewPtr)];
+            std::lock_guard Lock(Shard.Mutex);
+            ++Shard.Statistics.HookEventCount;
+            ++Shard.Statistics.HookReallocCount;
+            updateHookOperationCountersLocked(Shard, EHookAllocationOp::Realloc);
 
-        appendTimelineLocked(
-                             hookOpName(EHookAllocationOp::Realloc),
-                             "hook",
-                             Now,
-                             Tid,
-                             reinterpret_cast<std::uintptr_t>(NewPtr),
-                             NewSize,
-                             MemoryTrackerUnknownSize,
-                             0,
-                             0);
+            appendTimelineLocked(
+                                 Shard,
+                                 hookOpName(EHookAllocationOp::Realloc),
+                                 "hook",
+                                 Now,
+                                 Tid,
+                                 reinterpret_cast<std::uintptr_t>(NewPtr),
+                                 NewSize,
+                                 MemoryTrackerUnknownSize,
+                                 0,
+                                 0);
+        }
 
         if (OldPtr == nullptr) {
             if (NewPtr) {
-                recordHookAllocationNoLock(EHookAllocationOp::Realloc, NewPtr, NewSize, MemoryTrackerUnknownSize);
+                TrackerShard &  Shard = Shards[shardIndexFor(NewPtr)];
+                std::lock_guard Lock(Shard.Mutex);
+                recordHookAllocationNoLock(Shard, EHookAllocationOp::Realloc, NewPtr, NewSize, MemoryTrackerUnknownSize, Now, Tid, Caller);
             }
             else {
-                ++Statistics.HookAllocationFailureCount;
+                TrackerShard &  Shard = Shards[shardIndexFor(nullptr)];
+                std::lock_guard Lock(Shard.Mutex);
+                ++Shard.Statistics.HookAllocationFailureCount;
                 addIssueLocked(
+                               Shard,
                                EMemoryIssueType::ReallocFailure,
                                EHookAllocationOp::Realloc,
                                reinterpret_cast<std::uintptr_t>(Caller),
@@ -2060,8 +1787,11 @@ private:
         }
 
         if (NewPtr == nullptr) {
-            ++Statistics.HookAllocationFailureCount;
+            TrackerShard &  Shard = Shards[shardIndexFor(OldPtr)];
+            std::lock_guard Lock(Shard.Mutex);
+            ++Shard.Statistics.HookAllocationFailureCount;
             addIssueLocked(
+                           Shard,
                            EMemoryIssueType::ReallocFailure,
                            EHookAllocationOp::Realloc,
                            reinterpret_cast<std::uintptr_t>(OldPtr),
@@ -2075,10 +1805,13 @@ private:
         }
 
         if (OldPtr == NewPtr) {
-            auto const Iter = ActiveAllocations.find(OldPtr);
-            if (Iter == ActiveAllocations.end()) {
-                ++Statistics.InvalidFreeCount;
+            TrackerShard &  Shard = Shards[shardIndexFor(OldPtr)];
+            std::lock_guard Lock(Shard.Mutex);
+            auto const Iter = Shard.ActiveAllocations.find(OldPtr);
+            if (Iter == Shard.ActiveAllocations.end()) {
+                ++Shard.Statistics.InvalidFreeCount;
                 addIssueLocked(
+                               Shard,
                                EMemoryIssueType::InvalidFree,
                                EHookAllocationOp::Realloc,
                                reinterpret_cast<std::uintptr_t>(OldPtr),
@@ -2103,30 +1836,39 @@ private:
 
             if (NewSize >= OldSize) {
                 const size_t Delta             = NewSize - OldSize;
-                Statistics.TotalAllocatedBytes += Delta;
-                Statistics.CurrentLiveBytes    += Delta;
-                updatePeak(Statistics.PeakLiveBytes, Statistics.CurrentLiveBytes);
+                Shard.Statistics.TotalAllocatedBytes += Delta;
+                Shard.Statistics.CurrentLiveBytes    += Delta;
+                updatePeak(Shard.Statistics.PeakLiveBytes, Shard.Statistics.CurrentLiveBytes);
             }
             else {
                 const size_t Delta          = OldSize - NewSize;
-                Statistics.TotalFreedBytes  += Delta;
-                Statistics.CurrentLiveBytes = Statistics.CurrentLiveBytes >= Delta
-                                                  ? Statistics.CurrentLiveBytes - Delta
-                                                  : 0;
+                Shard.Statistics.TotalFreedBytes += Delta;
+                Shard.Statistics.CurrentLiveBytes = Shard.Statistics.CurrentLiveBytes >= Delta
+                                                        ? Shard.Statistics.CurrentLiveBytes - Delta
+                                                        : 0;
             }
 
             return;
         }
 
-        recordHookFreeNoLock(
-                             EHookAllocationOp::Free,
-                             OldPtr,
-                             MemoryTrackerUnknownSize,
-                             MemoryTrackerUnknownSize,
-                             Caller,
-                             Now,
-                             Tid);
-        recordHookAllocationNoLock(EHookAllocationOp::Realloc, NewPtr, NewSize, MemoryTrackerUnknownSize);
+        {
+            TrackerShard &  Shard = Shards[shardIndexFor(OldPtr)];
+            std::lock_guard Lock(Shard.Mutex);
+            recordHookFreeNoLock(
+                                 Shard,
+                                 EHookAllocationOp::Free,
+                                 OldPtr,
+                                 MemoryTrackerUnknownSize,
+                                 MemoryTrackerUnknownSize,
+                                 Caller,
+                                 Now,
+                                 Tid);
+        }
+        {
+            TrackerShard &  Shard = Shards[shardIndexFor(NewPtr)];
+            std::lock_guard Lock(Shard.Mutex);
+            recordHookAllocationNoLock(Shard, EHookAllocationOp::Realloc, NewPtr, NewSize, MemoryTrackerUnknownSize, Now, Tid, Caller);
+        }
     }
 
     void recordHookAllocationFailure(
@@ -2135,16 +1877,18 @@ private:
         const size_t           Alignment,
         void*                  Caller) {
         HookSuppressionScope Scope;
-        std::lock_guard      Lock(Mutex);
+        TrackerShard &       Shard = Shards[shardIndexFor(nullptr)];
+        std::lock_guard      Lock(Shard.Mutex);
         if (!HookEnabled.load(std::memory_order_acquire)) {
             return;
         }
 
         const uint64_t      Now = mem::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
-        ++Statistics.HookEventCount;
-        ++Statistics.HookAllocationFailureCount;
+        ++Shard.Statistics.HookEventCount;
+        ++Shard.Statistics.HookAllocationFailureCount;
         appendTimelineLocked(
+                             Shard,
                              hookOpName(Operation),
                              "hook",
                              Now,
@@ -2155,6 +1899,7 @@ private:
                              0,
                              0);
         addIssueLocked(
+                       Shard,
                        EMemoryIssueType::AllocationFailure,
                        Operation,
                        reinterpret_cast<std::uintptr_t>(Caller),
@@ -2167,27 +1912,33 @@ private:
     }
 
     void recordHookAllocationNoLock(
+        TrackerShard &          Shard,
         const EHookAllocationOp Operation,
         void*                  Ptr,
         const size_t           Size,
-        const size_t           Alignment) {
+        const size_t           Alignment,
+        const uint64_t         TimestampNs,
+        const std::uint32_t    ThreadId,
+        void*                  Caller) {
         if (!Ptr) {
-            ++Statistics.HookAllocationFailureCount;
+            ++Shard.Statistics.HookAllocationFailureCount;
             return;
         }
 
-        auto Existing = ActiveAllocations.find(Ptr);
-        if (Existing != ActiveAllocations.end()) {
+        auto Existing = Shard.ActiveAllocations.find(Ptr);
+        if (Existing != Shard.ActiveAllocations.end()) {
             if (Existing->second.FromEngineEvent) {
                 if (Existing->second.Operation == EHookAllocationOp::Unknown) {
                     Existing->second.Operation = Operation;
                 }
-                FreedAllocations.erase(Ptr);
+                Shard.FreedAllocations.erase(Ptr);
+                (void) Caller;
                 return;
             }
 
-            ++Statistics.DoubleAllocationCount;
+            ++Shard.Statistics.DoubleAllocationCount;
             addIssueLocked(
+                           Shard,
                            EMemoryIssueType::DoubleAllocation,
                            Operation,
                            reinterpret_cast<std::uintptr_t>(Ptr),
@@ -2195,34 +1946,38 @@ private:
                            Alignment,
                            "Pointer was allocated again before being released.",
                            {},
-                           mem::getTimestampNs(),
-                           currentThreadId());
-            Statistics.CurrentLiveBytes = Statistics.CurrentLiveBytes >= Existing->second.Size
-                                              ? Statistics.CurrentLiveBytes - Existing->second.Size
-                                              : 0;
+                           TimestampNs,
+                           ThreadId);
+            Shard.Statistics.CurrentLiveBytes = Shard.Statistics.CurrentLiveBytes >= Existing->second.Size
+                                                    ? Shard.Statistics.CurrentLiveBytes - Existing->second.Size
+                                                    : 0;
         }
         else {
-            ++Statistics.CurrentLiveBlocks;
-            updatePeak(Statistics.PeakLiveBlocks, Statistics.CurrentLiveBlocks);
+            ++Shard.Statistics.CurrentLiveBlocks;
+            updatePeak(Shard.Statistics.PeakLiveBlocks, Shard.Statistics.CurrentLiveBlocks);
         }
 
-        Statistics.TotalAllocatedBytes += Size;
-        Statistics.CurrentLiveBytes    += Size;
-        updatePeak(Statistics.PeakLiveBytes, Statistics.CurrentLiveBytes);
+        Shard.Statistics.TotalAllocatedBytes += Size;
+        Shard.Statistics.CurrentLiveBytes    += Size;
+        updatePeak(Shard.Statistics.PeakLiveBytes, Shard.Statistics.CurrentLiveBytes);
 
         ActiveAllocation Allocation;
         Allocation.Operation       = Operation;
         Allocation.Size            = Size;
         Allocation.Alignment       = Alignment;
         Allocation.AllocationId    = 0;
-        Allocation.TimestampNs     = mem::getTimestampNs();
-        Allocation.ThreadId        = currentThreadId();
+        Allocation.TimestampNs     = TimestampNs;
+        Allocation.ThreadId        = ThreadId;
+        Allocation.FrameIndex      = 0;
+        Allocation.ResourceId      = 0;
         Allocation.FromEngineEvent = false;
-        ActiveAllocations[Ptr]     = std::move(Allocation);
-        FreedAllocations.erase(Ptr);
+        Shard.ActiveAllocations[Ptr] = std::move(Allocation);
+        Shard.FreedAllocations.erase(Ptr);
+        (void) Caller;
     }
 
     void recordHookFreeNoLock(
+        TrackerShard &          Shard,
         const EHookAllocationOp Operation,
         void*                  Ptr,
         const size_t           Size,
@@ -2231,21 +1986,22 @@ private:
         const uint64_t         TimestampNs,
         const std::uint32_t    ThreadId) {
         if (!Ptr) {
-            ++Statistics.HookNullFreeCount;
+            ++Shard.Statistics.HookNullFreeCount;
             return;
         }
 
-        auto ActiveIter = ActiveAllocations.find(Ptr);
-        if (ActiveIter == ActiveAllocations.end()) {
-            auto FreedIter = FreedAllocations.find(Ptr);
-            if (FreedIter != FreedAllocations.end()) {
+        auto ActiveIter = Shard.ActiveAllocations.find(Ptr);
+        if (ActiveIter == Shard.ActiveAllocations.end()) {
+            auto FreedIter = Shard.FreedAllocations.find(Ptr);
+            if (FreedIter != Shard.FreedAllocations.end()) {
                 if (FreedIter->second.FromEngineEvent) {
                     FreedIter->second.FromEngineEvent = false;
                     return;
                 }
 
-                ++Statistics.DoubleFreeCount;
+                ++Shard.Statistics.DoubleFreeCount;
                 addIssueLocked(
+                               Shard,
                                EMemoryIssueType::DoubleFree,
                                Operation,
                                reinterpret_cast<std::uintptr_t>(Ptr),
@@ -2257,8 +2013,9 @@ private:
                                ThreadId);
             }
             else {
-                ++Statistics.InvalidFreeCount;
+                ++Shard.Statistics.InvalidFreeCount;
                 addIssueLocked(
+                               Shard,
                                EMemoryIssueType::InvalidFree,
                                Operation,
                                reinterpret_cast<std::uintptr_t>(Ptr),
@@ -2279,8 +2036,9 @@ private:
 
         const EHookAllocationOp Expected = expectedFreeOperation(Active.Operation);
         if (Expected != EHookAllocationOp::Unknown && Expected != Operation) {
-            ++Statistics.MismatchedFreeFunctionCount;
+            ++Shard.Statistics.MismatchedFreeFunctionCount;
             addIssueLocked(
+                           Shard,
                            EMemoryIssueType::MismatchedFreeFunction,
                            Operation,
                            reinterpret_cast<std::uintptr_t>(Ptr),
@@ -2293,8 +2051,9 @@ private:
         }
 
         if (Size != MemoryTrackerUnknownSize && Active.Size != 0 && Size != Active.Size) {
-            ++Statistics.SizeMismatchCount;
+            ++Shard.Statistics.SizeMismatchCount;
             addIssueLocked(
+                           Shard,
                            EMemoryIssueType::SizeMismatch,
                            Operation,
                            reinterpret_cast<std::uintptr_t>(Ptr),
@@ -2309,8 +2068,9 @@ private:
         if (Alignment != MemoryTrackerUnknownSize &&
             Active.Alignment != MemoryTrackerUnknownSize &&
             Alignment != Active.Alignment) {
-            ++Statistics.AlignmentMismatchCount;
+            ++Shard.Statistics.AlignmentMismatchCount;
             addIssueLocked(
+                           Shard,
                            EMemoryIssueType::AlignmentMismatch,
                            Operation,
                            reinterpret_cast<std::uintptr_t>(Ptr),
@@ -2323,16 +2083,16 @@ private:
         }
 
         MemoryPayloadPreview Payload = capturePayloadPreview(Ptr, Active.Size);
-        Statistics.TotalFreedBytes   += Active.Size;
-        Statistics.CurrentLiveBytes  = Statistics.CurrentLiveBytes >= Active.Size
-                                           ? Statistics.CurrentLiveBytes - Active.Size
-                                           : 0;
-        if (Statistics.CurrentLiveBlocks > 0) {
-            --Statistics.CurrentLiveBlocks;
+        Shard.Statistics.TotalFreedBytes += Active.Size;
+        Shard.Statistics.CurrentLiveBytes = Shard.Statistics.CurrentLiveBytes >= Active.Size
+                                                ? Shard.Statistics.CurrentLiveBytes - Active.Size
+                                                : 0;
+        if (Shard.Statistics.CurrentLiveBlocks > 0) {
+            --Shard.Statistics.CurrentLiveBlocks;
         }
 
         FreedAllocation Freed;
-        Freed.Sequence        = ++NextFreedSequence;
+        Freed.Sequence        = ++Shard.NextFreedSequence;
         Freed.FreedBy         = Operation;
         Freed.Size            = Active.Size;
         Freed.Alignment       = Active.Alignment;
@@ -2340,25 +2100,24 @@ private:
         Freed.ThreadId        = ThreadId;
         Freed.FromEngineEvent = false;
         Freed.Payload         = Payload;
-        rememberFreedAllocationLocked(Ptr, Freed);
+        rememberFreedAllocationLocked(Shard, Ptr, Freed);
 
-        ActiveAllocations.erase(ActiveIter);
+        Shard.ActiveAllocations.erase(ActiveIter);
         (void) Caller;
     }
 
-    mutable std::mutex                           Mutex;
-    std::unordered_map<void *, ActiveAllocation> ActiveAllocations;
-    std::unordered_map<void *, FreedAllocation>  FreedAllocations;
-    std::deque<FreedOrderEntry>                  FreedOrder;
-    std::deque<TraceRecord>                      Timeline;
-    std::vector<MemoryIssueRecord>               Issues;
-    MemoryTrackerStatistics                      Statistics;
+    static void updatePeak(size_t &Peak, const size_t Current) {
+        if (Current > Peak) {
+            Peak = Current;
+        }
+    }
 
-    size_t            PayloadPreviewBytes = 32;
-    size_t            FreedHistoryLimit   = 8192;
-    size_t            MaxTimelineEntries  = MemoryTrackerDefaultMaxTimelineEntries;
-    uint64_t          NextFreedSequence   = 0;
-    std::atomic<bool> HookEnabled{false};
+    std::array<TrackerShard, ShardCount> Shards = {};
+
+    std::atomic<size_t> PayloadPreviewBytes = 32;
+    std::atomic<size_t> FreedHistoryLimit   = 8192;
+    std::atomic<size_t> MaxTimelineEntries  = MemoryTrackerDefaultMaxTimelineEntries;
+    std::atomic<bool>   HookEnabled{false};
 };
 } // namespace infra
 

@@ -152,7 +152,16 @@ public:
         }
 
         if (!Slot.Cache) {
-            Slot.Cache = new ThreadCache(*CentralPool, *Config);
+            // 自举安全: 缓存对象来自 BootstrapArena(单调内存, 不走全局
+            // operator new)。全局 new 被本模块覆盖后, 若仍用 new 创建缓存
+            // 将形成"创建线程缓存 → 分配器 → 创建线程缓存"的无限递归.
+            void* Mem = BootstrapArena::self().allocate(
+                sizeof(ThreadCache), alignof(ThreadCache));
+            if (!Mem) {
+                assert(false && "BootstrapArena exhausted while creating ThreadCache");
+                std::abort();
+            }
+            Slot.Cache = new (Mem) ThreadCache(*CentralPool, *Config);
         }
 
         return *Slot.Cache;
@@ -186,6 +195,13 @@ public:
         }
     }
 
+    /**
+     * @brief 链接锚点: Slot 的 TLS 定义位于 ThreadCache.cpp, 静态库链接时
+     *        若没有强引用, 该对象文件不会被拉入, 头文件内联函数对 Slot 的
+     *        TLS 访问器引用将悬空(崩溃). 引擎构造时调用本函数强制链接.
+     */
+    static void ensureLinked() noexcept;
+
 private:
     static void recycleCurrentCache() noexcept {
         if (!Slot.Cache) {
@@ -211,6 +227,8 @@ private:
     static std::atomic<const AllocatorConfig *> ConfigRef;
     static SpinLock                             RecycleLock;
     static ThreadCache*                         RecycleList;
+    // TLS 槽位: 带非平凡析构(线程退出时回收缓存), 定义位于 ThreadCache.cpp
+    // (inline thread_local 类成员在 macOS 链接器下会产生重复 TLS 包装符号).
     static thread_local ThreadLocalSlot         Slot;
 };
 
@@ -218,7 +236,6 @@ inline std::atomic<CentralPool *>                        ThreadCacheRegistry::Ce
 inline std::atomic<const AllocatorConfig *>              ThreadCacheRegistry::ConfigRef      = nullptr;
 inline SpinLock                                          ThreadCacheRegistry::RecycleLock    = {};
 inline ThreadCache*                                      ThreadCacheRegistry::RecycleList    = nullptr;
-inline thread_local ThreadCacheRegistry::ThreadLocalSlot ThreadCacheRegistry::Slot           = {};
 } // namespace infra::mem
 
 

@@ -14,6 +14,16 @@ add_library(InfraMemory STATIC
     detail/MemoryVisibility.cpp
 )
 
+# 用引擎分配器替换全局 operator new/delete(含对齐与 nothrow 变体)。
+# 分配器元数据全部来自 BootstrapArena, 覆盖后无自递归; 关闭该选项时
+# 覆盖层不编译, 程序沿用运行库默认实现.
+option(PICTOR_MEM_OVERRIDE_GLOBAL_NEW "Replace global operator new/delete with the engine allocator" ON)
+
+if(PICTOR_MEM_OVERRIDE_GLOBAL_NEW)
+    target_sources(InfraMemory PRIVATE detail/StandardNewDelete.cpp)
+    target_compile_definitions(InfraMemory PUBLIC INFRA_MEM_OVERRIDE_GLOBAL_NEW=1)
+endif()
+
 # Expose the src root so consumers include headers with the "infra/" prefix,
 # e.g. #include <infra/memory/MemoryAllocator.hpp>.
 target_include_directories(InfraMemory PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)

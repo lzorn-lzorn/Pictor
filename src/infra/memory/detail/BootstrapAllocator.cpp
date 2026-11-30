@@ -15,7 +15,9 @@ void *BootstrapArena::allocate(size_t Size, size_t Alignment) noexcept {
 
     for (int Retry = 0; Retry < MaxRetries; ++Retry) {
         if (Chunk* Current = CurrentChunk.load(std::memory_order_acquire)) [[likely]] {
-            if (size_t Cur = Current->Offset.load(std::memory_order_relaxed); Cur + Aligned <= Current->Capacity) {
+            size_t Cur = Current->Offset.load(std::memory_order_relaxed);
+            // 溢出防护: 减法形式比较, 避免 Cur + Aligned 回绕误判可用.
+            if (Aligned <= Current->Capacity && Cur <= Current->Capacity - Aligned) {
                 // 快路径：无锁 CAS 抢占块内空间
                 if (Current->Offset.compare_exchange_weak(
                                                           Cur,

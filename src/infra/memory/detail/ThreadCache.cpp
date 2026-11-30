@@ -4,8 +4,15 @@
 
 #include <infra/memory/detail/ThreadCache.hpp>
 
+#include <infra/memory/detail/MemoryBench.hpp>
+
 namespace infra::mem
 {
+
+thread_local ThreadCacheRegistry::ThreadLocalSlot ThreadCacheRegistry::Slot = {};
+
+void ThreadCacheRegistry::ensureLinked() noexcept {
+}
 
 ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorConfig &Config)
     : CentralPool(&CentralPool),

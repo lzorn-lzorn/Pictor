@@ -6,7 +6,6 @@
 #include <infra/memory/detail/VirtualMemory.hpp>
 #include <infra/memory/detail/BootstrapAllocator.hpp>
 #include <infra/memory/detail/RadixTreeMap.hpp>
-#include <infra/memory/detail/MemoryVisibility.hpp>
 
 namespace infra::mem{
 /**
@@ -83,10 +82,14 @@ public:
 
     /**
      * @brief 归还 span（进入 FreeSpanCache，懒提交下按采样 decommit）。
-     * @param Span 之前由 acquireSpan 返回的 span
+     * @param Span 之前由 acquireSpan 返回的 span.
+     * @note 属主 region 经 Span.OwnerRegion 直连(由 acquireSpan 写入),
+     *       不再依赖 RegionIndex 反查: 索引容量耗尽时页分配仍可正常工作.
+     *       本函数 noexcept: 空闲集合插入失败(arena 耗尽)时降级为
+     *       decommit + 放弃合并, 绝不穿透分配器 noexcept 释放链.
      * @return void
      */
-    void releaseSpan(const PageSpan &Span);
+    void releaseSpan(const PageSpan &Span) noexcept;
 
 private:
     [[nodiscard]] static double toUsageRatio(size_t Used, size_t Capacity) noexcept;

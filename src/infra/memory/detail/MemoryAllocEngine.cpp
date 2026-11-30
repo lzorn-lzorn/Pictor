@@ -8,10 +8,25 @@
 
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
 
+#include <infra/memory/MemoryAllocator.hpp>
+
 #include <memory>
 #include <new>
 
 namespace infra::mem{
+
+#if INFRA_MEM_OVERRIDE_GLOBAL_NEW
+void EnsureStandardNewDeleteLinked();
+#endif
+
+namespace {
+// 配置互斥: 关闭 configureBeforeFirstUse 与首次 Self() 构造之间的窄竞态窗口
+// (此前 configure 直接写全局配置, 与构造线程的读取构成数据竞争).
+std::mutex &getConfigMutex() noexcept {
+    static std::mutex ConfigMutex;
+    return ConfigMutex;
+}
+} // namespace
 
 MemoryAllocatorEngine::MemoryAllocatorEngine(const AllocatorConfig &InConfig)
     : Config(InConfig),
@@ -20,6 +35,8 @@ MemoryAllocatorEngine::MemoryAllocatorEngine(const AllocatorConfig &InConfig)
       ActiveDedicatedShardCount(determineShardCount(MaxDedicatedShardCount)),
       ActiveQuarantineShardCount(determineShardCount(MaxQuarantineShardCount)) {
     ThreadCacheRegistry::bind(CentralPool, Config);
+    // 链接锚点: 保证 ThreadCache.cpp.o(含 Slot 的 TLS 定义)被拉入静态库链接.
+    ThreadCacheRegistry::ensureLinked();
     // OS 层慢路径事件(Reserve/Commit/Decommit/Release)接入总线
     VirtualMemory::bindEventBus(&EventBus);
 }
@@ -31,20 +48,46 @@ MemoryAllocatorEngine::~MemoryAllocatorEngine() {
 MemoryAllocatorEngine &MemoryAllocatorEngine::Self() {
     // 构造一次性完成；SelfConstructed 只在首次构造时置位，避免在每次
     // allocate/deallocate 热路径上对共享原子做 release 写造成缓存行失效.
+    //
+    // 自举安全: 引擎实例放置于静态存储(placement new), 不走全局 operator
+    // new —— 全局 new 被本模块覆盖后, 若仍用 new 构造引擎将发生
+    // "函数内静态对象初始化递归"(Self → operator new → Self).
+    struct StorageBlock {
+        alignas(MemoryAllocatorEngine) std::byte Data[sizeof(MemoryAllocatorEngine)];
+    };
+
+    static StorageBlock          Storage;
     static MemoryAllocatorEngine* engine = []() {
-        auto* Instance = new MemoryAllocatorEngine(getGlobalConfig());
+        // 与 configure 互斥读取配置(见 getConfigMutex 说明).
+        AllocatorConfig Config;
+        {
+            std::lock_guard Lock(getConfigMutex());
+            Config = getGlobalConfig();
+        }
+        auto* Instance = new (Storage.Data) MemoryAllocatorEngine(Config);
         SelfConstructed().store(true, std::memory_order_release);
+#if INFRA_MEM_OVERRIDE_GLOBAL_NEW
+        // 确保 StandardNewDelete.cpp(若编译进库)被链接: 静态库的对象文件
+        // 只有被引用才会被拉入, 全局 new/delete 覆盖依赖此引用.
+        EnsureStandardNewDeleteLinked();
+#endif
         return Instance;
     }();
     return *engine;
 }
 
 void MemoryAllocatorEngine::configureBeforeFirstUse(const AllocatorConfig &InConfig) {
+    std::lock_guard Lock(getConfigMutex());
     if (SelfConstructed().load(std::memory_order_acquire)) {
         return;
     }
 
     getGlobalConfig() = InConfig;
+}
+
+DedicatedMapNodePool &getDedicatedMapNodePool() noexcept {
+    static DedicatedMapNodePool Pool;
+    return Pool;
 }
 
 void *MemoryAllocatorEngine::allocate(const AllocationDescriptor &Descriptor) {
@@ -62,6 +105,143 @@ void MemoryAllocatorEngine::applyProbeToLayout(AllocationContext &Context, const
     Context.Layout.UserOffset     = Probe.UserOffset;
 }
 
+void MemoryAllocatorEngine::applyHeaderSizeToContext(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept {
+    // 调试守卫构建: 以分配时写入 header 的真实元数据回填(仅在 Magic 完好时).
+    // 调用方描述符尺寸不可信 — 直接使用 header 记录的请求尺寸与守卫布局,
+    // 使 destroyLayout 的 header 校验、poison 范围与 quarantine 扫描范围
+    // 三者一致, 消除错尺寸释放时的假 GuardCorruption / 假 UseAfterFree.
+    const auto* Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
+    if (Header->Magic != DebugHeaderMagic) {
+        return;
+    }
+
+    Context.Descriptor.Size      = Header->RequestedSize;
+    Context.Layout.HeaderSize    = sizeof(DebugHeader);
+    Context.Layout.FrontGuard    = Header->FrontGuardBytes;
+    Context.Layout.BackGuard     = Header->BackGuardBytes;
+    Context.Layout.RequestedSize = Header->RequestedSize;
+}
+
+std::uint16_t MemoryAllocatorEngine::callerClassIndexFor(const AllocationDescriptor &Descriptor) noexcept {
+    // 镜像 buildLayout 的小对象 class 推导(含守卫头/前后守卫的对齐语义):
+    // 用于释放路径判定"调用方尺寸与真实 class 是否一致"(quarantine 决策).
+    // 与 buildLayout 不一致则会导致正确尺寸的释放被误判为失配而绕过
+    // quarantine, UAF 检测失效.
+    if (Descriptor.Size == 0 ||
+        Descriptor.Size > MaxSmallAllocation ||
+        Descriptor.Alignment > SmallBlockAlignment ||
+        !isPowerOfTwo(Descriptor.Alignment)) {
+        // 非 2 的幂对齐在 buildLayout 前即被拒绝: 视为失配, 走绕过路径.
+        return InvalidSizeClass;
+    }
+
+    size_t Prefix = 0;
+    if constexpr (MemoryCompileEnableDebugGuards) {
+        Prefix = sizeof(DebugHeader) + 16;
+    }
+
+    const size_t UserOffset = alignup(Prefix, Descriptor.Alignment);
+    size_t       Total      = UserOffset + Descriptor.Size;
+    if constexpr (MemoryCompileEnableDebugGuards) {
+        Total += 16; // BackGuard
+    }
+
+    return sizeToClassIndex(Total);
+}
+
+void MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept {
+    if constexpr (!MemoryCompileEnableDebugGuards) {
+        (void)Ptr;
+        (void)NewSize;
+        return;
+    }
+    else {
+        if (!Ptr) {
+            return;
+        }
+
+        // 小对象: 经页表反查块基址, 更新 header 请求尺寸并重写后置守卫,
+        // 使后续按新尺寸释放时 header 校验/poison/quarantine 扫描一致.
+        const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
+        if (Probe.Valid) {
+            auto* Header = reinterpret_cast<DebugHeader *>(Probe.RawPtr);
+            if (Header->Magic != DebugHeaderMagic) {
+                return;
+            }
+            Header->RequestedSize = NewSize;
+            if (Header->BackGuardBytes > 0 &&
+                Probe.UserOffset + NewSize + Header->BackGuardBytes <= Probe.BlockSize) {
+                std::memset(static_cast<std::byte *>(Ptr) + NewSize,
+                            BackGuardPattern,
+                            Header->BackGuardBytes);
+            }
+            return;
+        }
+
+        // dedicated: 按指针反查元数据并同步请求尺寸/后置守卫.
+        DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Ptr);
+        std::lock_guard           Lock(Shard.Mutex);
+        const auto                It = Shard.Allocations.find(dedicatedAllocationKey(Ptr));
+        if (It == Shard.Allocations.end()) {
+            return;
+        }
+
+        DedicatedAllocationNode* Node    = It->second;
+        Node->Record.RequestedSize       = NewSize;
+
+        auto* Header = reinterpret_cast<DebugHeader *>(Node->Record.Region.Base);
+        if (Header->Magic != DebugHeaderMagic) {
+            return;
+        }
+        Header->RequestedSize      = NewSize;
+        const size_t GuardStart    = Node->Record.UserOffset + NewSize;
+        if (Header->BackGuardBytes > 0 &&
+            GuardStart + Header->BackGuardBytes <= Node->Record.Region.ReservedSize) {
+            std::memset(Node->Record.Region.Base + GuardStart,
+                        BackGuardPattern,
+                        Header->BackGuardBytes);
+        }
+    }
+}
+
+void MemoryAllocatorEngine::deallocateUnknown(void* Ptr) noexcept {
+    if (!Ptr || isZeroSizeAllocationPointer(Ptr)) {
+        return;
+    }
+
+    AllocationContext Context;
+    Context.Descriptor.Alignment = alignof(std::max_align_t);
+    Context.Runtime.UserPtr      = static_cast<std::byte *>(Ptr);
+    prepareContext(Context, EventBus.hasObservers() && MemoryEventEmitDepth == 0);
+
+    // 小对象: 页表反查定 class/尺寸后直接还入线程缓存(无锁快路径).
+    const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
+    if (Probe.Valid) {
+        Context.Layout.SizeClassIndex     = Probe.SizeClassIndex;
+        Context.Layout.BlockSize          = Probe.BlockSize;
+        Context.Layout.IsSmallAllocation  = true;
+        Context.Runtime.RawPtr            = Probe.RawPtr;
+        Context.Runtime.IsFromThreadCache = true;
+        // 无尺寸释放: 以块尺寸作为统计口径的近似值(请求尺寸不可知).
+        Context.Descriptor.Size = Probe.BlockSize;
+
+        ThreadCacheRegistry::self().deallocate(
+                                                Probe.SizeClassIndex,
+                                                Probe.BlockSize,
+                                                Probe.RawPtr);
+        emitDeallocationEvent(Context);
+        return;
+    }
+
+    // 大对象/高对齐: dedicated 表按指针反查(内部完成守卫销毁与 poison).
+    if (releaseDedicatedBlock(Context)) {
+        emitDeallocationEvent(Context);
+        return;
+    }
+
+    emitValidationFailure(Context);
+}
+
 MemoryEventBus &MemoryAllocatorEngine::getEventBus() noexcept {
     return EventBus;
 }
@@ -71,8 +251,11 @@ std::uint32_t MemoryAllocatorEngine::getCurrentFrame() const noexcept {
 }
 
 void MemoryAllocatorEngine::setCurrentFrame(const std::uint32_t Frame) noexcept {
+    // 只记录帧号: 帧边界不再清空当前线程缓存(deferred 全回流 + freelist
+    // 全 trim 会把线程缓存每帧清零, 下一帧分配全部 miss, 且与"帧分配器
+    // 应保持工作集热度"的语义冲突). 需要确定性释放时显式调用
+    // flushDeferredFrees() / flushCurrentThreadCache().
     CurrentFrame.store(Frame, std::memory_order_relaxed);
-    ThreadCacheRegistry::onThreadIdle();
 }
 
 void MemoryAllocatorEngine::onThreadExit() noexcept {
@@ -97,7 +280,8 @@ size_t MemoryAllocatorEngine::prewarm(const std::vector<MemoryPrewarmRequest> &R
         Descriptor.ResourceId   = Request.ResourceId;
         Descriptor.IsZeroMemory = Request.ZeroInitialize;
 
-        std::vector<void *> blocks;
+        // 预热块暂存走引擎分配器(此前用系统堆 vector, 与自举语义不符).
+        std::vector<void *, EngineAllocator<void *> > blocks;
         blocks.reserve(Request.Count);
 
         for (std::uint32_t I = 0; I < Request.Count; ++I) {
@@ -166,21 +350,18 @@ MemoryAllocatorEngine::RuntimeStats MemoryAllocatorEngine::getRuntimeStats() noe
     Stats.RegionIndexPoolExhaustionWarningCount = regionIndexStats.PoolExhaustionWarningCount;
 
     {
+        // 免锁读取: 各分片在 emplace/erase 时维护 ActiveCount 原子,
+        // HUD/遥测轮询不再拿 64 把自旋锁与分配路径互卡.
         for (size_t I = 0; I < ActiveDedicatedShardCount; ++I) {
-            DedicatedAllocationShard &Shard = DedicatedAllocationShards[I];
-            std::lock_guard<SpinLock> Lock(Shard.Mutex);
-            Stats.DedicatedAllocationCount += Shard.Allocations.size();
+            Stats.DedicatedAllocationCount +=
+                DedicatedAllocationShards[I].ActiveCount.load(std::memory_order_relaxed);
         }
     }
 
     {
-        for (size_t I = 0; I < DedicatedCacheBucketCount; ++I) {
-            DedicatedRegionCacheBucket &Bucket = DedicatedRegionCache[I];
-            std::lock_guard<SpinLock>   Lock(Bucket.Mutex);
-            if (Bucket.SizeKey != 0 && Bucket.Count > 0) {
-                ++Stats.DedicatedCacheBucketCount;
-            }
-        }
+        // 活跃桶数与缓存字节均为免锁原子(在桶 0→1/1→0 转移时维护).
+        Stats.DedicatedCacheBucketCount =
+            DedicatedCacheActiveBuckets.load(std::memory_order_relaxed);
         Stats.DedicatedCacheBytes = DedicatedCacheBytes.load(std::memory_order_relaxed);
     }
 
@@ -293,6 +474,14 @@ bool MemoryAllocatorEngine::validateRequest(AllocationContext &Context) {
 
     if (!isPowerOfTwo(Context.Descriptor.Alignment)) {
         Context.Result.ErrorCode = std::make_error_code(std::errc::invalid_argument);
+        return false;
+    }
+
+    // 对齐上限(1MB): 超限会导致 dedicated 预留"请求尺寸+对齐"的地址空间
+    // 并整体提交(1GB 对齐 → 1GB+ commit, Windows 直接失败), 按
+    // value_too_large 拒绝.
+    if (Context.Descriptor.Alignment > MaxSupportedAlignment) {
+        Context.Result.ErrorCode = std::make_error_code(std::errc::value_too_large);
         return false;
     }
 
@@ -442,19 +631,22 @@ void MemoryAllocatorEngine::destroyLayout(AllocationContext &Context) noexcept {
 bool MemoryAllocatorEngine::releaseDedicatedBlock(AllocationContext &Context) noexcept {
     DedicatedAllocation Record;
     {
-        auto &[Mutex, Allocations] = getDedicatedAllocationShard(Context.Runtime.UserPtr);
+        DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Context.Runtime.UserPtr);
 
-        std::lock_guard Lock(Mutex);
+        std::lock_guard Lock(Shard.Mutex);
 
         const uint64_t Key = dedicatedAllocationKey(Context.Runtime.UserPtr);
-        const auto     It  = Allocations.find(Key);
-        if (It == Allocations.end()) {
+        const auto     It  = Shard.Allocations.find(Key);
+        if (It == Shard.Allocations.end()) {
             return false;
         }
 
         DedicatedAllocationNode* Node = It->second;
         Record                        = Node->Record;
-        Allocations.erase(It);
+        Shard.Allocations.erase(It);
+        if (Shard.ActiveCount.load(std::memory_order_relaxed) > 0) {
+            Shard.ActiveCount.fetch_sub(1, std::memory_order_relaxed);
+        }
         releaseDedicatedAllocationNode(Node);
     }
 
@@ -477,7 +669,9 @@ void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const 
         return;
     }
 
-    if (Config.EnableDedicatedRegionCache && Lifetime == AllocationLifetime::Transient) {
+    // Default/Transient 均复用 region cache(大对象 churn 省 syscall);
+    // Persistent 语义为长生命周期, 直接归还地址空间.
+    if (Config.EnableDedicatedRegionCache && Lifetime != AllocationLifetime::Persistent) {
         const size_t     NormalizedSize = normalizeDedicatedCacheSize(Region.ReservedSize);
         constexpr size_t MaxProbe       = MemoryFacadeDedicatedCacheMaxProbe;
         for (size_t Probe = 0; Probe < MaxProbe; ++Probe) {
@@ -512,7 +706,11 @@ void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const 
             INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::DedicatedCacheRecycle);
 
             VirtualMemory::decommit(Region, 0, Region.ReservedSize);
+            const bool WasEmpty = Bucket.Count == 0;
             Bucket.Regions[Bucket.Count++] = Region;
+            if (WasEmpty) {
+                DedicatedCacheActiveBuckets.fetch_add(1, std::memory_order_relaxed);
+            }
             DedicatedCacheBytes.fetch_add(Region.ReservedSize, std::memory_order_relaxed);
             Region = {};
             return;
@@ -601,17 +799,18 @@ bool MemoryAllocatorEngine::isQuarantinePatternIntact(const SmallBlockQuarantine
 }
 
 void MemoryAllocatorEngine::flushQuarantine() noexcept {
-    for (size_t I = 0; I < ActiveQuarantineShardCount; ++I) {
-        QuarantineShard &Shard = QuarantineShards[I];
-        drainQuarantineShard(Shard, true);
-    }
+    // 只排空当前线程的 quarantine 分片: 其他分片由各自拥有线程在
+    // onThreadExit / flushDeferredFrees 时排空. 旧实现由单个调用线程强排
+    // 全部分片, 工作线程退出或帧边界时替所有线程买单(毫秒级卡顿源).
+    QuarantineShard &Shard = getQuarantineShardForCurrentThread();
+    drainQuarantineShard(Shard, true);
 }
 
 // ---- 事件广播 ------------------------------------------------------------------
 
 void MemoryAllocatorEngine::emitAllocationEvent(AllocationContext &Context) {
     Context.Stage = AllocationStage::Notify;
-    if (!EventBus.hasObservers()) {
+    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
         return;
     }
 
@@ -648,7 +847,7 @@ void MemoryAllocatorEngine::emitAllocationEvent(AllocationContext &Context) {
 
 void MemoryAllocatorEngine::emitDeallocationEvent(AllocationContext &Context) {
     Context.Stage = AllocationStage::Notify;
-    if (!EventBus.hasObservers()) {
+    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
         return;
     }
 
@@ -677,7 +876,7 @@ void MemoryAllocatorEngine::emitDeallocationEvent(AllocationContext &Context) {
 }
 
 void MemoryAllocatorEngine::emitValidationFailure(AllocationContext &Context) {
-    if (!EventBus.hasObservers()) {
+    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
         return;
     }
 
@@ -696,7 +895,7 @@ void MemoryAllocatorEngine::emitValidationFailure(AllocationContext &Context) {
 }
 
 void MemoryAllocatorEngine::emitGuardCorruption(AllocationContext &Context) noexcept {
-    if (!EventBus.hasObservers()) {
+    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
         return;
     }
 
@@ -715,7 +914,7 @@ void MemoryAllocatorEngine::emitGuardCorruption(AllocationContext &Context) noex
 }
 
 void MemoryAllocatorEngine::emitUseAfterFree(const SmallBlockQuarantineEntry &Entry) noexcept {
-    if (!EventBus.hasObservers()) {
+    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
         return;
     }
 
@@ -825,18 +1024,25 @@ void MemoryAllocatorEngine::releaseDedicatedAllocationNode(DedicatedAllocationNo
 }
 
 bool MemoryAllocatorEngine::growDedicatedNodePoolLocked(DedicatedNodePoolShard &Pool) {
-    constexpr size_t                ChunkNodeCount = MemoryFacadeDedicatedNodeChunkSize;
-    DedicatedAllocationNodeChunk* Chunk          =
-        new(std::nothrow) DedicatedAllocationNodeChunk();
-    if (!Chunk) {
+    constexpr size_t ChunkNodeCount = MemoryFacadeDedicatedNodeChunkSize;
+
+    // @note: chunk 与节点数组改从 BootstrapArena 切出(不再用系统 new):
+    //        引擎元数据分配不走全局 operator new, 避免全局 new/delete 被
+    //        替换后发生自递归/自锁(此前持锁状态下 new 会重入分配器).
+    void *ChunkMem = BootstrapArena::self().allocate(
+        sizeof(DedicatedAllocationNodeChunk), alignof(DedicatedAllocationNodeChunk));
+    if (!ChunkMem) {
         return false;
     }
 
-    Chunk->Nodes = new(std::nothrow) DedicatedAllocationNode[ChunkNodeCount]();
-    if (!Chunk->Nodes) {
-        delete Chunk;
+    void *NodesMem = BootstrapArena::self().allocate(
+        sizeof(DedicatedAllocationNode) * ChunkNodeCount, alignof(DedicatedAllocationNode));
+    if (!NodesMem) {
         return false;
     }
+
+    auto* Chunk = new (ChunkMem) DedicatedAllocationNodeChunk();
+    Chunk->Nodes = new (NodesMem) DedicatedAllocationNode[ChunkNodeCount]();
 
     for (size_t I = 0; I < ChunkNodeCount; ++I) {
         Chunk->Nodes[I].Record   = {};
@@ -850,16 +1056,9 @@ bool MemoryAllocatorEngine::growDedicatedNodePoolLocked(DedicatedNodePoolShard &
 }
 
 void MemoryAllocatorEngine::releaseDedicatedNodeChunks() noexcept {
+    // chunk 内存来自 BootstrapArena(单调, 不回收), 仅清空指针结构.
     for (DedicatedNodePoolShard &Pool: DedicatedNodePools) {
-        std::lock_guard<SpinLock>     Lock(Pool.Mutex);
-        DedicatedAllocationNodeChunk* Chunk = Pool.Chunks;
-        while (Chunk) {
-            DedicatedAllocationNodeChunk* Next = Chunk->Next;
-            delete[] Chunk->Nodes;
-            delete Chunk;
-            Chunk = Next;
-        }
-
+        std::lock_guard<SpinLock> Lock(Pool.Mutex);
         Pool.Chunks   = nullptr;
         Pool.FreeList = nullptr;
     }

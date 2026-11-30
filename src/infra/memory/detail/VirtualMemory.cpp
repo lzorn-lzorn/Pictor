@@ -1,5 +1,6 @@
 #include "VirtualMemory.hpp"
 #include "infra/common/Basic.hpp"
+#include "infra/memory/detail/MemoryBench.hpp"
 #include "infra/memory/detail/RadixTreeMap.hpp"
 
 namespace infra::mem{
@@ -17,22 +18,32 @@ void VirtualRegion::reset() noexcept {
 
 
 size_t VirtualMemory::getSystemPageSize() noexcept {
+    // 缓存系统页大小: 此前每次调用都执行一次 sysconf/GetSystemInfo.
+    static const size_t Cached = []() -> size_t {
 #if defined(_WIN32)
-    SYSTEM_INFO Info{};
-    ::GetSystemInfo(&Info);
-    return static_cast<std::size_t>(Info.dwPageSize);
+        SYSTEM_INFO Info{};
+        ::GetSystemInfo(&Info);
+        return static_cast<std::size_t>(Info.dwPageSize);
 #else
-    const long Value = ::sysconf(_SC_PAGESIZE);
-    return Value > 0 ? static_cast<std::size_t>(Value) : 4096u;
+        const long Value = ::sysconf(_SC_PAGESIZE);
+        return Value > 0 ? static_cast<std::size_t>(Value) : 4096u;
 #endif
+    }();
+    return Cached;
 }
 
 size_t VirtualMemory::getHugePageSize() noexcept {
 #if defined(_WIN32)
     const SIZE_T Value = ::GetLargePageMinimum();
     return Value == 0 ? 0u : static_cast<std::size_t>(Value);
-#else
+#elif defined(__linux__) && defined(MAP_HUGETLB)
+    // Linux 且内核头提供 MAP_HUGETLB 时才报告 2MB(实际大小由系统配置决定,
+    // 这里作为请求提示; 是否真正映射成功由 reserve 的返回结果决定).
     return 2u * 1024u * 1024u;
+#else
+    // macOS/BSD 无 MAP_HUGETLB: 返回 0, 避免把普通 mmap 谎报为大页
+    // (此前恒返 2MB 会让 Region.PageSize/HugePage 与实际映射不符).
+    return 0u;
 #endif
 }
 
@@ -192,7 +203,9 @@ bool VirtualMemory::commit(VirtualRegion &Region, size_t Offset, size_t Bytes) n
 
     const std::size_t AlignedOffset = alignup(Offset, Region.PageSize);
     const std::size_t AlignedBytes  = alignup(Bytes, Region.PageSize);
-    if (AlignedOffset + AlignedBytes > Region.ReservedSize) {
+    // 溢出防护: 用减法形式比较, 避免 AlignedOffset + AlignedBytes 回绕.
+    if (AlignedOffset > Region.ReservedSize ||
+        AlignedBytes > Region.ReservedSize - AlignedOffset) {
         return false;
     }
 
@@ -228,7 +241,8 @@ bool VirtualMemory::decommit(VirtualRegion &Region, size_t Offset, size_t Bytes)
 
     const std::size_t AlignedOffset = alignup(Offset, Region.PageSize);
     const std::size_t AlignedBytes  = alignup(Bytes, Region.PageSize);
-    if (AlignedOffset + AlignedBytes > Region.ReservedSize) {
+    if (AlignedOffset > Region.ReservedSize ||
+        AlignedBytes > Region.ReservedSize - AlignedOffset) {
         return false;
     }
 
@@ -240,6 +254,16 @@ bool VirtualMemory::decommit(VirtualRegion &Region, size_t Offset, size_t Bytes)
     if (::mprotect(Region.Base + AlignedOffset, AlignedBytes, PROT_NONE) != 0) {
         return false;
     }
+
+    // @note: mprotect(PROT_NONE) 只撤销访问权限, 不归还物理页(RSS 不下降).
+    //        空闲 span 归还后必须显式 madvise 才能让 OS 回收物理页:
+    //        macOS 用 MADV_FREE(惰性回收), Linux 用 MADV_DONTNEED(立即回收,
+    //        再次访问时零页填充 — 空闲 span 无内容语义, 安全).
+#   if defined(__APPLE__)
+    (void)::madvise(Region.Base + AlignedOffset, AlignedBytes, MADV_FREE);
+#   elif defined(__linux__)
+    (void)::madvise(Region.Base + AlignedOffset, AlignedBytes, MADV_DONTNEED);
+#   endif
 #endif
 
     if (AlignedOffset + AlignedBytes >=

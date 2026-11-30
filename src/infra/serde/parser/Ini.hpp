@@ -644,10 +644,14 @@ inline std::string scalarToString(const char *Value) {
 /** @brief 列表 -> "[a, b, c]" 文本。 */
 [[nodiscard]] inline std::string listToString(const IniStringList &List) {
     std::string Out = "[";
-    for (const auto &[I, S]: std::views::enumerate(List)) {
+    // @note: 不用 std::views::enumerate — libc++ 22 尚未提供该视图,
+    //        以显式下标循环替代(等价的索引拼接语义).
+    std::size_t I = 0;
+    for (const auto &S: List) {
         if (I != 0)
             Out += ", ";
         Out += valueToText(std::string_view(S));
+        ++I;
     }
     Out += ']';
     return Out;

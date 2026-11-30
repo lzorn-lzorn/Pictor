@@ -84,6 +84,11 @@ inline constexpr uint8_t  BackGuardPattern  = 0xFD;
 inline constexpr uint32_t DebugHeaderMagic  = 0x504D454D; // "PMEM"
 inline constexpr uint16_t InvalidSizeClass  = std::numeric_limits<uint16_t>::max();
 
+// 受支持的最大对齐(1MB). 更大对齐会导致 dedicated 预留
+// "请求尺寸 + 对齐" 的地址空间并整体提交(1GB 对齐 → 1GB+ commit, Windows
+// 直接失败), 因此超出上限的请求按 value_too_large 拒绝.
+inline constexpr size_t MaxSupportedAlignment = 1024 * 1024;
+
 namespace infra{
 inline constexpr uint64_t SmallRegionReserveBytes            = 64 * 1024 * 1024;
 inline constexpr uint64_t PageAllocatorMaxShardCount         = 64; // 页分配器分片上限
@@ -265,105 +270,24 @@ private:
 
 
 /**
- * @brief 读写自旋锁：读者并发、写者独占（per-reader slot 实现）.
- * @note 读者按线程哈希写入独立槽位（64 个对齐槽），读者之间不再争抢同一
- *       缓存行；写者需等待全部槽位归零.写者稀少（页映射注册/反注册），
- *       适合页映射这类读多写少场景.读者哈希冲突只会让少数读者共享槽位,
- *       不会改变正确性.
+ * @brief 事件发射重入防护: 观察者回调若经由分配器门面再次分配/释放,
+ *        会重入事件总线造成递归(或死锁). 发射期间置位深度计数, 引擎管线
+ *        据此跳过嵌套分配的事件广播与 turbo 降级.
  */
-struct alignas(64) RwSpinLock {
-    static constexpr std::size_t ReaderSlotCount = 64;
+inline thread_local int MemoryEventEmitDepth = 0;
 
-    void lock_shared() noexcept {
-        for (;;) {
-            while (Writer.load(std::memory_order_relaxed)) {
-                relax();
-            }
-
-            std::atomic<std::uint32_t> &Slot = Readers[readerSlot()];
-            Slot.fetch_add(1, std::memory_order_acquire);
-
-            // 双重检查：若在加读者计数期间写者抢到锁，则回退重试，
-            // 避免读者与写者同时进入临界区.
-            if (!Writer.load(std::memory_order_acquire)) {
-                return;
-            }
-
-            Slot.fetch_sub(1, std::memory_order_release);
-        }
+struct EventEmitScope {
+    EventEmitScope() noexcept {
+        ++MemoryEventEmitDepth;
     }
 
-    void unlock_shared() noexcept {
-        Readers[readerSlot()].fetch_sub(1, std::memory_order_release);
+    ~EventEmitScope() noexcept {
+        --MemoryEventEmitDepth;
     }
 
-    [[nodiscard]] bool try_lock_shared() noexcept {
-        if (Writer.load(std::memory_order_relaxed)) {
-            return false;
-        }
+    EventEmitScope(const EventEmitScope &) = delete;
 
-        std::atomic<std::uint32_t> &Slot = Readers[readerSlot()];
-        Slot.fetch_add(1, std::memory_order_acquire);
-        if (!Writer.load(std::memory_order_acquire)) {
-            return true;
-        }
-
-        Slot.fetch_sub(1, std::memory_order_release);
-        return false;
-    }
-
-    void lock() noexcept {
-        for (;;) {
-            bool Expected = false;
-            if (Writer.compare_exchange_weak(
-                                             Expected,
-                                             true,
-                                             std::memory_order_acquire,
-                                             std::memory_order_relaxed)) {
-                break;
-            }
-            relax();
-        }
-
-        // 等待全部读者槽位归零
-        for (std::atomic<std::uint32_t> &Slot: Readers) {
-            while (Slot.load(std::memory_order_acquire) != 0) {
-                relax();
-            }
-        }
-    }
-
-    void unlock() noexcept {
-        Writer.store(false, std::memory_order_release);
-    }
-
-    [[nodiscard]] bool try_lock() noexcept {
-        if (bool Expected = false; !Writer.compare_exchange_weak(
-                                                                 Expected,
-                                                                 true,
-                                                                 std::memory_order_acquire,
-                                                                 std::memory_order_relaxed)) {
-            return false;
-        }
-
-        for (std::atomic<std::uint32_t> &Slot: Readers) {
-            if (Slot.load(std::memory_order_acquire) != 0) {
-                Writer.store(false, std::memory_order_release);
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-private:
-    [[nodiscard]] static std::size_t readerSlot() noexcept {
-        thread_local const std::size_t Hash = std::hash<std::thread::id>{}(std::this_thread::get_id());
-        return Hash % ReaderSlotCount;
-    }
-
-    std::array<std::atomic<std::uint32_t>, ReaderSlotCount> Readers = {};
-    std::atomic<bool>                                       Writer  = {false};
+    EventEmitScope &operator=(const EventEmitScope &) = delete;
 };
 
 enum class AllocationStage : uint16_t {
@@ -451,7 +375,6 @@ struct AllocationMetadata {
 struct AllocationRuntime {
     std::byte* RawPtr            = nullptr;
     std::byte* UserPtr           = nullptr;
-    void*      Owner             = nullptr;
     void*      InternalHandle    = nullptr;
     bool       IsFromThreadCache = false;
     bool       IsFromCentralPool = false;
@@ -515,6 +438,34 @@ struct MemoryEvent {
     const AllocationContext* Context         = nullptr;
 };
 
+/**
+ * @brief 分配器运行期计数器快照(引擎内部各子系统的聚合统计).
+ * @note 供诊断面板/遥测轮询; 由 MemoryAllocatorEngine::getRuntimeStats 填充.
+ */
+struct AllocatorRuntimeStatsSnapshot {
+    size_t DedicatedAllocationCount  = 0;
+    size_t DedicatedCacheBucketCount = 0;
+    size_t DedicatedCacheBytes       = 0;
+    size_t QuarantineEntryCount      = 0;
+    size_t QuarantineBytes           = 0;
+
+    size_t PageToSpanEntryCount = 0;
+
+    size_t SpanObjectPoolAllocated  = 0;
+    size_t SpanObjectPoolInUse      = 0;
+    double SpanObjectPoolUsageRatio = 0.0;
+
+    size_t RegionIndexRegionCount                = 0;
+    size_t RegionIndexEntryCount                 = 0;
+    size_t RegionIndexLevel1NodesUsed            = 0;
+    size_t RegionIndexLevel1NodesCapacity        = 0;
+    double RegionIndexLevel1UsageRatio           = 0.0;
+    size_t RegionIndexLevel2NodesUsed            = 0;
+    size_t RegionIndexLevel2NodesCapacity        = 0;
+    double RegionIndexLevel2UsageRatio           = 0.0;
+    size_t RegionIndexPoolExhaustionWarningCount = 0;
+};
+
 template<typename Ty>
 concept CMemoryObserver = requires(Ty &Observer, const MemoryEvent &Event) {
     { Observer.onMemoryEvent(Event) } -> std::same_as<void>;
@@ -528,9 +479,10 @@ struct ObserverEntry {
 
 class MemoryEventBus {
 public:
-    MemoryEventBus()
-        : Snapshot(std::make_shared<const std::vector<ObserverEntry>>()) {
-    }
+    // @note: 快照惰性创建(bind 时按需分配)。不能在构造器中 make_shared:
+    //        全局 operator new 被替换后, 引擎构造期的任何堆分配都会重入
+    //        MemoryAllocatorEngine::Self() 造成"函数内静态对象递归初始化".
+    MemoryEventBus() = default;
 
     template<CMemoryObserver ObserverType>
     void bind(ObserverType &Observer) {
@@ -540,19 +492,32 @@ public:
             static_cast<ObserverType *>(object)->onMemoryEvent(event);
         };
 
-        std::lock_guard Lock(MutationMutex);
-        auto const      Current = Snapshot.load();
-        auto const      Next    = std::make_shared<std::vector<ObserverEntry> >(*Current);
+        // bind/unbind 内部的快照复制会经全局 new 分配(全局 new 被替换时
+        // 重入引擎管线): 抑制嵌套事件发射, 避免与 emit 的锁形成自死锁.
+        EventEmitScope EmitScope;
+
+        // 锁序: Mutation → Snapshot. emit 只取 SnapshotMutex, 无环.
+        std::lock_guard Mutation(MutationMutex);
+        std::lock_guard SnapshotLock(SnapshotMutex);
+        if (!Snapshot) {
+            Snapshot = std::make_shared<std::vector<ObserverEntry>>();
+        }
+        auto const Next = std::make_shared<std::vector<ObserverEntry> >(*Snapshot);
         Next->push_back(Entry);
-        Snapshot.store(std::shared_ptr<const std::vector<ObserverEntry>>(Next));
-        HasObservers.store(!Next->empty(), std::memory_order_relaxed);
+        Snapshot = std::move(Next);
+        HasObservers.store(!Snapshot->empty(), std::memory_order_relaxed);
     }
 
     template<CMemoryObserver ObserverType>
     void unbind(ObserverType &Observer) {
-        std::lock_guard Lock(MutationMutex);
-        auto const      Current = Snapshot.load();
-        auto const      Next    = std::make_shared<std::vector<ObserverEntry> >(*Current);
+        EventEmitScope EmitScope;
+
+        std::lock_guard Mutation(MutationMutex);
+        std::lock_guard SnapshotLock(SnapshotMutex);
+        if (!Snapshot) {
+            return;
+        }
+        auto const Next = std::make_shared<std::vector<ObserverEntry> >(*Snapshot);
         Next->erase(
                     std::remove_if(Next->begin(),
                                    Next->end(),
@@ -560,14 +525,14 @@ public:
                                        return Entry.Object == &Observer;
                                    }),
                     Next->end());
-        Snapshot.store(std::shared_ptr<const std::vector<ObserverEntry>>(Next));
-        HasObservers.store(!Next->empty(), std::memory_order_relaxed);
+        Snapshot = std::move(Next);
+        HasObservers.store(!Snapshot->empty(), std::memory_order_relaxed);
     }
 
     /**
      * @brief 快速判断是否存在已绑定的观测器.
      * @note 热路径（每次 allocate/deallocate）会调用此接口，因此只做一次 relaxed
-     *       原子读，避免对 shared_ptr 快照做 atomic_load 触发的全局自旋锁竞争.
+     *       原子读; 快照复制仅在观测器存在时于 emit 内进行.
      */
     [[nodiscard]] bool hasObservers() const noexcept {
         return HasObservers.load(std::memory_order_relaxed);
@@ -585,7 +550,19 @@ public:
             return;
         }
 
-        const auto RetSnapshot = Snapshot.load();
+        // 发射期间重入防护: 观察者回调内的分配/释放不再级联广播
+        // (嵌套事件被引擎管线跳过), 杜绝观察者自递归与潜在死锁.
+        EventEmitScope Scope;
+
+        // @note: libc++ 22 等工具链未实现 std::atomic<std::shared_ptr>
+        //        (C++20 P0718), 改用短互斥保护的快照复制; 仅在存在观察者时
+        //        才取锁, 无观察者热路径零开销. 锁内不分配, 分配发生在锁外
+        //        (bind/unbind 中), 因此无重入死锁风险.
+        std::shared_ptr<const std::vector<ObserverEntry>> RetSnapshot;
+        {
+            std::lock_guard Lock(SnapshotMutex);
+            RetSnapshot = Snapshot;
+        }
         if (!RetSnapshot) {
             return;
         }
@@ -606,9 +583,13 @@ public:
     }
 
 private:
-    std::mutex                                                     MutationMutex;
-    std::atomic<std::shared_ptr<const std::vector<ObserverEntry>>> Snapshot;
-    std::atomic<bool>                                              HasObservers = false;
+    // MutationMutex: 序列化 bind/unbind 的列表重构(粗粒度);
+    // SnapshotMutex: 仅保护 Snapshot 指针的读写(短临界区, 锁内零分配),
+    //                emit 只取 SnapshotMutex, 与 bind/unbind 解耦.
+    mutable std::mutex                                               MutationMutex;
+    mutable std::mutex                                               SnapshotMutex;
+    std::shared_ptr<const std::vector<ObserverEntry>>                Snapshot;
+    std::atomic<bool>                                                HasObservers = false;
 };
 }
 

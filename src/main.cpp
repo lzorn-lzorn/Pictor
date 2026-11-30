@@ -3,7 +3,15 @@
 // behind the renderer subsystem.
 #include "infra/serde/parser/Ini.hpp"
 
+#include <unordered_map>
+struct vec4f {
+    float x, y, z, w;
+};
+
+
+
 int main(int argc, char** argv)
 {
-
+    vec4f a1, a2;
+    a1 + a2;
 }

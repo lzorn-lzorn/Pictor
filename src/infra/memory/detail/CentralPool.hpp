@@ -19,7 +19,6 @@
 #include <infra/memory/detail/MemSpan.hpp>
 #include <infra/memory/detail/PageTable.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
-#include <infra/memory/detail/MemoryVisibility.hpp>
 #include <infra/memory/detail/PageAllocator.hpp>
 
 namespace infra::mem
@@ -70,12 +69,19 @@ inline constexpr size_t ClassLookupCount               = (MaxSmallAllocation / C
 inline constexpr size_t MaxRetainedEmptySpansPerClass  = CentralPoolMaxRetainedEmptySpansPerClass;
 inline constexpr size_t MaxReturnBatchGroups           = CentralPoolMaxReturnBatchGroups;
 
-inline std::array<uint16_t, ClassLookupCount> buildSizeClassLookup() {
+// @note: buildSizeClassLookup 必须是 constexpr(常量初始化): 该 inline 数组
+//        被多个 TU 共享, 若为动态初始化, 静态初始化阶段(测试注册器、全局
+//        new 覆盖下的一切静态期分配)可能先于初始化器运行而读到全零表,
+//        使所有 size 都落入 class 0(16B 块), 造成大规模越界写与 freelist
+//        破坏. 常量初始化使表在加载期即就绪, 无初始化顺序问题.
+//        实现为单遍扫描(class_index 单调推进), 总步数 ~NumSizeClasses +
+//        ClassLookupCount, 远低于编译器默认 constexpr 求值步数上限.
+inline constexpr std::array<uint16_t, ClassLookupCount> buildSizeClassLookup() {
     std::array<uint16_t, ClassLookupCount> lookup{};
 
+    uint16_t class_index = 0;
     for (size_t Bucket = 0; Bucket < lookup.size(); ++Bucket) {
-        const size_t Size        = Bucket * ClassQuantum;
-        uint16_t     class_index = 0;
+        const size_t Size = Bucket * ClassQuantum;
 
         while (class_index + 1 < NumSizeClasses && SizeClasses[class_index] < Size) {
             ++class_index;
@@ -87,7 +93,7 @@ inline std::array<uint16_t, ClassLookupCount> buildSizeClassLookup() {
     return lookup;
 }
 
-inline const std::array<uint16_t, ClassLookupCount> SizeClassLookup = buildSizeClassLookup();
+inline constexpr std::array<uint16_t, ClassLookupCount> SizeClassLookup = buildSizeClassLookup();
 
 [[nodiscard]] inline uint16_t sizeToClassIndex(const size_t Size) noexcept {
     if (Size == 0 || Size > MaxSmallAllocation) [[unlikely]] {
@@ -289,7 +295,18 @@ private:
     std::atomic<size_t>                                SpanPoolAllocatedCount = 0;
     std::atomic<size_t>                                SpanPoolFreeCount      = 0;
     std::array<std::atomic<MemSpan *>, NumSizeClasses> SpanClassFreeLists     = {};
-    std::vector<std::unique_ptr<MemSpan[]> >           SpanPoolChunks;
+    // chunk 来自 BootstrapArena(单调内存), 不 delete; 向量本身也用
+    // BootstrapAllocator, 避免全局 new 被替换后 push_back 自递归.
+    std::vector<MemSpan *, BootstrapAllocator<MemSpan *> > SpanPoolChunks;
+
+    // span 对象延迟复用环(见 releaseSpanObject): 释放的 span 元数据先进环,
+    // 环满时最老的才回到空闲池. 关闭"读者已从页表读到 span 指针、但 span
+    // 已被 release/reset/复用"的 ABA 窗口(双重释放场景), 复用至少延迟
+    // SpanRetirementRingCapacity 次回收周期. 环内 span 字段保持有效
+    // (SizeClassIndex 供回池路由), 只在 acquire 时 reset.
+    static constexpr size_t SpanRetirementRingCapacity = 128;
+    std::array<MemSpan *, SpanRetirementRingCapacity> SpanRetirementRing = {};
+    size_t                                            SpanRetirementHead = 0; // 仅在 SpanStorageMutex 内读写
 };
 
 } // namespace infra::mem

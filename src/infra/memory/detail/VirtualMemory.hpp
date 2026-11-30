@@ -4,7 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <infra/memory/detail/MemoryVisibility.hpp>
+#include <infra/memory/detail/MemoryCommon.hpp>
 
 #if defined(_WIN32)
 #   ifndef NOMINMAX

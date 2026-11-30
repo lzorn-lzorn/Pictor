@@ -258,21 +258,25 @@ PICTOR_TEST_CASE(MemoryStatisticsObserverCounts)
     AllocatorFacade::bindMemoryStatisticsObserver(Stats);
 
     constexpr int BlockCount = 128;
-    std::vector<std::pair<void*, std::size_t>> Blocks;
-    Blocks.reserve(BlockCount);
-    for (int I = 0; I < BlockCount; ++I)
     {
-        const std::size_t Size = 96 + static_cast<std::size_t>(I % 4) * 8;
-        Blocks.emplace_back(AllocatorFacade::allocate(Size, 16), Size);
-    }
+        // 注意: 全局 new 覆盖开启后, 本容器自身的分配也计入统计,
+        // 因此最终快照必须在容器析构(其缓冲区释放事件入账)之后读取.
+        std::vector<std::pair<void*, std::size_t>> Blocks;
+        Blocks.reserve(BlockCount);
+        for (int I = 0; I < BlockCount; ++I)
+        {
+            const std::size_t Size = 96 + static_cast<std::size_t>(I % 4) * 8;
+            Blocks.emplace_back(AllocatorFacade::allocate(Size, 16), Size);
+        }
 
-    const MemoryStatisticsSnapshot Mid = Stats.getSnapshot();
-    PICTOR_CHECK(Mid.AllocateCount >= static_cast<std::uint64_t>(BlockCount));
-    PICTOR_CHECK(Mid.CurrentBytes >= 96 * BlockCount);
+        const MemoryStatisticsSnapshot Mid = Stats.getSnapshot();
+        PICTOR_CHECK(Mid.AllocateCount >= static_cast<std::uint64_t>(BlockCount));
+        PICTOR_CHECK(Mid.CurrentBytes >= 96 * BlockCount);
 
-    for (const auto& [Ptr, Size] : Blocks)
-    {
-        AllocatorFacade::deallocate(Ptr, Size, 16);
+        for (const auto& [Ptr, Size] : Blocks)
+        {
+            AllocatorFacade::deallocate(Ptr, Size, 16);
+        }
     }
 
     const MemoryStatisticsSnapshot End = Stats.getSnapshot();
@@ -440,36 +444,39 @@ PICTOR_TEST_CASE(MemoryMultithreadedChurnNoLeak)
     constexpr int ThreadCount = 8;
     constexpr int Iterations  = 5000;
     std::atomic<bool> Ok{true};
-    std::vector<std::thread> Threads;
-    Threads.reserve(ThreadCount);
+    {
+        // Threads 容器自身的分配计入统计: 作用域化, 使其析构事件在快照前入账.
+        std::vector<std::thread> Threads;
+        Threads.reserve(ThreadCount);
 
-    for (int T = 0; T < ThreadCount; ++T)
-    {
-        Threads.emplace_back([T, &Ok]() {
-            const std::size_t Sizes[] = {16, 64, 256, 1024, 4096, 65536, 300 * 1024};
-            for (int I = 0; I < Iterations; ++I)
-            {
-                const std::size_t Size  = Sizes[(I + T) % 7];
-                const std::size_t Align = (I % 3 == 0) ? 64 : 16;
-                void* Ptr = AllocatorFacade::allocate(Size, Align);
-                if (!Ptr)
+        for (int T = 0; T < ThreadCount; ++T)
+        {
+            Threads.emplace_back([T, &Ok]() {
+                const std::size_t Sizes[] = {16, 64, 256, 1024, 4096, 65536, 300 * 1024};
+                for (int I = 0; I < Iterations; ++I)
                 {
-                    Ok = false;
-                    return;
+                    const std::size_t Size  = Sizes[(I + T) % 7];
+                    const std::size_t Align = (I % 3 == 0) ? 64 : 16;
+                    void* Ptr = AllocatorFacade::allocate(Size, Align);
+                    if (!Ptr)
+                    {
+                        Ok = false;
+                        return;
+                    }
+                    if (asNumber(Ptr) % Align != 0)
+                    {
+                        Ok = false;
+                    }
+                    touchBlock(Ptr, Size);
+                    AllocatorFacade::deallocate(Ptr, Size, Align);
                 }
-                if (asNumber(Ptr) % Align != 0)
-                {
-                    Ok = false;
-                }
-                touchBlock(Ptr, Size);
-                AllocatorFacade::deallocate(Ptr, Size, Align);
-            }
-            AllocatorFacade::onThreadExit();
-        });
-    }
-    for (std::thread& Thread : Threads)
-    {
-        Thread.join();
+                AllocatorFacade::onThreadExit();
+            });
+        }
+        for (std::thread& Thread : Threads)
+        {
+            Thread.join();
+        }
     }
 
     PICTOR_CHECK(Ok.load());
@@ -506,5 +513,316 @@ PICTOR_TEST_CASE(MemoryDedicatedWrongSizeDeallocInDebugBuild)
 
     AllocatorFacade::unbindObserver(Stats);
     AllocatorFacade::unbindObserver(Leaks);
+}
+#endif
+
+// ---------------------------------------------------------------- 健壮性
+// (P0-2 修复验证: 释放路径经页表反查真实归属, 错尺寸释放不再污染/泄漏)
+
+PICTOR_TEST_CASE(MemoryWrongSizeDeallocIsSafe)
+{
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+
+    // 小对象 + 错误的【小】尺寸: 反查真实 class 归还, 无跨类污染.
+    void* A = AllocatorFacade::allocate(24, 16);
+    PICTOR_CHECK(A != nullptr);
+    if (A)
+    {
+        AllocatorFacade::deallocate(A, 64, 16); // 错尺寸
+    }
+
+    // 小对象 + 错误的【大】尺寸(>256KB, 会把布局判为 dedicated):
+    // 页表反查命中后仍按小对象归还, 无泄漏.
+    void* B = AllocatorFacade::allocate(128, 16);
+    PICTOR_CHECK(B != nullptr);
+    if (B)
+    {
+        AllocatorFacade::deallocate(B, 1024 * 1024, 16);
+    }
+
+    // 小对象 + 错误的【对齐】(>16, 布局判为 dedicated): 同上.
+    void* C = AllocatorFacade::allocate(512, 16);
+    PICTOR_CHECK(C != nullptr);
+    if (C)
+    {
+        AllocatorFacade::deallocate(C, 512, 4096);
+    }
+
+    // 小对象 + 非法对齐(非 2 的幂): 页表反查优先, 仍能正确归还.
+    void* D = AllocatorFacade::allocate(256, 16);
+    PICTOR_CHECK(D != nullptr);
+    if (D)
+    {
+        AllocatorFacade::deallocate(D, 256, 24);
+    }
+
+    // dedicated 大对象 + 错误的小尺寸/对齐: dedicated 表按指针反查归还.
+    void* E = AllocatorFacade::allocate(300 * 1024, 64);
+    PICTOR_CHECK(E != nullptr);
+    if (E)
+    {
+        AllocatorFacade::deallocate(E, 64, 16);
+    }
+
+    // Transient dedicated(>256KB) + 错误尺寸: dedicated 表按指针反查,
+    // 释放事件以 Record.RequestedSize 计账, 统计精确平衡.
+    void* F = AllocatorFacade::allocateTransient(300 * 1024, 16);
+    PICTOR_CHECK(F != nullptr);
+    if (F)
+    {
+        AllocatorFacade::deallocateTransient(F, 32, 16);
+    }
+
+    AllocatorFacade::flushDeferredFrees();
+
+    const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
+    PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
+    PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
+    AllocatorFacade::unbindObserver(Stats);
+}
+
+PICTOR_TEST_CASE(MemoryDeallocateUnknownInterop)
+{
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+
+    // 小对象无尺寸释放.
+    void* A = AllocatorFacade::allocate(96, 16);
+    PICTOR_CHECK(A != nullptr);
+    if (A)
+    {
+        AllocatorFacade::deallocateUnknown(A);
+    }
+
+    // 大对象无尺寸释放.
+    void* B = AllocatorFacade::allocate(512 * 1024, 16);
+    PICTOR_CHECK(B != nullptr);
+    if (B)
+    {
+        AllocatorFacade::deallocateUnknown(B);
+    }
+
+    // 零尺寸哨兵与 nullptr 安全 no-op.
+    void* Sentinel = AllocatorFacade::allocate(0);
+    PICTOR_CHECK(Sentinel != nullptr);
+    PICTOR_CHECK_NO_THROW(AllocatorFacade::deallocateUnknown(Sentinel));
+    PICTOR_CHECK_NO_THROW(AllocatorFacade::deallocateUnknown(nullptr));
+
+    AllocatorFacade::flushDeferredFrees();
+    const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
+    PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
+    PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
+    AllocatorFacade::unbindObserver(Stats);
+}
+
+PICTOR_TEST_CASE(MemoryAlignmentCapRejected)
+{
+    // 对齐上限 1MB: 超限按分配失败处理(拒绝而非预留 1GB+ 地址空间).
+    PICTOR_CHECK_EQ(AllocatorFacade::allocateNoThrow(64, 2 * 1024 * 1024), nullptr);
+    PICTOR_CHECK_EQ(AllocatorFacade::allocateNoThrow(64, 16 * 1024 * 1024), nullptr);
+    PICTOR_CHECK_THROWS((void)AllocatorFacade::allocate(64, 2 * 1024 * 1024), std::bad_alloc);
+
+    // 上限内(1MB)合法.
+    void* P = AllocatorFacade::allocateNoThrow(64, 1024 * 1024);
+    PICTOR_CHECK(P != nullptr);
+    if (P)
+    {
+        PICTOR_CHECK_EQ(asNumber(P) % (1024 * 1024), std::uintptr_t{0});
+        AllocatorFacade::deallocate(P, 64, 1024 * 1024);
+    }
+}
+
+PICTOR_TEST_CASE(MemoryMultithreadedWrongSizeChurnNoCorruption)
+{
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+
+    constexpr int ThreadCount = 4;
+    constexpr int Iterations  = 3000;
+    std::atomic<bool> Ok{true};
+    {
+        // Threads 容器自身的分配计入统计: 作用域化, 使其析构事件在快照前入账.
+        std::vector<std::thread> Threads;
+        Threads.reserve(ThreadCount);
+
+        for (int T = 0; T < ThreadCount; ++T)
+        {
+            Threads.emplace_back([T, &Ok]() {
+                const std::size_t Sizes[] = {16, 64, 256, 1024, 4096, 300 * 1024};
+                const std::size_t Wrongs[] = {8, 128, 2048, 1024 * 1024};
+                for (int I = 0; I < Iterations; ++I)
+                {
+                    const std::size_t Size  = Sizes[(I + T) % 6];
+                    const std::size_t Align = (I % 3 == 0) ? 64 : 16;
+                    void* Ptr = AllocatorFacade::allocate(Size, Align);
+                    if (!Ptr)
+                    {
+                        Ok = false;
+                        return;
+                    }
+                    touchBlock(Ptr, Size);
+
+                    // 一半概率用错误尺寸/对齐释放(覆盖页表反查与 dedicated 反查).
+                    if ((I % 2) == 0)
+                    {
+                        AllocatorFacade::deallocate(Ptr, Size, Align);
+                    }
+                    else
+                    {
+                        AllocatorFacade::deallocate(Ptr, Wrongs[I % 4], 16);
+                    }
+                }
+                AllocatorFacade::onThreadExit();
+            });
+        }
+        for (std::thread& Thread : Threads)
+        {
+            Thread.join();
+        }
+    }
+
+    PICTOR_CHECK(Ok.load());
+    AllocatorFacade::flushDeferredFrees();
+    // @note: 只断言事件数平衡与无崩溃/无破坏. 小对象按错误尺寸释放时,
+    //       Release 构建无 header 可回填真实尺寸, 释放事件的计账字节为
+    //       调用方尺寸(近似值), CurrentBytes 不作精确断言.
+    const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
+    PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
+    AllocatorFacade::unbindObserver(Stats);
+}
+
+// ---------------------------------------------------------------- 页分配器
+// (P0-5 修复验证: 属主 region 经 OwnerRegion 直连, 归还/合并/再分配闭环)
+
+PICTOR_TEST_CASE(MemoryPageAllocatorReleaseReacquireChurn)
+{
+    const std::size_t PageSize = AllocatorFacade::getPageSize();
+    mem::PageSpan      Spans[4];
+
+    for (std::size_t I = 0; I < 4; ++I)
+    {
+        Spans[I] = AllocatorFacade::acquirePages(1 + I);
+        PICTOR_CHECK(Spans[I].isValid());
+        if (Spans[I].isValid())
+        {
+            touchBlock(Spans[I].Base, Spans[I].getBytes());
+        }
+    }
+
+    // 乱序归还(触发空闲合并与 OwnerRegion 路由).
+    AllocatorFacade::releasePages(Spans[2]);
+    AllocatorFacade::releasePages(Spans[0]);
+    AllocatorFacade::releasePages(Spans[3]);
+    AllocatorFacade::releasePages(Spans[1]);
+
+    // 再分配: 应能复用空闲 span(含合并路径).
+    for (std::size_t I = 0; I < 4; ++I)
+    {
+        mem::PageSpan Again = AllocatorFacade::acquirePages(1 + I);
+        PICTOR_CHECK(Again.isValid());
+        if (Again.isValid())
+        {
+            touchBlock(Again.Base, Again.getBytes());
+            AllocatorFacade::releasePages(Again);
+        }
+    }
+}
+
+#if INFRA_MEM_OVERRIDE_GLOBAL_NEW
+// ---------------------------------------------------------------- 全局 new
+// (P1-11 修复验证: 覆盖层与分配器/测试框架互操作正常)
+
+struct alignas(64) OverAlignedPod
+{
+    std::uint64_t Values[4] = {1, 2, 3, 4};
+};
+
+PICTOR_TEST_CASE(MemoryGlobalNewDeleteOverride)
+{
+    // 普通 new/delete 往返.
+    int* A = new int(42);
+    PICTOR_CHECK(A != nullptr);
+    PICTOR_CHECK_EQ(*A, 42);
+    delete A;
+
+    // 数组 new/delete[] 往返.
+    char* B = new char[128];
+    PICTOR_CHECK(B != nullptr);
+    std::memset(B, 0x5A, 128);
+    delete[] B;
+
+    // 对齐 new/delete(alignas 64)往返.
+    OverAlignedPod* C = new OverAlignedPod();
+    PICTOR_CHECK(C != nullptr);
+    PICTOR_CHECK_EQ(asNumber(C) % 64, std::uintptr_t{0});
+    PICTOR_CHECK_EQ(C->Values[3], std::uint64_t{4});
+    delete C;
+
+    // nothrow 变体.
+    int* D = new (std::nothrow) int(7);
+    PICTOR_CHECK(D != nullptr);
+    if (D)
+    {
+        PICTOR_CHECK_EQ(*D, 7);
+        ::operator delete(D, std::nothrow);
+    }
+}
+#endif
+
+// ---------------------------------------------------------------- 调试守卫
+// (P0-4 修复验证: 原地 realloc 同步 header, 不再产生假 GuardCorruption/UAF)
+
+#if INFRA_MEM_ENABLE_DEBUG_GUARDS && INFRA_MEM_ENABLE_UAF_DETECTION
+PICTOR_TEST_CASE(MemoryInPlaceReallocGuardConsistency)
+{
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+
+    // 33 与 40 落在同一 size class: 原地返回.
+    void* Ptr = AllocatorFacade::allocate(33, 8);
+    PICTOR_CHECK(Ptr != nullptr);
+    if (Ptr)
+    {
+        std::memset(Ptr, 0xAB, 33);
+
+        void* Resized = AllocatorFacade::reallocate(Ptr, 33, 40, 8);
+        PICTOR_CHECK_EQ(Resized, Ptr);
+
+        // 按新尺寸写入并释放: 不应产生假 GuardCorruption / UseAfterFree.
+        std::memset(Resized, 0xBC, 40);
+        AllocatorFacade::deallocate(Resized, 40, 8);
+        AllocatorFacade::flushDeferredFrees();
+
+        const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
+        PICTOR_CHECK_EQ(Snap.GuardCorruptionCount, std::uint64_t{0});
+        PICTOR_CHECK_EQ(Snap.UseAfterFreeCount, std::uint64_t{0});
+        PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
+    }
+
+    AllocatorFacade::unbindObserver(Stats);
+}
+
+PICTOR_TEST_CASE(MemoryQuarantineDetectsUseAfterFreeWrite)
+{
+    // 验证 quarantine/UAF 检测路径确实生效(释放后写入 poison 区 → 事件).
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+
+    void* Ptr = AllocatorFacade::allocate(64, 16);
+    PICTOR_CHECK(Ptr != nullptr);
+    if (Ptr)
+    {
+        std::memset(Ptr, 0xAA, 64);
+        AllocatorFacade::deallocate(Ptr, 64, 16); // 进入 quarantine(poison 0xDD)
+
+        std::memset(Ptr, 0xBB, 64); // 模拟 UAF 写入
+        AllocatorFacade::flushDeferredFrees(); // 排空 quarantine → 扫描 → UAF 事件
+
+        const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
+        PICTOR_CHECK_EQ(Snap.UseAfterFreeCount, std::uint64_t{1});
+    }
+
+    AllocatorFacade::unbindObserver(Stats);
 }
 #endif

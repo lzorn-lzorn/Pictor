@@ -1,6 +1,8 @@
 
 #include <infra/memory/detail/MemSpan.hpp>
 
+#include <cassert>
+
 namespace infra::mem
 {
 
@@ -117,6 +119,10 @@ void MemSpan::pushBlock(void *Block) noexcept
         return;
     }
 
+    // 调试构建下断言块数不越界: 合法归还必有 FreeBlocks < TotalBlocks;
+    // 违反即双重释放/越界归还, 快速失败(Release 构建下饱和加法吸收).
+    assert(FreeBlocks < TotalBlocks && "MemSpan::pushBlock: double free or foreign block");
+
     *reinterpret_cast<void**>(Block) = FreeList;
     FreeList                         = Block;
 
@@ -132,6 +138,10 @@ void MemSpan::pushBatch(void *BatchHead, void *BatchTail, uint32_t BatchCount) n
     {
         return;
     }
+
+    // 调试构建下断言批量归还也不越界(双重释放/外来块快速失败).
+    assert(BatchCount <= static_cast<uint32_t>(TotalBlocks - FreeBlocks) &&
+           "MemSpan::pushBatch: double free or foreign block");
 
     *reinterpret_cast<void **>(BatchTail) = FreeList;
     FreeList                              = BatchHead;
