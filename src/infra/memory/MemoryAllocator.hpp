@@ -23,7 +23,9 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <memory_resource>
+#include <type_traits>
 #include <typeinfo>
 #include <vector>
 
@@ -59,55 +61,45 @@ public:
 
     /**
      * @brief 从统一分配器管线中分配内存块.
-     * @param
-     *     - Size        size_t   请求的字节数.
-     *     - Alignment   size_t   要求的 Alignment(须为 2 的幂, 上限 1MB;
-     *                            超限按分配失败处理).
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
-     *     - ZeroMemory  bool          用户数据是否应被零填充.
-     *     - IsNoThrow   bool          失败时返回 nullptr 而非抛出异常.
-     * @usage
-     *     - 作为需要跟踪分配的引擎系统的默认入口使用.
-     * @return
-     *     - void*  用户数据指针.除非 IsNoThrow 为 true，失败时抛出 std::bad_alloc.
+     * @param Size        size_t   请求的字节数.
+     * @param Alignment   size_t   要求的 Alignment(须为 2 的幂, 上限 1MB; 超限按分配失败处理).
+     * @param ResourceId  uint32_t 可选的资源分组 id.
+     * @param IsZeroMemory  bool     用户数据是否应被零填充.
+     * @param IsNoThrow   bool     失败时返回 nullptr 而非抛出异常.
+     * @return void*  用户数据指针.除非 IsNoThrow 为 true，失败时抛出 std::bad_alloc.
      */
     [[nodiscard]] static void *allocate(
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0,
-        const bool          ZeroMemory = false,
-        const bool          IsNoThrow  = false) {
-        return allocateWithLifetime<AllocationLifetime::Default>(Size, Alignment, ResourceId, ZeroMemory, IsNoThrow);
+        const size_t   Size,
+        const size_t   Alignment    = alignof(std::max_align_t),
+        const uint32_t ResourceId   = 0,
+        const bool     IsZeroMemory = false,
+        const bool     IsNoThrow    = false) {
+        return allocateWithLifetime<AllocationLifetime::Default>(Size, Alignment, ResourceId, IsZeroMemory, IsNoThrow);
     }
 
     /**
      * @brief 以编译期决定的 transient/persistent 生命周期分配内存.
-     * @param
-     *     - Size        size_t   请求的字节数.
-     *     - Alignment   size_t   要求的对齐值.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
-     *     - ZeroMemory  bool          用户数据是否应被零填充.
-     *     - IsNoThrow   bool          失败时返回 nullptr 而非抛出异常.
-     * @usage
-     *     - 供 default/transient/persistent 入口点使用的内部门面辅助函数.
-     * @return
-     *     - void*  用户数据指针.
+     * @param Size        size_t   请求的字节数.
+     * @param Alignment   size_t   要求的对齐值.
+     * @param ResourceId  uint32_t 可选的资源分组 id.
+     * @param IsZeroMemory  bool    用户数据是否应被零填充.
+     * @param IsNoThrow   bool      失败时返回 nullptr 而非抛出异常.
      */
     template<AllocationLifetime Lifetime>
     [[nodiscard]] static void *allocateWithLifetime(
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0,
-        const bool          ZeroMemory = false,
-        const bool          IsNoThrow  = false) {
+        const size_t   Size,
+        const size_t   Alignment    = alignof(std::max_align_t),
+        const uint32_t ResourceId   = 0,
+        const bool     IsZeroMemory = false,
+        const bool     IsNoThrow    = false) {
         AllocationDescriptor Descriptor;
         Descriptor.Size         = Size;
         Descriptor.Alignment    = Alignment;
-        Descriptor.IsZeroMemory = ZeroMemory;
+        Descriptor.IsZeroMemory = IsZeroMemory;
         Descriptor.IsNoThrow    = IsNoThrow;
         Descriptor.ResourceId   = ResourceId;
 
-        void* Ptr = mem::MemoryAllocatorEngine::Self().allocateWithLifetime<Lifetime>(Descriptor);
+        void* Ptr = mem::MemoryAllocatorEngine::self().allocateWithLifetime<Lifetime>(Descriptor);
         if (!Ptr && !Descriptor.IsNoThrow) {
             throwBadAllocException();
         }
@@ -120,7 +112,7 @@ public:
      * @param
      *     - Size        size_t   请求的字节数.
      *     - Alignment   size_t   要求的对齐值.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      *     - ZeroMemory  bool          用户数据是否应被零填充.
      * @usage
      *     - 当调用方需要"失败返回 null"而非异常的行为时使用.
@@ -130,9 +122,23 @@ public:
     [[nodiscard]] static void *allocateNoThrow(
         const size_t        Size,
         const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0,
-        const bool          ZeroMemory = false) noexcept {
-        return allocate(Size, Alignment, ResourceId, ZeroMemory, true);
+        const uint32_t ResourceId = 0,
+        const bool          IsZeroMemory = false) noexcept {
+        return allocate(Size, Alignment, ResourceId, IsZeroMemory, true);
+    }
+
+    /**
+     * @brief malloc_usable_size 语义: 查询指针自用户地址起的连续可用容量.
+     * @param Ptr void*  由本分配器分配的指针.
+     * @usage
+     *     - 供 EngineAllocator::allocate_at_least 与诊断代码使用;
+     *       Release 构建返回 size class / 区域级容量, 调试守卫构建返回
+     *       分配时记录的精确请求尺寸(守卫感知, 见引擎实现注释).
+     *     - 未知指针/已释放块返回 0.
+     * @return size_t  可用字节数.
+     */
+    [[nodiscard]] static size_t getAllocationUsableSize(void* Ptr) noexcept {
+        return mem::MemoryAllocatorEngine::self().getAllocationUsableSize(Ptr);
     }
 
     /**
@@ -141,7 +147,7 @@ public:
      *     - Ptr         void*         allocate 返回的指针.
      *     - Size        size_t   最初请求的 Size.
      *     - Alignment   size_t   最初的 Alignment.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      * @usage
      *     - 始终传入与分配时相同的 Size/Alignment 元数据.
      * @note L4: 释放路径经页表反查真实归属, 错尺寸释放安全(不泄漏/不污染);
@@ -152,15 +158,11 @@ public:
      *     - void
      */
     static void deallocate(
-        void*               Ptr,
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0) noexcept {
-        deallocateWithLifetime<AllocationLifetime::Default>(
-                                                            Ptr,
-                                                            Size,
-                                                            Alignment,
-                                                            ResourceId);
+        void*          Ptr,
+        const size_t   Size,
+        const size_t   Alignment  = alignof(std::max_align_t),
+        const uint32_t ResourceId = 0) noexcept {
+        deallocateWithLifetime<AllocationLifetime::Default>(Ptr, Size, Alignment, ResourceId);
     }
 
     /**
@@ -174,10 +176,10 @@ public:
      *        Magic 失效)被拒绝并广播 DoubleFree 事件, 不再二次入链.
      */
     static void deallocateUnknown(void* Ptr) noexcept {
-        if (!Ptr) {
+        if (!Ptr) [[unlikely]] {
             return;
         }
-        mem::MemoryAllocatorEngine::Self().deallocateUnknown(Ptr);
+        mem::MemoryAllocatorEngine::self().deallocateUnknown(Ptr);
     }
 
     /**
@@ -187,7 +189,7 @@ public:
      *     - OldSize     size_t  原分配大小(Ptr 为 nullptr 时忽略).
      *     - NewSize     size_t  新大小(0 等价于释放后返回 nullptr).
      *     - Alignment   size_t  对齐(需与原分配一致).
-     *     - ResourceId  std::uint32_t 资源分组 id.
+     *     - ResourceId  uint32_t 资源分组 id.
      *     - IsNoThrow   bool         失败时返回 nullptr 而非抛异常.
      * @usage
      *     - 新旧尺寸落在同一 size class 且对齐不变时原地返回(O(1)),
@@ -202,12 +204,12 @@ public:
      *     - void*  新指针(可能等于 Ptr).
      */
     [[nodiscard]] static void *reallocate(
-        void*               Ptr,
-        const size_t        OldSize,
-        const size_t        NewSize,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0,
-        const bool          IsNoThrow  = false) {
+        void*          Ptr,
+        const size_t   OldSize,
+        const size_t   NewSize,
+        const size_t   Alignment  = alignof(std::max_align_t),
+        const uint32_t ResourceId = 0,
+        const bool     IsNoThrow  = false) {
         if (!Ptr) {
             return allocate(NewSize, Alignment, ResourceId, false, IsNoThrow);
         }
@@ -219,7 +221,7 @@ public:
 
         // H2: 先验证源指针归属与旧尺寸(守卫构建下), 再决定快/慢路径:
         // 野指针、已释放指针或虚报的 OldSize 一律失败关闭.
-        if (!mem::MemoryAllocatorEngine::Self().validateReallocSource(Ptr, OldSize)) {
+        if (!mem::MemoryAllocatorEngine::self().validateReallocSource(Ptr, OldSize)) {
             if (!IsNoThrow) {
                 throwBadAllocException();
             }
@@ -236,7 +238,7 @@ public:
             if (OldClass != InvalidSizeClass && OldClass == NewClass) {
                 // 同步调试守卫头中的请求尺寸与后置守卫(守卫关闭时为空操作):
                 // 否则后续按 NewSize 释放会误报 GuardCorruption / UAF.
-                mem::MemoryAllocatorEngine::Self().notifyInPlaceRealloc(Ptr, NewSize);
+                mem::MemoryAllocatorEngine::self().notifyInPlaceRealloc(Ptr, NewSize);
                 return Ptr;
             }
         }
@@ -260,7 +262,7 @@ public:
      *     - Ptr         void*         由对应分配路径返回的指针.
      *     - Size        size_t   最初请求的 Size.
      *     - Alignment   size_t   最初的 Alignment.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      * @usage
      *     - 供 default/transient/persistent 释放 API 使用的内部门面辅助函数.
      * @return
@@ -268,11 +270,11 @@ public:
      */
     template<AllocationLifetime Lifetime>
     static void deallocateWithLifetime(
-        void*               Ptr,
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0) noexcept {
-        if (!Ptr) {
+        void*          Ptr,
+        const size_t   Size,
+        const size_t   Alignment  = alignof(std::max_align_t),
+        const uint32_t ResourceId = 0) noexcept {
+        if (!Ptr) [[unlikely]] {
             return;
         }
 
@@ -280,7 +282,7 @@ public:
         Descriptor.Size       = Size;
         Descriptor.Alignment  = Alignment;
         Descriptor.ResourceId = ResourceId;
-        mem::MemoryAllocatorEngine::Self().deallocateWithLifetime<Lifetime>(Ptr, Descriptor);
+        mem::MemoryAllocatorEngine::self().deallocateWithLifetime<Lifetime>(Ptr, Descriptor);
     }
 
     /**
@@ -288,7 +290,7 @@ public:
      * @param
      *     - Size        size_t   请求的字节数.
      *     - Alignment   size_t   要求的 Alignment.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      *     - ZeroMemory  bool          用户数据是否应被零填充.
      *     - IsNoThrow   bool          失败时返回 nullptr 而非抛异常.
      * @usage
@@ -297,12 +299,12 @@ public:
      *     - void*  用户数据指针.
      */
     [[nodiscard]] static void *allocateTransient(
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0,
-        const bool          ZeroMemory = false,
-        const bool          IsNoThrow  = false) {
-        return allocateWithLifetime<AllocationLifetime::Transient>(Size, Alignment, ResourceId, ZeroMemory, IsNoThrow);
+        const size_t   Size,
+        const size_t   Alignment    = alignof(std::max_align_t),
+        const uint32_t ResourceId   = 0,
+        const bool     IsZeroMemory = false,
+        const bool     IsNoThrow    = false) {
+        return allocateWithLifetime<AllocationLifetime::Transient>(Size, Alignment, ResourceId, IsZeroMemory, IsNoThrow);
     }
 
     /**
@@ -310,7 +312,7 @@ public:
      * @param
      *     - Size        size_t   请求的字节数.
      *     - Alignment   size_t   要求的 Alignment.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      *     - ZeroMemory  bool          用户数据是否应被零填充.
      *     - IsNoThrow   bool          失败时返回 nullptr 而非抛异常.
      * @usage
@@ -319,12 +321,12 @@ public:
      *     - void*  用户数据指针.
      */
     [[nodiscard]] static void *allocatePersistent(
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0,
-        const bool          ZeroMemory = false,
-        const bool          IsNoThrow  = false) {
-        return allocateWithLifetime<AllocationLifetime::Persistent>(Size, Alignment, ResourceId, ZeroMemory, IsNoThrow);
+        const size_t   Size,
+        const size_t   Alignment    = alignof(std::max_align_t),
+        const uint32_t ResourceId   = 0,
+        const bool     IsZeroMemory = false,
+        const bool     IsNoThrow    = false) {
+        return allocateWithLifetime<AllocationLifetime::Persistent>(Size, Alignment, ResourceId, IsZeroMemory, IsNoThrow);
     }
 
     /**
@@ -333,17 +335,17 @@ public:
      *     - Ptr         void*         allocateTransient() 返回的指针.
      *     - Size        size_t   最初请求的 Size.
      *     - Alignment   size_t   最初的 Alignment.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      * @usage
      *     - 与 allocateTransient() 配对使用，以保持生命周期提示一致.
      * @return
      *     - void
      */
     static void deallocateTransient(
-        void*               Ptr,
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0) noexcept {
+        void*          Ptr,
+        const size_t   Size,
+        const size_t   Alignment  = alignof(std::max_align_t),
+        const uint32_t ResourceId = 0) noexcept {
         deallocateWithLifetime<AllocationLifetime::Transient>(Ptr, Size, Alignment, ResourceId);
     }
 
@@ -353,17 +355,17 @@ public:
      *     - Ptr         void*         allocatePersistent() 返回的指针.
      *     - Size        size_t   最初请求的 Size.
      *     - Alignment   size_t   最初的 Alignment.
-     *     - ResourceId  std::uint32_t 可选的资源分组 id.
+     *     - ResourceId  uint32_t 可选的资源分组 id.
      * @usage
      *     - 与 allocatePersistent() 配对使用，以保持生命周期提示一致.
      * @return
      *     - void
      */
     static void deallocatePersistent(
-        void*               Ptr,
-        const size_t        Size,
-        const size_t        Alignment  = alignof(std::max_align_t),
-        const std::uint32_t ResourceId = 0) noexcept {
+        void*          Ptr,
+        const size_t   Size,
+        const size_t   Alignment  = alignof(std::max_align_t),
+        const uint32_t ResourceId = 0) noexcept {
         deallocateWithLifetime<AllocationLifetime::Persistent>(Ptr, Size, Alignment, ResourceId);
     }
 
@@ -379,7 +381,7 @@ public:
      *     - void
      */
     static void onThreadExit() noexcept {
-        mem::MemoryAllocatorEngine::Self().onThreadExit();
+        mem::MemoryAllocatorEngine::self().onThreadExit();
     }
 
     /**
@@ -392,29 +394,29 @@ public:
      *     - void
      */
     static void flushDeferredFrees() noexcept {
-        mem::MemoryAllocatorEngine::Self().flushDeferredFrees();
+        mem::MemoryAllocatorEngine::self().flushDeferredFrees();
     }
 
     /**
      * @brief 设置注入到分配元数据中的当前 Frame id.
      * @param
-     *     - Frame  std::uint32_t  帧号.
+     *     - Frame  uint32_t  帧号.
      * @usage
      *     - 在每帧游戏逻辑分配之前更新一次.
      * @return
      *     - void
      */
-    static void setCurrentFrame(const std::uint32_t Frame) noexcept {
-        mem::MemoryAllocatorEngine::Self().setCurrentFrame(Frame);
+    static void setCurrentFrame(const uint32_t Frame) noexcept {
+        mem::MemoryAllocatorEngine::self().setCurrentFrame(Frame);
     }
 
     /**
      * @brief 返回当前帧号.
      * @return
-     *     - std::uint32_t  当前帧号.
+     *     - uint32_t  当前帧号.
      */
-    [[nodiscard]] static std::uint32_t getCurrentFrame() noexcept {
-        return mem::MemoryAllocatorEngine::Self().getCurrentFrame();
+    [[nodiscard]] static uint32_t getCurrentFrame() noexcept {
+        return mem::MemoryAllocatorEngine::self().getCurrentFrame();
     }
 
     /**
@@ -427,7 +429,7 @@ public:
      *     - size_t  成功执行的预热分配数量.
      */
     [[nodiscard]] static size_t prewarm(const std::vector<MemoryPrewarmRequest> &Requests) {
-        return mem::MemoryAllocatorEngine::Self().prewarm(Requests);
+        return mem::MemoryAllocatorEngine::self().prewarm(Requests);
     }
 
     /**
@@ -440,7 +442,7 @@ public:
      *     - RuntimeStats  当前分配器运行时计数器.
      */
     [[nodiscard]] static RuntimeStats getStats() {
-        return mem::MemoryAllocatorEngine::Self().getRuntimeStats();
+        return mem::MemoryAllocatorEngine::self().getRuntimeStats();
     }
 
     // ============================ 观测 ======================================
@@ -459,7 +461,7 @@ public:
      */
     template<typename ObserverType>
     static void bindObserver(ObserverType &Observer) {
-        mem::MemoryAllocatorEngine::Self().getEventBus().bind(Observer);
+        mem::MemoryAllocatorEngine::self().getEventBus().bind(Observer);
     }
 
     /**
@@ -473,7 +475,7 @@ public:
      */
     template<typename ObserverType>
     static void unbindObserver(ObserverType &Observer) {
-        mem::MemoryAllocatorEngine::Self().getEventBus().unbind(Observer);
+        mem::MemoryAllocatorEngine::self().getEventBus().unbind(Observer);
     }
 
     /**
@@ -486,7 +488,7 @@ public:
      *     - MemoryEventBus&  共享的 Event 总线实例.
      */
     [[nodiscard]] static MemoryEventBus &getEventBus() {
-        return mem::MemoryAllocatorEngine::Self().getEventBus();
+        return mem::MemoryAllocatorEngine::self().getEventBus();
     }
 
     // ================== 内部系统外部封装: VirtualMemory ======================
@@ -512,9 +514,9 @@ public:
      */
     [[nodiscard]] static mem::VirtualRegion reserveVirtualRegion(
         const size_t  Bytes,
-        const bool    HugePage = false,
-        const int32_t NumaNode = -1) noexcept {
-        return mem::VirtualMemory::reserve(Bytes, HugePage, NumaNode);
+        const bool    IsHugePage = false,
+        const int32_t NumaNode   = -1) noexcept {
+        return mem::VirtualMemory::reserve(Bytes, IsHugePage, NumaNode);
     }
 
     /** @brief 提交保留地址空间中的物理页. */
@@ -536,7 +538,7 @@ public:
 
     /** @brief 分配器内部页大小(通常等于系统页大小). */
     [[nodiscard]] static size_t getPageSize() noexcept {
-        return mem::MemoryAllocatorEngine::Self().getPageSize();
+        return mem::MemoryAllocatorEngine::self().getPageSize();
     }
 
     /**
@@ -548,13 +550,13 @@ public:
      * @return
      *     - mem::PageSpan  页 span; 失败时 isValid()==false.
      */
-    [[nodiscard]] static mem::PageSpan acquirePages(const size_t PageCount) {
-        return mem::MemoryAllocatorEngine::Self().acquirePages(PageCount);
+    [[nodiscard]] static mem::PageSpan acquirePages(size_t const PageCount) {
+        return mem::MemoryAllocatorEngine::self().acquirePages(PageCount);
     }
 
     /** @brief 归还 acquirePages() 取得的页 span. */
-    static void releasePages(const mem::PageSpan &Span) noexcept {
-        mem::MemoryAllocatorEngine::Self().releasePages(Span);
+    static void releasePages(mem::PageSpan const& Span) noexcept {
+        mem::MemoryAllocatorEngine::self().releasePages(Span);
     }
 
     // ================== 内部系统外部封装: CentralPool ========================
@@ -565,7 +567,7 @@ public:
      *     - mem::CentralPool::PageToSpanPoolStats  聚合统计.
      */
     [[nodiscard]] static mem::CentralPool::PageToSpanPoolStats getCentralPoolStats() {
-        return mem::MemoryAllocatorEngine::Self().getCentralPoolStats();
+        return mem::MemoryAllocatorEngine::self().getCentralPoolStats();
     }
 
     // ================== 内部系统外部封装: ThreadCache ========================
@@ -577,12 +579,12 @@ public:
 
     /** @brief 当前线程 ThreadCache 保留字节数(无缓存时为 0, 不创建). */
     [[nodiscard]] static size_t getCurrentThreadCacheBytes() noexcept {
-        return mem::MemoryAllocatorEngine::Self().getCurrentThreadCacheBytes();
+        return mem::MemoryAllocatorEngine::self().getCurrentThreadCacheBytes();
     }
 
     /** @brief 当前线程 ThreadCache deferred 保留字节数(无缓存时为 0, 不创建). */
     [[nodiscard]] static size_t getCurrentThreadCacheDeferredBytes() noexcept {
-        return mem::MemoryAllocatorEngine::Self().getCurrentThreadCacheDeferredBytes();
+        return mem::MemoryAllocatorEngine::self().getCurrentThreadCacheDeferredBytes();
     }
 
     // ================== 内部系统外部封装: MemoryTracker ======================
@@ -597,7 +599,7 @@ public:
      * @return
      *     - void
      */
-    static void trackMemoryEvent(const MemoryEvent &Event) {
+    static void trackMemoryEvent(MemoryEvent const& Event) {
         MemoryTracker::global().onMemoryEvent(Event);
     }
 
@@ -608,7 +610,7 @@ public:
      * @return
      *     - bool  报告成功写入时为 true.
      */
-    [[nodiscard]] static bool flushMemoryTrackerReport(const std::filesystem::path &Path) {
+    [[nodiscard]] static bool flushMemoryTrackerReport(std::filesystem::path const& Path) {
         return MemoryTracker::global().flushToFile(Path);
     }
 
@@ -646,33 +648,21 @@ class EngineAllocator {
 public:
     using value_type = Ty;
 
-    /**
-     * @brief 默认构造 STL 适配器分配器.
-     * @param
-     *     - none
-     * @usage
-     *     - 作为 std 容器的分配器实参使用.
-     * @return
-     *     - void
-     */
+    // 无状态全局分配器: 所有实例语义等价. C++20+ 容器以本 trait(而非
+    // operator==)判定分配器等价, 从而允许跨实例 move-assign/swap 窃取
+    // 缓冲区. 虽可由 std::is_empty 隐式推导, 显式声明作为契约固化,
+    // 防止将来误加状态成员时容器行为被静默改变.
+    using is_always_equal = std::true_type;
+
     constexpr EngineAllocator() noexcept = default;
 
     template<typename Other>
-    constexpr EngineAllocator(const EngineAllocator<Other> &) noexcept {
+    constexpr EngineAllocator(EngineAllocator<Other> const&) noexcept {
     }
 
-    /**
-     * @brief 为 STL 容器分配连续的带类型存储.
-     * @param
-     *     - count  size_t  元素数量.
-     * @usage
-     *     - 在增长过程中由 STL 容器内部调用.
-     * @return
-     *     - Ty*  带类型存储指针.
-     */
-    [[nodiscard]] Ty *allocate(const size_t count) {
+    [[nodiscard]] Ty *allocate(size_t const count) {
         // 溢出防护: count * sizeof(Ty) 回绕会导致少分配 + 越界写.
-        if (count > std::numeric_limits<size_t>::max() / sizeof(Ty)) {
+        if (count > std::numeric_limits<size_t>::max() / sizeof(Ty)) [[unlikely]] {
             throwBadAllocException();
         }
 
@@ -682,16 +672,32 @@ public:
     }
 
     /**
-     * @brief 释放由此分配器先前分配的带类型存储.
-     * @param
-     *     - Ptr    Ty*          存储指针.
-     *     - count  size_t  元素数量.
+     * @brief C++23 扩展: 一次分配并报告实际可用容量, 供 std::vector 等容器
+     *        在增长时省下多轮 realloc + 拷贝.
+     * @param Count size_t  请求元素数.
      * @usage
-     *     - 在收缩/析构过程中由 STL 容器内部调用.
-     * @return
-     *     - void
+     *     - MSVC/libstdc++ 在 C++23 模式下经 allocator_traits 优先调用本
+     *       成员; 可用容量经页表反查真实 size class / dedicated 区域
+     *       (守卫构建下以 header 记录尺寸为界, 见 getAllocationUsableSize).
+     * @return std::allocation_result<Ty*, size_t>  count >= Count(元素),
+     *         ptr 与 count 容量均可安全写入.
      */
-    void deallocate(Ty* Ptr, const size_t count) noexcept {
+    [[nodiscard]] std::allocation_result<Ty *, size_t> allocate_at_least(size_t const Count) {
+        if (Count > std::numeric_limits<size_t>::max() / sizeof(Ty)) [[unlikely]] {
+            throwBadAllocException();
+        }
+
+        // 零请求按 1 元素分配(与 allocator_traits 默认回退行为一致), 避免
+        // 零尺寸哨兵指针与 0 容量组合. 注意引擎门面以【字节】为单位.
+        const size_t Request     = (Count == 0 ? 1 : Count) * sizeof(Ty);
+        void*        Ptr         = AllocatorFacade::allocate(Request, alignof(Ty));
+        const size_t UsableBytes = AllocatorFacade::getAllocationUsableSize(Ptr);
+        const size_t UsableCount =
+            UsableBytes >= sizeof(Ty) ? UsableBytes / sizeof(Ty) : (Count == 0 ? 1 : Count);
+        return {static_cast<Ty *>(Ptr), UsableCount};
+    }
+
+    void deallocate(Ty* Ptr, size_t const count) noexcept {
         AllocatorFacade::deallocate(Ptr, count * sizeof(Ty), alignof(Ty));
     }
 
@@ -708,15 +714,15 @@ public:
 
 class EngineMemoryResource final : public std::pmr::memory_resource {
 protected:
-    [[nodiscard]] void *do_allocate(const size_t bytes, const size_t Alignment) override {
+    [[nodiscard]] void *do_allocate(size_t const bytes, size_t const Alignment) override {
         return AllocatorFacade::allocate(bytes, Alignment);
     }
 
-    void do_deallocate(void* Ptr, const size_t bytes, const size_t Alignment) override {
+    void do_deallocate(void* Ptr, size_t const bytes, size_t const Alignment) override {
         AllocatorFacade::deallocate(Ptr, bytes, Alignment);
     }
 
-    [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource &other) const noexcept override {
+    [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override {
         // 门面为无状态全局分配器: 所有 EngineMemoryResource 实例语义等价,
         // 恒等比较使 pmr 容器跨实例 move/splice 可以窃取缓冲区
         // (否则会退化为逐元素拷贝).

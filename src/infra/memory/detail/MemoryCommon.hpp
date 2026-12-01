@@ -482,7 +482,7 @@ class MemoryEventBus {
 public:
     // @note: 快照惰性创建(bind 时按需分配)。不能在构造器中 make_shared:
     //        全局 operator new 被替换后, 引擎构造期的任何堆分配都会重入
-    //        MemoryAllocatorEngine::Self() 造成"函数内静态对象递归初始化".
+    //        MemoryAllocatorEngine::self() 造成"函数内静态对象递归初始化".
     MemoryEventBus() = default;
 
     template<CMemoryObserver ObserverType>

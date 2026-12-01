@@ -159,7 +159,7 @@ public:
 
     MemoryAllocatorEngine &operator=(const MemoryAllocatorEngine &) = delete;
 
-    [[nodiscard]] static MemoryAllocatorEngine &Self();
+    [[nodiscard]] static MemoryAllocatorEngine &self();
 
     static void configureBeforeFirstUse(const AllocatorConfig &InConfig);
 
@@ -179,10 +179,10 @@ public:
         // 也恢复走 turbo 快路径, 杜绝观察者自递归.
         const bool HasObservers = EventBus.hasObservers() && MemoryEventEmitDepth == 0;
 
-        // —— Turbo 直通快路径: Release 构建(无守卫/UAF)、无观察者、对齐 ≤ 16、
-        //    小对象、非 Persistent 时, 完全绕过管线(Context 构造/校验/布局/
-        //    事件广播), 直接走线程缓存 —— 与 malloc 的 lookaside 快路径同量级.
-        //    守卫关闭时 HeaderSize/UserOffset 均为 0, 用户指针即块指针.
+        // Turbo 直通快路径: Release 构建(无守卫/UAF), 无观察者, 对齐 ≤ 16,
+        // 小对象, 非 Persistent 时, 完全绕过管线(Context 构造/校验/布局/
+        // 事件广播), 直接走线程缓存 —— 与 malloc 的 lookaside 快路径同量级.
+        // 守卫关闭时 HeaderSize/UserOffset 均为 0, 用户指针即块指针.
         if constexpr (!MemoryCompileEnableDebugGuards && !MemoryCompileEnableUseAfterFreeDetection) {
             if (!HasObservers &&
                 Lifetime != AllocationLifetime::Persistent &&
@@ -273,7 +273,7 @@ public:
 
         // —— 统一归属判定(调试与发布一致): 一律经页表反查真实 span ——
         //    不再存在"按调用方尺寸直接释放"的信任面, 且小对象块不依赖
-        //    调用方描述符即可正确释放(错尺寸/错对齐都不泄漏、不污染):
+        //    调用方描述符即可正确释放(错尺寸/错对齐都不泄漏, 不污染):
         //      * 命中: 按真实 class/块地址释放;
         //      * 未命中: 校验描述符后尝试 dedicated 表按指针反查;
         //      * 都失败: 判定为无效指针, 发 ValidationError 并丢弃.
@@ -353,9 +353,9 @@ public:
 
     MemoryEventBus &getEventBus() noexcept;
 
-    [[nodiscard]] std::uint32_t getCurrentFrame() const noexcept;
+    [[nodiscard]] uint32_t getCurrentFrame() const noexcept;
 
-    void setCurrentFrame(const std::uint32_t Frame) noexcept;
+    void setCurrentFrame(const uint32_t Frame) noexcept;
 
     void onThreadExit() noexcept;
 
@@ -394,7 +394,7 @@ public:
      *        调用方声明的 OldSize 不超出分配时记录的真实请求尺寸.
      * @param Ptr void*  待重分配的旧指针(可为零尺寸哨兵).
      * @param OldSize size_t  调用方声明的旧尺寸.
-     * @usage AllocatorFacade::reallocate 在快/慢路径之前调用: 野指针、已释放
+     * @usage AllocatorFacade::reallocate 在快/慢路径之前调用: 野指针, 已释放
      *        指针或虚报的旧尺寸一律返回 false(失败关闭), 杜绝"原地返回
      *        悬空指针"与"memcpy 越界读旧块".
      * @return bool  指针归属可确认且旧尺寸可信时为 true.
@@ -402,6 +402,22 @@ public:
      *       零尺寸哨兵与 nullptr 视为已知(仅 0 字节拷贝语义).
      */
     [[nodiscard]] bool validateReallocSource(void* Ptr, const size_t OldSize) noexcept;
+
+    /**
+     * @brief malloc_usable_size 语义: 返回指针自用户地址起【连续且可安全
+     *        写入】的容量(守卫感知).
+     * @param Ptr void*  由本分配器分配的指针.
+     * @usage
+     *     - 供 EngineAllocator::allocate_at_least / 诊断代码查询真实容量;
+     *       Release 构建无守卫, 小对象返回整个 size class 容量(整数倍
+     *       rounding), dedicated 返回区域剩余容量; 调试守卫构建下必须
+     *       以 header/record 记录的请求尺寸为界 —— 类内后置守卫位于
+     *       用户区之后, 超出请求尺寸的"连续可用区"会越过守卫字节,
+     *       谎报将造成容器写穿守卫 → 假 GuardCorruption.
+     *     - 未知指针/已释放块返回 0.
+     * @return size_t  可用字节数(0 表示不属于本分配器或不可用).
+     */
+    [[nodiscard]] size_t getAllocationUsableSize(void* Ptr) noexcept;
 
     // ---- 内部系统外部封装(供 infra::AllocatorFacade 转发) ---------------------
 
@@ -439,8 +455,8 @@ private:
         size_t             BlockSize      = 0;
         std::uint16_t      SizeClassIndex = InvalidSizeClass;
         uint64_t           AllocationId   = 0;
-        std::uint32_t      FrameIndex     = 0;
-        std::uint32_t      ResourceId     = 0;
+        uint32_t      FrameIndex     = 0;
+        uint32_t      ResourceId     = 0;
         AllocationLifetime Lifetime       = AllocationLifetime::Default;
     };
 
@@ -519,13 +535,10 @@ private:
 
         if (Context.Layout.IsSmallAllocation) {
             if constexpr (Lifetime == AllocationLifetime::Persistent) {
-                void*               Block   = nullptr;
-                const std::uint32_t fetched = CentralPool.fetchBatch(
-                                                                     Context.Layout.SizeClassIndex,
-                                                                     &Block,
-                                                                     1);
+                void*          Block   = nullptr;
+                const uint32_t Fetched = CentralPool.fetchBatch(Context.Layout.SizeClassIndex, &Block, 1);
 
-                if (fetched == 0 || !Block) {
+                if (Fetched == 0 || !Block) {
                     Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
                     return false;
                 }
@@ -539,9 +552,7 @@ private:
             }
             else {
                 ThreadCache &               Cache    = ThreadCacheRegistry::self();
-                const ThreadCacheAllocation Decision = Cache.allocate(
-                                                                      Context.Layout.SizeClassIndex,
-                                                                      Context.Layout.BlockSize);
+                const ThreadCacheAllocation Decision = Cache.allocate(Context.Layout.SizeClassIndex, Context.Layout.BlockSize);
 
                 if (!Decision.Block) {
                     Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
@@ -808,7 +819,7 @@ private:
     /** @brief 广播 DoubleFree 事件(二次释放被拒绝时, 见 deallocateWithLifetime). */
     void emitDoubleFreeEvent(AllocationContext &Context) noexcept;
 
-    [[nodiscard]] std::uint32_t captureStackId() const noexcept;
+    [[nodiscard]] uint32_t captureStackId() const noexcept;
 
     [[nodiscard]] static uint64_t generateAllocationId() noexcept;
 
@@ -852,7 +863,7 @@ private:
     CentralPool     CentralPool;
     MemoryEventBus  EventBus;
 
-    std::atomic<std::uint32_t> CurrentFrame              = 0;
+    std::atomic<uint32_t> CurrentFrame              = 0;
     size_t                     ActiveDedicatedShardCount = MemoryFacadeMinShardCount;
 
     std::array<DedicatedAllocationShard, MaxDedicatedShardCount> DedicatedAllocationShards = {};

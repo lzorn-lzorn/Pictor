@@ -422,6 +422,44 @@ PICTOR_TEST_CASE(MemoryEngineAllocatorWithStlContainer)
     PICTOR_CHECK_EQ(Values.back(), 9999);
 }
 
+PICTOR_TEST_CASE(MemoryUsableSizeAndAllocateAtLeast)
+{
+    // usable size 语义: 返回容量不小于请求(Release 为 size class 容量,
+    // 守卫构建为 header 记录的精确请求尺寸), 且按返回容量释放安全.
+    constexpr std::size_t Request = 100;
+    void* Ptr = AllocatorFacade::allocate(Request, 16);
+    PICTOR_CHECK(Ptr != nullptr);
+    if (Ptr)
+    {
+        const std::size_t Usable = AllocatorFacade::getAllocationUsableSize(Ptr);
+        PICTOR_CHECK(Usable >= Request);
+        // 报告的容量必须可安全写入.
+        std::memset(Ptr, 0x5A, Usable);
+        AllocatorFacade::deallocate(Ptr, Usable, 16);
+    }
+
+    // C++23 allocate_at_least: 报告的 count 容量可写入, 并按 count 释放
+    // (模拟容器使用 allocate_at_least 后的实际归还路径).
+    EngineAllocator<std::uint64_t> Alloc;
+    const auto Result = Alloc.allocate_at_least(13);
+    PICTOR_CHECK(Result.ptr != nullptr);
+    PICTOR_CHECK(Result.count >= 13);
+    if (Result.ptr)
+    {
+        for (std::size_t I = 0; I < Result.count; ++I)
+        {
+            Result.ptr[I] = 0xDEADBEEF;
+        }
+        Alloc.deallocate(Result.ptr, Result.count);
+    }
+
+    // 未知指针: usable size 为 0(无副作用).
+    PICTOR_CHECK_EQ(
+        AllocatorFacade::getAllocationUsableSize(reinterpret_cast<void *>(std::uintptr_t{0x1234})),
+        std::size_t{0});
+    PICTOR_CHECK_EQ(AllocatorFacade::getAllocationUsableSize(nullptr), std::size_t{0});
+}
+
 PICTOR_TEST_CASE(MemoryEngineMemoryResourceWithPmrContainer)
 {
     EngineMemoryResource Resource;

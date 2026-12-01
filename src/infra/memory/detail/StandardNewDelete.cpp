@@ -3,7 +3,7 @@
 //
 // 由 CMake 选项 PICTOR_MEM_OVERRIDE_GLOBAL_NEW(默认 ON)控制是否编译进
 // InfraMemory. 静态库的对象文件只有被引用才会被链接器拉入, 因此
-// MemoryAllocatorEngine::Self() 调用 EnsureStandardNewDeleteLinked()
+// MemoryAllocatorEngine::self() 调用 EnsureStandardNewDeleteLinked()
 // 强制引用本翻译单元(关闭选项时该调用被编译期剔除).
 //
 // 覆盖语义:

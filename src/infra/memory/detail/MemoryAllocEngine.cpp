@@ -20,7 +20,7 @@ void EnsureStandardNewDeleteLinked();
 #endif
 
 namespace {
-// 配置互斥: 关闭 configureBeforeFirstUse 与首次 Self() 构造之间的窄竞态窗口
+// 配置互斥: 关闭 configureBeforeFirstUse 与首次 self() 构造之间的窄竞态窗口
 // (此前 configure 直接写全局配置, 与构造线程的读取构成数据竞争).
 std::mutex &getConfigMutex() noexcept {
     static std::mutex ConfigMutex;
@@ -45,13 +45,13 @@ MemoryAllocatorEngine::~MemoryAllocatorEngine() {
     releaseDedicatedNodeChunks();
 }
 
-MemoryAllocatorEngine &MemoryAllocatorEngine::Self() {
+MemoryAllocatorEngine &MemoryAllocatorEngine::self() {
     // 构造一次性完成；SelfConstructed 只在首次构造时置位，避免在每次
     // allocate/deallocate 热路径上对共享原子做 release 写造成缓存行失效.
     //
     // 自举安全: 引擎实例放置于静态存储(placement new), 不走全局 operator
     // new —— 全局 new 被本模块覆盖后, 若仍用 new 构造引擎将发生
-    // "函数内静态对象初始化递归"(Self → operator new → Self).
+    // "函数内静态对象初始化递归"(self → operator new → self).
     struct StorageBlock {
         alignas(MemoryAllocatorEngine) std::byte Data[sizeof(MemoryAllocatorEngine)];
     };
@@ -239,6 +239,54 @@ bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSiz
     else {
         return true;
     }
+}
+
+size_t MemoryAllocatorEngine::getAllocationUsableSize(void* Ptr) noexcept {
+    if (!Ptr || isZeroSizeAllocationPointer(Ptr)) {
+        return 0;
+    }
+
+    // 小对象: 页表反查真实块.
+    const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
+    if (Probe.Valid) {
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
+            if (Header->Magic != DebugHeaderMagic) {
+                return 0; // 已释放/无效块
+            }
+            // 守卫构建: 连续可用区止于后置守卫起点, 即分配时记录的请求
+            // 尺寸(类内请求尺寸之后的 slack 之前隔着 16B 后置守卫, 不可
+            // 并入连续范围, 否则容器会写穿守卫).
+            return Header->RequestedSize;
+        }
+        // Release: 无守卫, 整个块(用户偏移之后)都可安全写入.
+        if (Probe.BlockSize <= Probe.UserOffset) {
+            return 0;
+        }
+        return Probe.BlockSize - Probe.UserOffset;
+    }
+
+    // 大对象/高对齐: dedicated 表按指针反查.
+    DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Ptr);
+    std::lock_guard           Lock(Shard.Mutex);
+    const auto                It = Shard.Allocations.find(dedicatedAllocationKey(Ptr));
+    if (It == Shard.Allocations.end()) {
+        return 0;
+    }
+
+    const DedicatedAllocation &Record = It->second->Record;
+    if constexpr (MemoryCompileEnableDebugGuards) {
+        const auto *Header = reinterpret_cast<const DebugHeader *>(Record.Region.Base);
+        if (Header->Magic != DebugHeaderMagic) {
+            return 0;
+        }
+        return Record.RequestedSize;
+    }
+
+    if (Record.Region.ReservedSize <= Record.UserOffset) {
+        return 0;
+    }
+    return Record.Region.ReservedSize - Record.UserOffset;
 }
 
 void MemoryAllocatorEngine::deallocateUnknown(void* Ptr) noexcept {

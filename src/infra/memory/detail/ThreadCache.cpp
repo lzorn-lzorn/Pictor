@@ -24,7 +24,7 @@ ThreadCacheRegistry::ThreadLocalSlot::~ThreadLocalSlot() {
     // @note 析构期访问的其它 thread_local(线程哈希等)均为平凡可析构类型,
     //       其存储在线程完全退出前保持有效; 引擎单例为进程级静态存储,
     //       不受 TLS 析构顺序影响.
-    MemoryAllocatorEngine::Self().flushQuarantine();
+    MemoryAllocatorEngine::self().flushQuarantine();
     recycleCurrentCache();
 }
 
