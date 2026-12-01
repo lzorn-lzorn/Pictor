@@ -61,6 +61,7 @@ public:
      *       分配的块不在统计口径内, 释放时产生"未知指针".
      */
     void onMemoryEvent(const MemoryEvent &Event) {
+        EventEmitScope Scope;
         if (Event.Type == MemoryEventType::Allocate) {
             LeakRecord Record;
             Record.Size         = Event.Size;
@@ -108,13 +109,19 @@ public:
      * @return std::vector<std::pair<void*, LeakRecord>>  当前泄漏记录的副本.
      */
     [[nodiscard]] std::vector<std::pair<void *, LeakRecord> > getLeakSnapshot() const {
-        std::lock_guard                             Lock(Mutex);
         std::vector<std::pair<void *, LeakRecord> > Leaks;
-        Leaks.reserve(LiveAllocations.size());
-        for (const auto &[ptr, Record]: LiveAllocations) {
-            Leaks.emplace_back(ptr, Record);
+        for (;;) {
+            std::unique_lock Lock(Mutex);
+            const auto Required = LiveAllocations.size();
+            if (Required <= Leaks.capacity()) {
+                for (const auto &[Ptr, Record] : LiveAllocations) {
+                    if (Ptr != Leaks.data()) Leaks.emplace_back(Ptr, Record);
+                }
+                return Leaks;
+            }
+            Lock.unlock();
+            Leaks.reserve(Required < Leaks.max_size() / 2 ? Required * 2 : Required);
         }
-        return Leaks;
     }
 
     /**
@@ -159,6 +166,7 @@ struct MemoryStatisticsSnapshot {
     uint64_t CentralReturnCount   = 0;
     uint64_t OsAllocateCount      = 0;
     uint64_t OsReleaseCount       = 0;
+    // @note 以下四项仅统计已投递事件，VM 操作总量见 getVirtualMemoryStatistics()。
     uint64_t ReserveCount         = 0;
     uint64_t CommitCount          = 0;
     uint64_t DecommitCount        = 0;
@@ -175,8 +183,8 @@ struct MemoryStatisticsSnapshot {
  * @note 计数按线程哈希写入独立桶(64 桶), 热路径上没有共享计数器竞争；
  *       桶本身为原子计数: 线程哈希冲突时多个线程可能落到同一桶,
  *       原子 fetch_add 保证不丢计数(代价仅为冲突时的 cache-line 竞争).
- *       仅 CurrentBytes/PeakBytes 是共享原子(存活字节必须全局一致).
- *       getSnapshot() 读取普通 uint64_t 桶, 存在良性竞态(结果可能略滞后),
+ *       按地址分片记录本统计区间观察到的请求尺寸；未配对释放只增加事件计数。
+ *       getSnapshot() 分别读取原子桶(结果可能略滞后),
  *       不保证精确时刻一致性.reset() 需在无并发分配活动时调用(帧边界/
  *       测试检查点), 否则可能丢失进行中的计数.
  */
@@ -189,21 +197,42 @@ public:
      * @param event const MemoryEvent&  分配器管线发出的事件.
      * @usage 将此观测器绑定到 AllocatorFacade 事件总线以获取运行时指标.
      */
-    void onMemoryEvent(const MemoryEvent &event) noexcept {
+    void onMemoryEvent(const MemoryEvent &event) {
         const size_t Bucket = getThreadBucketIndex();
         switch (event.Type) {
-            case MemoryEventType::Allocate:
+            case MemoryEventType::Allocate: {
                 Counts[CounterAllocate][Bucket].fetch_add(1, std::memory_order_relaxed);
-                CurrentBytes.fetch_add(event.Size, std::memory_order_relaxed);
-                updatePeak();
+                if (event.UserPtr) {
+                    EventEmitScope Scope;
+                    auto &Shard = shardFor(event.UserPtr);
+                    std::lock_guard Lock(Shard.Mutex);
+                    auto &Previous = Shard.Sizes[event.UserPtr];
+                    if (event.Size >= Previous) {
+                        const auto Delta = event.Size - Previous;
+                        updatePeak(CurrentBytes.fetch_add(Delta, std::memory_order_relaxed) + Delta);
+                    } else {
+                        CurrentBytes.fetch_sub(Previous - event.Size, std::memory_order_relaxed);
+                    }
+                    Previous = event.Size;
+                }
                 if (event.FromOS) {
                     Counts[CounterOsAllocate][Bucket].fetch_add(1, std::memory_order_relaxed);
                 }
                 break;
+            }
 
             case MemoryEventType::Deallocate:
                 Counts[CounterDeallocate][Bucket].fetch_add(1, std::memory_order_relaxed);
-                subtractCurrentBytes(event.Size);
+                if (event.UserPtr) {
+                    EventEmitScope Scope;
+                    auto &Shard = shardFor(event.UserPtr);
+                    std::lock_guard Lock(Shard.Mutex);
+                    auto Found = Shard.Sizes.find(event.UserPtr);
+                    if (Found != Shard.Sizes.end()) {
+                        CurrentBytes.fetch_sub(Found->second, std::memory_order_relaxed);
+                        Shard.Sizes.erase(Found);
+                    }
+                }
                 if (event.FromOS) {
                     Counts[CounterOsRelease][Bucket].fetch_add(1, std::memory_order_relaxed);
                 }
@@ -291,6 +320,8 @@ public:
 
      */
     void reset() noexcept {
+        EventEmitScope Scope;
+        for (auto &Shard : SizeShards) Shard.Sizes.clear();
         for (auto &Counter: Counts) {
             for (auto &Bucket: Counter) {
                 Bucket.store(0, std::memory_order_relaxed);
@@ -335,26 +366,20 @@ private:
         return Sum;
     }
 
-    void updatePeak() noexcept {
-        size_t Current = CurrentBytes.load(std::memory_order_relaxed);
+    void updatePeak(const size_t Current) noexcept {
         size_t peak    = PeakBytes.load(std::memory_order_relaxed);
         while (Current > peak && !PeakBytes.compare_exchange_weak(peak, Current, std::memory_order_relaxed)) {
         }
     }
 
-    // 带下溢钳制的减法：避免调用方传入错误 size 导致无符号回绕.
-    void subtractCurrentBytes(const size_t Delta) noexcept {
-        size_t Current = CurrentBytes.load(std::memory_order_relaxed);
-        for (;;) {
-            const size_t Next = Current >= Delta ? Current - Delta : 0;
-            if (CurrentBytes.compare_exchange_weak(
-                                                   Current,
-                                                   Next,
-                                                   std::memory_order_relaxed,
-                                                   std::memory_order_relaxed)) {
-                break;
-            }
-        }
+    struct SizeShard {
+        std::mutex Mutex;
+        std::unordered_map<void *, size_t> Sizes;
+    };
+    std::array<SizeShard, 16> SizeShards;
+
+    SizeShard &shardFor(void *Ptr) noexcept {
+        return SizeShards[(reinterpret_cast<std::uintptr_t>(Ptr) >> 4) % SizeShards.size()];
     }
 
     std::array<std::array<std::atomic<std::uint64_t>, ThreadBucketCount>, CounterCount> Counts = {};
@@ -964,6 +989,7 @@ public:
         static StorageBlock   Storage;
         static MemoryTracker* Instance = []() -> MemoryTracker * {
             struct BootstrapSuppressionScope {
+                EventEmitScope Events;
                 BootstrapSuppressionScope() {
                     ++getHookSuppressionDepth();
                 }
@@ -1218,6 +1244,8 @@ private:
         ~HookSuppressionScope() {
             --getHookSuppressionDepth();
         }
+    private:
+        EventEmitScope Events;
     };
 
     MemoryTracker() = default;
@@ -1567,11 +1595,12 @@ private:
                 }
 
                 case MemoryEventType::Deallocate: {
-                    size_t ReleasedSize = Event.Size;
+                    size_t ReleasedSize = 0;
                     if (Event.UserPtr) {
                         auto ActiveIter = Shard.ActiveAllocations.find(Event.UserPtr);
                         if (ActiveIter != Shard.ActiveAllocations.end()) {
                             ReleasedSize = ActiveIter->second.Size;
+                            if (Shard.Statistics.CurrentLiveBlocks > 0) --Shard.Statistics.CurrentLiveBlocks;
 
                             FreedAllocation Freed;
                             Freed.Sequence        = ++Shard.NextFreedSequence;
@@ -1594,9 +1623,6 @@ private:
                     Shard.Statistics.CurrentLiveBytes = Shard.Statistics.CurrentLiveBytes >= ReleasedSize
                                                             ? Shard.Statistics.CurrentLiveBytes - ReleasedSize
                                                             : 0;
-                    if (Shard.Statistics.CurrentLiveBlocks > 0) {
-                        --Shard.Statistics.CurrentLiveBlocks;
-                    }
                     if (Event.FromOS) {
                         ++Shard.Statistics.OsReleaseCount;
                     }

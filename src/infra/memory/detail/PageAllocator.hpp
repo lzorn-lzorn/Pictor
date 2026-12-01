@@ -44,6 +44,7 @@ class PageAllocator {
 
 public:
     struct RegionIndexPoolStats {
+        size_t SkippedShards              = 0;
         size_t RegionCount                = 0;
         size_t EntryCount                 = 0;
         size_t Level1NodesUsed            = 0;

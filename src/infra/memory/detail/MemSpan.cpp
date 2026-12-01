@@ -18,6 +18,7 @@ void MemSpan::reset() noexcept
     SizeClassIndex   = InvalidSizeClass;
     BucketShardIndex = 0;
     StateFlags       = 0;
+    setReleased(false);
 
     FreeList    = nullptr;
     SpanBase    = nullptr;
@@ -40,6 +41,7 @@ void MemSpan::setup(
     SpanBase    = InSpanBase;
     BackingSpan = InBackingSpan;
     StateFlags = 0;
+    setReleased(false);
 
     if (InTotalBlocks == 0) [[unlikely]]
     {
@@ -161,7 +163,6 @@ void MemSpan::setEmpty(bool Value) noexcept
 }
 void MemSpan::setReleased(bool Value) noexcept
 {
-    StateFlags = Value ? static_cast<std::uint8_t>(StateFlags | StateReleased)
-                     : static_cast<std::uint8_t>(StateFlags & ~StateReleased);
+    Released.store(Value, std::memory_order_release);
 }
 }

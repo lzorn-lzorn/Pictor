@@ -35,8 +35,6 @@ inline constexpr uint16_t ThreadCacheTrimHotPathMaxBatches          = 4;
 // 避免每次溢出都直接打中央池锁.
 struct DeferredFreeList {
     void*    Head     = nullptr;
-    uint16_t Count    = 0;
-    MemSpan* SpanHint = nullptr;
 };
 
 struct ThreadCacheAllocation {
@@ -92,9 +90,9 @@ private:
 
     void drainDeferredToCentral(bool ForceAll);
 
-    void drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount, MemSpan* SpanHint);
+    void drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount);
 
-    void trimToBudget(bool ForceAll);
+    void trimToBudget();
 
     CentralPool*                                 CentralPool            = nullptr;
     std::array<FreeList, NumSizeClasses>         FreeLists              = {};

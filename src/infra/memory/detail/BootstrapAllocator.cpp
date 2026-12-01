@@ -11,21 +11,24 @@ void *BootstrapArena::allocate(size_t Size, size_t Alignment) noexcept {
     if (Alignment < alignof(std::max_align_t)) {
         Alignment = alignof(std::max_align_t);
     }
-    const size_t Aligned = alignup(Size, Alignment);
+    if ((Alignment & (Alignment - 1)) != 0 || Size > SIZE_MAX - (Alignment - 1)) {
+        return nullptr;
+    }
 
-    for (int Retry = 0; Retry < MaxRetries; ++Retry) {
+    for (;;) {
         if (Chunk* Current = CurrentChunk.load(std::memory_order_acquire)) [[likely]] {
             size_t Cur = Current->Offset.load(std::memory_order_relaxed);
-            // 溢出防护: 减法形式比较, 避免 Cur + Aligned 回绕误判可用.
-            if (Aligned <= Current->Capacity && Cur <= Current->Capacity - Aligned) {
+            const size_t Padding = -reinterpret_cast<uintptr_t>(Current->Data + Cur) & (Alignment - 1);
+            const size_t Consumed = Padding + Size;
+            if (Consumed <= Current->Capacity - Cur) {
                 // 快路径：无锁 CAS 抢占块内空间
                 if (Current->Offset.compare_exchange_weak(
                                                           Cur,
-                                                          Cur + Aligned,
+                                                          Cur + Consumed,
                                                           std::memory_order_relaxed,
                                                           std::memory_order_relaxed)) {
-                    UsedBytes.fetch_add(Aligned, std::memory_order_relaxed);
-                    return Current->Data + Cur;
+                    UsedBytes.fetch_add(Consumed, std::memory_order_relaxed);
+                    return Current->Data + Cur + Padding;
                 }
                 // CAS 失败：别的线程先抢到了, 重试
                 continue;
@@ -33,12 +36,11 @@ void *BootstrapArena::allocate(size_t Size, size_t Alignment) noexcept {
         }
 
         // 慢路径：当前块不可用或不存在, 进入 growArena
-        if (!growArena(Aligned)) {
+        if (!growArena(Size + (Alignment - 1))) {
             return nullptr;
         }
     }
 
-    return nullptr;
 }
 
 bool BootstrapArena::growArena(size_t MinBytes) noexcept {
@@ -60,6 +62,9 @@ bool BootstrapArena::growArena(size_t MinBytes) noexcept {
     size_t PayloadBytes         = MinBytes > DefaultChunkBytes ? MinBytes : DefaultChunkBytes;
     if (PayloadBytes < MinChunkBytes) {
         PayloadBytes = MinChunkBytes;
+    }
+    if (PayloadBytes > SIZE_MAX - HeaderSize - (PageSize - 1)) {
+        return false;
     }
     size_t const TotalBytes = alignup(HeaderSize + PayloadBytes, PageSize);
 

@@ -7,6 +7,8 @@
 
 #if (defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__))
 #  include <immintrin.h> // _mm_pause
+#elif defined(__aarch64__) || defined(__arm__)
+#  include <arm_acle.h> // __yield
 #endif
 
 namespace infra{

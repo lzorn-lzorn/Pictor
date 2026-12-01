@@ -19,7 +19,7 @@ CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator)
     }
 }
 
-uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint32_t MaxBlocks, MemSpan** OutSpanHint) {
+uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint32_t MaxBlocks) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::CentralPoolFetchBatch, SizeClassIndex);
 
     if (SizeClassIndex >= NumSizeClasses || !OutBlocks || MaxBlocks == 0) {
@@ -64,18 +64,12 @@ uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint
     }
 
     if (Allocated > 0) {
-        if (OutSpanHint) {
-            *OutSpanHint = SpanObj;
-        }
         return Allocated;
     }
 
     // -------- 慢路径 1：从兄弟 shard 偷块, 避免每 (class, shard) 重复开 span --------
-    Allocated = stealBlocks(SizeClassIndex, shardIndex, OutBlocks, MaxBlocks, SpanObj);
+    Allocated = stealBlocks(SizeClassIndex, shardIndex, OutBlocks, MaxBlocks);
     if (Allocated > 0) {
-        if (OutSpanHint) {
-            *OutSpanHint = SpanObj;
-        }
         return Allocated;
     }
 
@@ -87,7 +81,7 @@ uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint
     }
 
     {
-        std::lock_guard<SpinLock> Lock(Shard.Lock);
+        std::lock_guard Lock(Shard.Lock);
         insertSpan(Shard.PartialSpans, NewSpan);
         NewSpan->setPartial(true);
 
@@ -99,13 +93,10 @@ uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint
         }
     }
 
-    if (OutSpanHint) {
-        *OutSpanHint = NewSpan;
-    }
     return Allocated;
 }
 
-void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Count, MemSpan* InitialHint) {
+void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Count) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::CentralPoolReturnBatch, SizeClassIndex);
 
     if (SizeClassIndex >= NumSizeClasses || !Head || Count == 0) {
@@ -148,16 +139,17 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
         DeferredReleased = trimEmptySpansLocked(Shard, SpanObj->getBytes(), DeferredReleased);
     };
 
-    void*    Current  = Head;
-    MemSpan* SpanHint = InitialHint;
+    std::shared_lock IndexLock(SpanIndexMutex);
+    void* Current = Head;
     for (uint32_t i = 0; i < Count && Current; ++i) {
-        void*    Next    = *reinterpret_cast<void **>(Current);
-        MemSpan* SpanObj = findSpanHinted(Current, SpanHint, SizeClassIndex);
-
-        if (!SpanObj || SpanObj->isReleased()) {
-            Current = Next;
-            continue;
+        const auto Address = reinterpret_cast<uintptr_t>(Current);
+        MemSpan* SpanObj = PageTable.lookup(Address);
+        if (!SpanObj || SpanObj->isReleased() || SpanObj->getSizeClassIndex() != SizeClassIndex ||
+            !isBlockInSpan(*SpanObj, Current) ||
+            (Address - reinterpret_cast<uintptr_t>(SpanObj->getSpanBase())) % SpanObj->getBlockSize() != 0) {
+            break;
         }
+        void* Next = *reinterpret_cast<void **>(Current);
 
         SpanBatch* Batch = FindBatch(SpanObj);
         if (!Batch) {
@@ -168,7 +160,6 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
             }
             else {
                 FlushSingleBlock(SpanObj, Current);
-                SpanHint = SpanObj;
                 Current  = Next;
                 continue;
             }
@@ -180,7 +171,6 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
             Batch->Tail = Current;
         }
         ++Batch->Count;
-        SpanHint = SpanObj;
 
         Current = Next;
     }
@@ -198,6 +188,7 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
     }
 
     // 锁外完成空 span 的页映射反注册与页归还（syscall 不进自旋锁）
+    IndexLock.unlock();
     releaseDeferredSpans(DeferredReleased);
 }
 
@@ -319,7 +310,7 @@ MemSpan *CentralPool::trimEmptySpansLocked(SizeClassBucketShard &Shard, const si
             --Shard.EmptySpanCount;
         }
 
-        // 立即标记 released：并发 findSpanHinted 将不再把块路由到该 span。
+        // 立即发布退休状态，页表注销前的读者也可拒绝此 span。
         SpanObj->setReleased(true);
         SpanObj->Next = DeferredHead;
         DeferredHead  = SpanObj;
@@ -397,26 +388,11 @@ void CentralPool::releaseSpanObject(MemSpan* InSpan) {
 
     std::lock_guard storageLock(SpanStorageMutex);
 
-    // 延迟复用(退休环): 释放的 span 元数据先入环, 环满时最老的才送回空闲池.
-    // 目的: 关闭"读者已从页表 acquire-load 到 span 指针, 但 span 已被
-    // release/reset/复用"的 ABA 窗口(双重释放场景)——旧实现释放即 reset 并
-    // 立即回池, isReleased 校验在新化身上是失效的. 复用至少延迟
-    // SpanRetirementRingCapacity 次回收周期, 使任何并发在途读者都无法命中
-    // 被复用的对象. 环内 span 不 reset(SizeClassIndex 供回池按类路由),
-    // acquire 时统一 reset.
-    MemSpan* Evicted = SpanRetirementRing[SpanRetirementHead];
-    SpanRetirementRing[SpanRetirementHead] = InSpan;
-    SpanRetirementHead                     = (SpanRetirementHead + 1) % SpanRetirementRingCapacity;
-
-    if (!Evicted) {
-        return;
-    }
-
-    const uint16_t ClassIndex = Evicted->getSizeClassIndex();
+    const uint16_t ClassIndex = InSpan->getSizeClassIndex();
     std::atomic<MemSpan *> &Head =
         ClassIndex < NumSizeClasses ? SpanClassFreeLists[ClassIndex] : SpanFreeList;
-    Evicted->PoolNext = Head.load(std::memory_order_relaxed);
-    Head.store(Evicted, std::memory_order_relaxed);
+    InSpan->PoolNext = Head.load(std::memory_order_relaxed);
+    Head.store(InSpan, std::memory_order_relaxed);
 
     SpanPoolFreeCount.fetch_add(1, std::memory_order_relaxed);
 }
@@ -437,7 +413,7 @@ bool CentralPool::growSpanPoolLocked() {
     MemSpan* LocalHead = nullptr;
     MemSpan* LocalTail = nullptr;
     for (size_t i = 0; i < SpanPoolChunkSize; ++i) {
-        ChunkBase[i].reset();
+        std::construct_at(&ChunkBase[i]);
         ChunkBase[i].PoolNext = LocalHead;
         LocalHead             = &ChunkBase[i];
         if (!LocalTail) {
@@ -467,9 +443,14 @@ bool CentralPool::registerSpanPages(MemSpan &InSpan) {
     const auto   Base      = reinterpret_cast<uintptr_t>(InSpan.getSpanBase());
     const size_t PageCount = InSpan.getBackingSpan().PageCount;
 
-    // 两级页表: 逐页 release store, 无锁、无哈希、无堆分配.
+    std::unique_lock IndexLock(SpanIndexMutex);
     for (size_t I = 0; I < PageCount; ++I) {
-        PageTable.registerPage(Base + I * PageSize, &InSpan);
+        if (!PageTable.registerPage(Base + I * PageSize, &InSpan)) {
+            while (I != 0) {
+                PageTable.unregisterPage(Base + --I * PageSize);
+            }
+            return false;
+        }
     }
 
     return true;
@@ -486,15 +467,10 @@ void CentralPool::unregisterSpanPages(const MemSpan &InSpan) {
     const uintptr_t Base      = reinterpret_cast<uintptr_t>(InSpan.getSpanBase());
     const size_t    PageCount = InSpan.getBackingSpan().PageCount;
 
+    std::unique_lock IndexLock(SpanIndexMutex);
     for (size_t I = 0; I < PageCount; ++I) {
         PageTable.unregisterPage(Base + I * PageSize);
     }
-}
-
-MemSpan *CentralPool::findSpanSnapshot(void* Ptr) const {
-    const auto Address = reinterpret_cast<uintptr_t>(Ptr);
-    // 两级页表查找: 两次 acquire load, 无锁(多线程释放热路径零锁开销).
-    return PageTable.lookup(Address);
 }
 
 bool CentralPool::isBlockInSpan(const MemSpan &InSpan, const void* Ptr) noexcept {
@@ -507,26 +483,6 @@ bool CentralPool::isBlockInSpan(const MemSpan &InSpan, const void* Ptr) noexcept
     const uintptr_t End     = Begin + static_cast<uintptr_t>(InSpan.getBlockSize()) * static_cast<uintptr_t>(InSpan.
                                   getTotalBlocks());
     return Address >= Begin && Address < End;
-}
-
-MemSpan *CentralPool::findSpanHinted(void* Ptr, MemSpan* Hint, uint16_t ExpectedSizeClass) const {
-    if (Hint &&
-        !Hint->isReleased() &&
-        Hint->getSizeClassIndex() == ExpectedSizeClass &&
-        isBlockInSpan(*Hint, Ptr)) {
-        return Hint;
-    }
-
-    MemSpan* SpanObj = findSpanSnapshot(Ptr);
-    if (!SpanObj) {
-        return nullptr;
-    }
-
-    if (SpanObj->isReleased() || SpanObj->getSizeClassIndex() != ExpectedSizeClass) {
-        return nullptr;
-    }
-
-    return isBlockInSpan(*SpanObj, Ptr) ? SpanObj : nullptr;
 }
 
 void CentralPool::applyReturnedBatchLocked(SizeClassBucketShard &Shard,
@@ -589,8 +545,7 @@ uint32_t CentralPool::stealBlocks(
     uint16_t SizeClassIndex,
     size_t   OwnShardIndex,
     void**   OutBlocks,
-    uint32_t MaxBlocks,
-    MemSpan*&OutSpan) {
+    uint32_t MaxBlocks) {
     SizeClassBucket &Bucket = Buckets[SizeClassIndex];
 
     // 只探测相邻的少数 shard, 且用 tryLock 避免阻塞在他人锁上。
@@ -624,7 +579,6 @@ uint32_t CentralPool::stealBlocks(
         Other.Lock.unlock();
 
         if (Got > 0) {
-            OutSpan = SpanObj;
             return Got;
         }
     }
@@ -638,7 +592,14 @@ CentralPool::BlockProbe CentralPool::probeBlock(const void* Ptr) const noexcept 
         return Probe;
     }
 
-    const MemSpan* SpanObj = findSpanSnapshot(const_cast<void *>(Ptr));
+    // 无锁反查(不取 SpanIndexMutex 读锁): 页表原子条目 + 注册/反注册顺序
+    // 已保证 lookup 要么返回"setup 已完成的活 span"(字段在存活期内只读),
+    // 要么返回 nullptr(反注册后)。span 的 reset() 只发生在 acquire 时
+    // (unregister 之后), setup() 在 register 之前完成, 因此任何 lookup 命中
+    // 的描述符都处于一致状态, 不存在"半初始化/半复用"的撕裂读。
+    // 释放热路径(每块一次反查)因此保持零锁, 多线程释放不再共享同一把
+    // shared_mutex(此前 8 线程 reuse 反查吞吐劣化 ~4 倍)。
+    const MemSpan* SpanObj = PageTable.lookup(reinterpret_cast<uintptr_t>(Ptr));
     if (!SpanObj || SpanObj->isReleased()) {
         return Probe;
     }

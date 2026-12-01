@@ -5,10 +5,12 @@
 #ifndef PICTOR_MEMORYCOMMON_HPP
 #define PICTOR_MEMORYCOMMON_HPP
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <thread>
 #include <mutex>
+#include <condition_variable>
 #include <vector>
 #include <memory>
 #include <bit>
@@ -323,9 +325,9 @@ enum class MemoryEventType : uint8_t {
 };
 
 enum class AllocationLifetime : uint8_t {
-    Default,
-    Transient,
-    Persistent,
+    Default,    // 默认生命周期分配
+    Transient,  // 短生命周期分配, 用于帧内临时分配
+    Persistent, // 长生命周期分配, 用于存放跨帧的长期存活的资源, 例如关卡资源
 };
 
 struct AllocationDescriptor {
@@ -474,6 +476,8 @@ concept CMemoryObserver = requires(Ty &Observer, const MemoryEvent &Event) {
 
 struct ObserverEntry {
     void* Object = nullptr;
+    bool Enabled = true;
+    size_t Active = 0;
 
     void (*Callback)(void*, const MemoryEvent &) = nullptr;
 };
@@ -487,47 +491,46 @@ public:
 
     template<CMemoryObserver ObserverType>
     void bind(ObserverType &Observer) {
-        ObserverEntry Entry;
-        Entry.Object   = &Observer;
-        Entry.Callback = [](void* object, const MemoryEvent &event) {
+        EventEmitScope EmitScope;
+        auto Entry = std::make_shared<ObserverEntry>();
+        Entry->Object   = &Observer;
+        Entry->Callback = [](void* object, const MemoryEvent &event) {
             static_cast<ObserverType *>(object)->onMemoryEvent(event);
         };
 
         // bind/unbind 内部的快照复制会经全局 new 分配(全局 new 被替换时
         // 重入引擎管线): 抑制嵌套事件发射, 避免与 emit 的锁形成自死锁.
-        EventEmitScope EmitScope;
-
-        // 锁序: Mutation → Snapshot. emit 只取 SnapshotMutex, 无环.
-        std::lock_guard Mutation(MutationMutex);
         std::lock_guard SnapshotLock(SnapshotMutex);
-        if (!Snapshot) {
-            Snapshot = std::make_shared<std::vector<ObserverEntry>>();
+        auto Next = std::make_shared<Entries>();
+        if (Snapshot) {
+            for (const auto &Existing : *Snapshot) {
+                if (!Existing->Enabled && Existing->Active == 0) continue;
+                if (Existing->Object == &Observer) return;
+                Next->push_back(Existing);
+            }
         }
-        auto const Next = std::make_shared<std::vector<ObserverEntry> >(*Snapshot);
         Next->push_back(Entry);
         Snapshot = std::move(Next);
         HasObservers.store(!Snapshot->empty(), std::memory_order_relaxed);
     }
 
+    /** @brief 停止新回调；返回 false 时仍有在途调用，必须保留对象并在回调外再次解绑。 */
     template<CMemoryObserver ObserverType>
-    void unbind(ObserverType &Observer) {
+    [[nodiscard]] bool unbind(ObserverType &Observer) {
+        const bool InCallback = MemoryEventEmitDepth != 0;
         EventEmitScope EmitScope;
-
-        std::lock_guard Mutation(MutationMutex);
-        std::lock_guard SnapshotLock(SnapshotMutex);
-        if (!Snapshot) {
-            return;
+        std::unique_lock Lock(SnapshotMutex);
+        if (!Snapshot) return true;
+        for (auto Entry : *Snapshot) {
+            if (Entry->Object != &Observer) continue;
+            Entry->Enabled = false;
+            HasObservers.store(std::any_of(Snapshot->begin(), Snapshot->end(),
+                [](const auto &Slot) { return Slot->Enabled; }), std::memory_order_relaxed);
+            if (InCallback) return Entry->Active == 0;
+            Drained.wait(Lock, [&] { return Entry->Active == 0; });
+            return true;
         }
-        auto const Next = std::make_shared<std::vector<ObserverEntry> >(*Snapshot);
-        Next->erase(
-                    std::remove_if(Next->begin(),
-                                   Next->end(),
-                                   [&](const ObserverEntry &Entry) {
-                                       return Entry.Object == &Observer;
-                                   }),
-                    Next->end());
-        Snapshot = std::move(Next);
-        HasObservers.store(!Snapshot->empty(), std::memory_order_relaxed);
+        return true;
     }
 
     /**
@@ -542,12 +545,12 @@ public:
     /**
      * @brief 向全部已绑定观察者广播事件.
      * @note 契约：观察者回调必须同步消费事件（Event.Context 为分配调用栈上的
-     *       指针，仅在回调期间有效）；回调内部不应执行被跟踪的分配（无重入
-     *       防护）；任何从回调抛出的异常都会被吞掉，以保证分配/释放路径
+    *       指针，仅在回调期间有效）；同线程嵌套事件被抑制。
+    *       任何从回调抛出的异常都会被吞掉，以保证分配/释放路径
      *       永远不会因观察者而展开.本函数 noexcept.
      */
     void emit(const MemoryEvent &Event) const noexcept {
-        if (!HasObservers.load(std::memory_order_relaxed)) {
+        if (MemoryEventEmitDepth != 0 || !hasObservers()) {
             return;
         }
 
@@ -557,9 +560,8 @@ public:
 
         // @note: libc++ 22 等工具链未实现 std::atomic<std::shared_ptr>
         //        (C++20 P0718), 改用短互斥保护的快照复制; 仅在存在观察者时
-        //        才取锁, 无观察者热路径零开销. 锁内不分配, 分配发生在锁外
-        //        (bind/unbind 中), 因此无重入死锁风险.
-        std::shared_ptr<const std::vector<ObserverEntry>> RetSnapshot;
+        //        才取锁。回调在锁外执行，进入回调前重新检查订阅状态。
+        std::shared_ptr<const Entries> RetSnapshot;
         {
             std::lock_guard Lock(SnapshotMutex);
             RetSnapshot = Snapshot;
@@ -568,28 +570,35 @@ public:
             return;
         }
 
-        for (const ObserverEntry &Entry: *RetSnapshot) {
+        for (const auto &Entry: *RetSnapshot) {
+            {
+                std::lock_guard Lock(SnapshotMutex);
+                if (!Entry->Enabled) continue;
+                ++Entry->Active;
+            }
 #if HAS_EXCEPTIONS
             try {
-                Entry.Callback(Entry.Object, Event);
+                Entry->Callback(Entry->Object, Event);
             }
             catch (...) {
                 // 观察者异常被吞掉：分配路径不可展开
             }
 #else
             // 无异常构建：观察者必须自行保证不抛出
-            Entry.Callback(Entry.Object, Event);
+            Entry->Callback(Entry->Object, Event);
 #endif
+            {
+                std::lock_guard Lock(SnapshotMutex);
+                if (--Entry->Active == 0 && !Entry->Enabled) Drained.notify_all();
+            }
         }
     }
 
 private:
-    // MutationMutex: 序列化 bind/unbind 的列表重构(粗粒度);
-    // SnapshotMutex: 仅保护 Snapshot 指针的读写(短临界区, 锁内零分配),
-    //                emit 只取 SnapshotMutex, 与 bind/unbind 解耦.
-    mutable std::mutex                                               MutationMutex;
+    using Entries = std::vector<std::shared_ptr<ObserverEntry>>;
+    mutable std::condition_variable Drained;
     mutable std::mutex                                               SnapshotMutex;
-    std::shared_ptr<const std::vector<ObserverEntry>>                Snapshot;
+    std::shared_ptr<const Entries>                                   Snapshot;
     std::atomic<bool>                                                HasObservers = false;
 };
 }

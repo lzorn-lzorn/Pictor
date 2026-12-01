@@ -46,16 +46,16 @@ PageAllocator::~PageAllocator()
     for (size_t I = 0; I < ActiveShardCount; ++I)
     {
         Shard& ShardState = Shards[I];
-        std::lock_guard<SpinLock> Lock(ShardState.Mutex);
-
-        // 释放所有 VM 区域；RegionCursor 元数据来自 arena，不回收
-        for (RegionCursor* Cursor = ShardState.RegionsHead;
-             Cursor != nullptr;
-             Cursor = Cursor->Next)
         {
-            VirtualMemory::release(Cursor->Region);
+            std::lock_guard<SpinLock> Lock(ShardState.Mutex);
+            for (RegionCursor* Cursor = ShardState.RegionsHead;
+                 Cursor != nullptr;
+                 Cursor = Cursor->Next)
+            {
+                VirtualMemory::release(Cursor->Region);
+            }
+            ShardState.RegionsHead = nullptr;
         }
-        ShardState.RegionsHead = nullptr;
 
         // 手动调用析构（bootstrap 内存不会自动析构）
         ShardState.~Shard();
@@ -76,6 +76,7 @@ PageAllocator::RegionIndexPoolStats PageAllocator::getRegionIndexPoolStats()
         // 统计为近似值: 忙碌分片跳过, 避免 HUD/遥测轮询与分配路径互卡.
         if (!ShardState.Mutex.tryLock())
         {
+            ++Stats.SkippedShards;
             continue;
         }
 
@@ -107,7 +108,7 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
 {
     INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::PageAllocatorAcquireSpan);
 
-    if (PageCount == 0 || ActiveShardCount == 0) [[unlikely]]
+    if (PageCount == 0 || PageSize == 0 || ActiveShardCount == 0) [[unlikely]]
     {
         return {};
     }
@@ -202,11 +203,10 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
     {
         // -------- 路径 3：新 Region（reserve 也在锁外执行） --------
         const size_t RequestedBytes = PageCount * PageSize;
-        const size_t ReserveBytes = alignup(
-            std::max(Config.SmallRegionReserveBytes, RequestedBytes), PageSize);
+        const size_t ReserveBytes = std::max(Config.SmallRegionReserveBytes, RequestedBytes);
 
         VirtualRegion Region = VirtualMemory::reserve(
-            ReserveBytes, Config.EnableHugePage, Config.PreferredNumaNode);
+            ReserveBytes, false, Config.PreferredNumaNode);
         if (!Region.isValid())
         {
             return {};
@@ -223,7 +223,7 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
 
         RegionCursor* NewCursor = new (NodeMem) RegionCursor{};
         NewCursor->Region = Region;
-        NewCursor->ReservedPages = ReserveBytes / PageSize;
+        NewCursor->ReservedPages = Region.ReservedSize / PageSize;
         NewCursor->NextPage = 0;
 
         {
@@ -372,7 +372,8 @@ void PageAllocator::releaseSpan(const PageSpan& Span) noexcept
         }
 
         Offset = static_cast<size_t>(SpanAddress - RegionAddress);
-        if (Offset > Owner->Region.ReservedSize ||
+        if (Span.PageSize != PageSize || Offset % PageSize != 0 ||
+            Offset > Owner->Region.ReservedSize ||
             Span.PageCount > (Owner->Region.ReservedSize - Offset) / Span.PageSize)
         {
             return;

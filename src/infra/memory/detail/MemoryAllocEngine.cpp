@@ -3,7 +3,7 @@
 //
 // 全部非模板成员函数集中在本文件: 构造/销毁、单例生命周期、请求校验与布局、
 // dedicated 区域管理、quarantine 排水、事件广播、统计聚合与内部系统封装。
-// 模板路径(allocateWithLifetime / allocateRawBlock 等)保留在头文件以便内联。
+// 模板路径(allocateWithLifetime / tryAllocateRawBlock 等)保留在头文件以便内联。
 //
 
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
@@ -20,6 +20,39 @@ void EnsureStandardNewDeleteLinked();
 #endif
 
 namespace {
+constexpr size_t GuardBytes = 16;
+constexpr size_t GuardPrefix = sizeof(DebugHeader) + GuardBytes;
+constexpr size_t SmallGuardOffset = (GuardPrefix + SmallBlockAlignment - 1) & ~(SmallBlockAlignment - 1);
+
+[[maybe_unused]] bool guardsIntact(const void *Ptr, size_t Size) noexcept {
+    const auto *User = static_cast<const uint8_t *>(Ptr);
+    return std::all_of(User - GuardBytes, User, [](uint8_t Byte) { return Byte == FrontGuardPattern; }) &&
+           std::all_of(User + Size, User + Size + GuardBytes, [](uint8_t Byte) { return Byte == BackGuardPattern; });
+}
+
+bool fitsGuardedPayload(size_t Capacity, size_t Offset, uint64_t Size) noexcept {
+    return Offset >= GuardPrefix && Offset <= Capacity && GuardBytes <= Capacity - Offset &&
+           Size != 0 && Size <= Capacity - Offset - GuardBytes;
+}
+
+bool validGuardHeader(const DebugHeader &Header, size_t Capacity, size_t Offset,
+                      uint16_t ClassIndex, size_t MaxAlignment) noexcept {
+    return Header.Magic == DebugHeaderMagic && Header.Version == 1 &&
+           Header.SizeClassIndex == ClassIndex && Header.FrontGuardBytes == GuardBytes &&
+           Header.BackGuardBytes == GuardBytes && Header.RequestedAlignment >= alignof(void *) &&
+           Header.RequestedAlignment <= MaxAlignment && isPowerOfTwo(Header.RequestedAlignment) &&
+           fitsGuardedPayload(Capacity, Offset, Header.RequestedSize);
+}
+
+const DebugHeader *smallGuardHeader(const CentralPool::BlockProbe &Probe) noexcept {
+    if (Probe.UserOffset != SmallGuardOffset || Probe.BlockSize < SmallGuardOffset) {
+        return nullptr;
+    }
+    const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
+    return validGuardHeader(*Header, Probe.BlockSize, Probe.UserOffset, Probe.SizeClassIndex,
+                            SmallBlockAlignment) ? Header : nullptr;
+}
+
 // 配置互斥: 关闭 configureBeforeFirstUse 与首次 self() 构造之间的窄竞态窗口
 // (此前 configure 直接写全局配置, 与构造线程的读取构成数据竞争).
 std::mutex &getConfigMutex() noexcept {
@@ -46,9 +79,6 @@ MemoryAllocatorEngine::~MemoryAllocatorEngine() {
 }
 
 MemoryAllocatorEngine &MemoryAllocatorEngine::self() {
-    // 构造一次性完成；SelfConstructed 只在首次构造时置位，避免在每次
-    // allocate/deallocate 热路径上对共享原子做 release 写造成缓存行失效.
-    //
     // 自举安全: 引擎实例放置于静态存储(placement new), 不走全局 operator
     // new —— 全局 new 被本模块覆盖后, 若仍用 new 构造引擎将发生
     // "函数内静态对象初始化递归"(self → operator new → self).
@@ -63,9 +93,9 @@ MemoryAllocatorEngine &MemoryAllocatorEngine::self() {
         {
             std::lock_guard Lock(getConfigMutex());
             Config = getGlobalConfig();
+            configurationClosed() = true;
         }
         auto* Instance = new (Storage.Data) MemoryAllocatorEngine(Config);
-        SelfConstructed().store(true, std::memory_order_release);
 #if INFRA_MEM_OVERRIDE_GLOBAL_NEW
         // 确保 StandardNewDelete.cpp(若编译进库)被链接: 静态库的对象文件
         // 只有被引用才会被拉入, 全局 new/delete 覆盖依赖此引用.
@@ -76,13 +106,14 @@ MemoryAllocatorEngine &MemoryAllocatorEngine::self() {
     return *engine;
 }
 
-void MemoryAllocatorEngine::configureBeforeFirstUse(const AllocatorConfig &InConfig) {
+bool MemoryAllocatorEngine::configureBeforeFirstUse(const AllocatorConfig &InConfig) {
     std::lock_guard Lock(getConfigMutex());
-    if (SelfConstructed().load(std::memory_order_acquire)) {
-        return;
+    if (configurationClosed() || InConfig.RefillBatchSize == 0) {
+        return false;
     }
 
     getGlobalConfig() = InConfig;
+    return true;
 }
 
 DedicatedMapNodePool &getDedicatedMapNodePool() noexcept {
@@ -105,21 +136,28 @@ void MemoryAllocatorEngine::applyProbeToLayout(AllocationContext &Context, const
     Context.Layout.UserOffset     = Probe.UserOffset;
 }
 
-void MemoryAllocatorEngine::applyHeaderSizeToContext(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept {
-    // 调试守卫构建: 以分配时写入 header 的真实元数据回填(仅在 Magic 完好时).
-    // 调用方描述符尺寸不可信 — 直接使用 header 记录的请求尺寸与守卫布局,
-    // 使 destroyLayout 的 header 校验、poison 范围与 quarantine 扫描范围
-    // 三者一致, 消除错尺寸释放时的假 GuardCorruption / 假 UseAfterFree.
-    const auto* Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
-    if (Header->Magic != DebugHeaderMagic) {
-        return;
+bool MemoryAllocatorEngine::loadSmallGuardLayout(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept {
+    if (Probe.UserOffset != SmallGuardOffset || Probe.BlockSize < SmallGuardOffset) {
+        emitValidationFailure(Context);
+        return false;
+    }
+    const auto *Header = smallGuardHeader(Probe);
+    if (!Header) {
+        if (reinterpret_cast<const DebugHeader *>(Probe.RawPtr)->Magic != DebugHeaderMagic) {
+            emitDoubleFreeEvent(Context);
+        } else {
+            emitGuardCorruption(Context);
+        }
+        return false;
     }
 
     Context.Descriptor.Size      = Header->RequestedSize;
     Context.Layout.HeaderSize    = sizeof(DebugHeader);
-    Context.Layout.FrontGuard    = Header->FrontGuardBytes;
-    Context.Layout.BackGuard     = Header->BackGuardBytes;
+    Context.Descriptor.Alignment = Header->RequestedAlignment;
+    Context.Layout.FrontGuard    = GuardBytes;
+    Context.Layout.BackGuard     = GuardBytes;
     Context.Layout.RequestedSize = Header->RequestedSize;
+    return true;
 }
 
 std::uint16_t MemoryAllocatorEngine::callerClassIndexFor(const AllocationDescriptor &Descriptor) noexcept {
@@ -137,71 +175,63 @@ std::uint16_t MemoryAllocatorEngine::callerClassIndexFor(const AllocationDescrip
 
     size_t Prefix = 0;
     if constexpr (MemoryCompileEnableDebugGuards) {
-        Prefix = sizeof(DebugHeader) + 16;
+        Prefix = SmallGuardOffset;
     }
 
     const size_t UserOffset = alignup(Prefix, Descriptor.Alignment);
     size_t       Total      = UserOffset + Descriptor.Size;
     if constexpr (MemoryCompileEnableDebugGuards) {
-        Total += 16; // BackGuard
+        Total += GuardBytes;
     }
 
     return sizeToClassIndex(Total);
 }
 
-void MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept {
-    if constexpr (!MemoryCompileEnableDebugGuards) {
-        (void)Ptr;
-        (void)NewSize;
-        return;
+bool MemoryAllocatorEngine::validDedicatedGuards(const DedicatedAllocation &Record, const void *Ptr) noexcept {
+    if (!fitsGuardedPayload(Record.Region.ReservedSize, Record.UserOffset, Record.RequestedSize) ||
+        Record.Region.Base + Record.UserOffset != Ptr) {
+        return false;
     }
-    else {
-        if (!Ptr) {
-            return;
-        }
+    const auto &Header = *reinterpret_cast<const DebugHeader *>(Record.Region.Base);
+    return validGuardHeader(Header, Record.Region.ReservedSize, Record.UserOffset, InvalidSizeClass,
+                            MaxSupportedAlignment) && Header.RequestedSize == Record.RequestedSize &&
+           Header.RequestedAlignment == Record.RequestedAlignment;
+}
 
-        // 小对象: 经页表反查块基址, 更新 header 请求尺寸并重写后置守卫,
-        // 使后续按新尺寸释放时 header 校验/poison/quarantine 扫描一致.
-        const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
-        if (Probe.Valid) {
-            auto* Header = reinterpret_cast<DebugHeader *>(Probe.RawPtr);
-            if (Header->Magic != DebugHeaderMagic) {
-                return;
+bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept {
+    const auto Probe = CentralPool.probeBlock(Ptr);
+    if (Probe.Valid) {
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            const auto *Header = smallGuardHeader(Probe);
+            if (!Header || !fitsGuardedPayload(Probe.BlockSize, Probe.UserOffset, NewSize) ||
+                !guardsIntact(Ptr, Header->RequestedSize)) {
+                return false;
             }
-            Header->RequestedSize = NewSize;
-            if (Header->BackGuardBytes > 0 &&
-                Probe.UserOffset + NewSize + Header->BackGuardBytes <= Probe.BlockSize) {
-                std::memset(static_cast<std::byte *>(Ptr) + NewSize,
-                            BackGuardPattern,
-                            Header->BackGuardBytes);
-            }
-            return;
+            std::memset(static_cast<std::byte *>(Ptr) + NewSize, BackGuardPattern, GuardBytes);
+            reinterpret_cast<DebugHeader *>(Probe.RawPtr)->RequestedSize = NewSize;
+            return true;
         }
-
-        // dedicated: 按指针反查元数据并同步请求尺寸/后置守卫.
-        DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Ptr);
-        std::lock_guard           Lock(Shard.Mutex);
-        const auto                It = Shard.Allocations.find(dedicatedAllocationKey(Ptr));
-        if (It == Shard.Allocations.end()) {
-            return;
-        }
-
-        DedicatedAllocationNode* Node    = It->second;
-        Node->Record.RequestedSize       = NewSize;
-
-        auto* Header = reinterpret_cast<DebugHeader *>(Node->Record.Region.Base);
-        if (Header->Magic != DebugHeaderMagic) {
-            return;
-        }
-        Header->RequestedSize      = NewSize;
-        const size_t GuardStart    = Node->Record.UserOffset + NewSize;
-        if (Header->BackGuardBytes > 0 &&
-            GuardStart + Header->BackGuardBytes <= Node->Record.Region.ReservedSize) {
-            std::memset(Node->Record.Region.Base + GuardStart,
-                        BackGuardPattern,
-                        Header->BackGuardBytes);
-        }
+        return Probe.UserOffset == 0 && NewSize <= Probe.BlockSize;
     }
+    auto &Shard = getDedicatedAllocationShard(Ptr);
+    std::lock_guard Lock(Shard.Mutex);
+    const auto It = Shard.Allocations.find(dedicatedAllocationKey(Ptr));
+    if (It == Shard.Allocations.end()) {
+        return false;
+    }
+    auto &Record = It->second->Record;
+    if constexpr (MemoryCompileEnableDebugGuards) {
+        if (!validDedicatedGuards(Record, Ptr) || !fitsGuardedPayload(Record.Region.ReservedSize, Record.UserOffset, NewSize) ||
+            !guardsIntact(Ptr, Record.RequestedSize)) {
+            return false;
+        }
+        std::memset(static_cast<std::byte *>(Ptr) + NewSize, BackGuardPattern, GuardBytes);
+        reinterpret_cast<DebugHeader *>(Record.Region.Base)->RequestedSize = NewSize;
+    } else if (NewSize > Record.Region.ReservedSize - Record.UserOffset) {
+        return false;
+    }
+    Record.RequestedSize = NewSize;
+    return true;
 }
 
 bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSize) noexcept {
@@ -209,7 +239,7 @@ bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSiz
     // 悬空指针"与"memcpy 越界读旧块". nullptr 与零尺寸哨兵由门面先行
     // 处理(仅 0 字节拷贝语义), 直接视为已知.
     if (!Ptr || isZeroSizeAllocationPointer(Ptr)) {
-        return true;
+        return OldSize == 0;
     }
 
     // 小对象: 页表反查确认归属; 守卫构建下进一步校验 header 完好且
@@ -217,11 +247,11 @@ bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSiz
     const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
     if (Probe.Valid) {
         if constexpr (MemoryCompileEnableDebugGuards) {
-            const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
-            return Header->Magic == DebugHeaderMagic && OldSize <= Header->RequestedSize;
+            const auto *Header = smallGuardHeader(Probe);
+            return Header && OldSize <= Header->RequestedSize && guardsIntact(Ptr, Header->RequestedSize);
         }
         else {
-            return true;
+            return Probe.UserOffset == 0 && OldSize <= Probe.BlockSize;
         }
     }
 
@@ -234,11 +264,11 @@ bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSiz
     }
 
     if constexpr (MemoryCompileEnableDebugGuards) {
-        return OldSize <= It->second->Record.RequestedSize;
+        if (!validDedicatedGuards(It->second->Record, Ptr) || !guardsIntact(Ptr, It->second->Record.RequestedSize)) {
+            return false;
+        }
     }
-    else {
-        return true;
-    }
+    return OldSize <= It->second->Record.RequestedSize;
 }
 
 size_t MemoryAllocatorEngine::getAllocationUsableSize(void* Ptr) noexcept {
@@ -250,8 +280,8 @@ size_t MemoryAllocatorEngine::getAllocationUsableSize(void* Ptr) noexcept {
     const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
     if (Probe.Valid) {
         if constexpr (MemoryCompileEnableDebugGuards) {
-            const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
-            if (Header->Magic != DebugHeaderMagic) {
+            const auto *Header = smallGuardHeader(Probe);
+            if (!Header) {
                 return 0; // 已释放/无效块
             }
             // 守卫构建: 连续可用区止于后置守卫起点, 即分配时记录的请求
@@ -276,8 +306,7 @@ size_t MemoryAllocatorEngine::getAllocationUsableSize(void* Ptr) noexcept {
 
     const DedicatedAllocation &Record = It->second->Record;
     if constexpr (MemoryCompileEnableDebugGuards) {
-        const auto *Header = reinterpret_cast<const DebugHeader *>(Record.Region.Base);
-        if (Header->Magic != DebugHeaderMagic) {
+        if (!validDedicatedGuards(Record, Ptr)) {
             return 0;
         }
         return Record.RequestedSize;
@@ -302,42 +331,15 @@ void MemoryAllocatorEngine::deallocateUnknown(void* Ptr) noexcept {
     // 小对象: 页表反查定 class/尺寸后直接还入线程缓存(无锁快路径).
     const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Ptr);
     if (Probe.Valid) {
-        Context.Layout.SizeClassIndex     = Probe.SizeClassIndex;
-        Context.Layout.BlockSize          = Probe.BlockSize;
-        Context.Layout.IsSmallAllocation  = true;
-        Context.Runtime.RawPtr            = Probe.RawPtr;
-        Context.Runtime.IsFromThreadCache = true;
         // 无尺寸释放: 以块尺寸作为统计口径的近似值(请求尺寸不可知).
         Context.Descriptor.Size = Probe.BlockSize;
 
-        if constexpr (MemoryCompileEnableDebugGuards) {
-            const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
-            if (Header->Magic != DebugHeaderMagic) {
-                // M1: 已释放块(destroyLayout 已把 Magic 置零)拒绝再次归还,
-                // 防止同一地址二次入链被两次分发.
-                emitDoubleFreeEvent(Context);
-                return;
-            }
-            // L4: 守卫构建下以 header 真实请求尺寸计账, 统计精确平衡
-            // (Release 无元数据, 仍为块尺寸近似口径).
-            Context.Descriptor.Size = Header->RequestedSize;
-        }
-
-        ThreadCacheRegistry::self().deallocate(
-                                                Probe.SizeClassIndex,
-                                                Probe.BlockSize,
-                                                Probe.RawPtr);
-        emitDeallocationEvent(Context);
+        finishSmallFree<AllocationLifetime::Default>(Context, Probe);
         return;
     }
 
     // 大对象/高对齐: dedicated 表按指针反查(内部完成守卫销毁与 poison).
-    if (releaseDedicatedBlock(Context)) {
-        emitDeallocationEvent(Context);
-        return;
-    }
-
-    emitValidationFailure(Context);
+    releaseDedicatedBlock(Context);
 }
 
 MemoryEventBus &MemoryAllocatorEngine::getEventBus() noexcept {
@@ -354,6 +356,15 @@ void MemoryAllocatorEngine::setCurrentFrame(const std::uint32_t Frame) noexcept 
     // 应保持工作集热度"的语义冲突). 需要确定性释放时显式调用
     // flushDeferredFrees() / flushCurrentThreadCache().
     CurrentFrame.store(Frame, std::memory_order_relaxed);
+    static std::atomic_flag Draining = ATOMIC_FLAG_INIT;
+    if (MemoryEventEmitDepth != 0 || Draining.test_and_set(std::memory_order_acquire)) {
+        return;
+    }
+    MemoryEvent Event{};
+    for (size_t Count = 0; Count < 256 && VirtualMemory::tryPopBackendEvent(Event); ++Count) {
+        EventBus.emit(Event);
+    }
+    Draining.clear(std::memory_order_release);
 }
 
 void MemoryAllocatorEngine::onThreadExit() noexcept {
@@ -513,8 +524,8 @@ AllocatorConfig &MemoryAllocatorEngine::getGlobalConfig() {
     return Config;
 }
 
-std::atomic<bool> &MemoryAllocatorEngine::SelfConstructed() {
-    static std::atomic<bool> Value = false;
+bool &MemoryAllocatorEngine::configurationClosed() {
+    static bool Value = false;
     return Value;
 }
 
@@ -529,7 +540,7 @@ bool MemoryAllocatorEngine::isZeroSizeAllocationPointer(const void* Ptr) noexcep
 
 // ---- 管线阶段 ------------------------------------------------------------------
 
-void MemoryAllocatorEngine::prepareContext(AllocationContext &Context, const bool FillObserverMetadata) {
+void MemoryAllocatorEngine::prepareContext(AllocationContext &Context, bool FillObserverMetadata) {
     Context.Stage               = AllocationStage::Prepare;
     Context.Metadata.ResourceId = Context.Descriptor.ResourceId;
     Context.Metadata.FrameIndex = Context.Descriptor.FrameIndex != 0
@@ -598,12 +609,13 @@ bool MemoryAllocatorEngine::buildLayout(AllocationContext &Context) {
 
     if constexpr (MemoryCompileEnableDebugGuards) {
         Context.Layout.HeaderSize = sizeof(DebugHeader);
-        Context.Layout.FrontGuard = 16;
-        Context.Layout.BackGuard  = 16;
+        Context.Layout.FrontGuard = GuardBytes;
+        Context.Layout.BackGuard  = GuardBytes;
     }
 
     const size_t Prefix  = Context.Layout.HeaderSize + Context.Layout.FrontGuard;
-    Context.Layout.UserOffset = alignup(Prefix, Context.Descriptor.Alignment);
+    Context.Layout.UserOffset = MemoryCompileEnableDebugGuards && Context.Descriptor.Alignment <= SmallBlockAlignment
+                                    ? SmallGuardOffset : alignup(Prefix, Context.Descriptor.Alignment);
 
     size_t Total = 0;
     if (!checkedAdd(Context.Layout.UserOffset, Context.Descriptor.Size, Total)) {
@@ -638,6 +650,10 @@ bool MemoryAllocatorEngine::buildLayout(AllocationContext &Context) {
         return false;
     }
 
+    if (ReserveBytes > std::numeric_limits<size_t>::max() - (pageSize - 1)) {
+        Context.Result.ErrorCode = std::make_error_code(std::errc::value_too_large);
+        return false;
+    }
     Context.Layout.TotalSize = alignup(ReserveBytes, pageSize);
     return true;
 }
@@ -666,7 +682,7 @@ void MemoryAllocatorEngine::initializeLayout(AllocationContext &Context) {
 
         if (Context.Layout.FrontGuard > 0) {
             std::memset(
-                        Context.Runtime.RawPtr + Context.Layout.HeaderSize,
+                        Context.Runtime.UserPtr - Context.Layout.FrontGuard,
                         FrontGuardPattern,
                         Context.Layout.FrontGuard);
         }
@@ -684,63 +700,45 @@ void MemoryAllocatorEngine::destroyLayout(AllocationContext &Context) noexcept {
     Context.Stage = AllocationStage::Destroy;
 
     if constexpr (MemoryCompileEnableDebugGuards) {
-        auto*      Header     = reinterpret_cast<DebugHeader *>(Context.Runtime.RawPtr);
-        const bool MagicOk    = Header->Magic == DebugHeaderMagic;
-        const bool IsHeaderOk = MagicOk && Header->RequestedSize == Context.Descriptor.Size;
-
-        bool IsGuardsOk = true;
-        if (IsHeaderOk) {
-            const std::byte* front_guard = Context.Runtime.RawPtr + Context.Layout.HeaderSize;
-            for (size_t I = 0; I < Context.Layout.FrontGuard; ++I) {
-                if (static_cast<std::uint8_t>(front_guard[I]) != FrontGuardPattern) {
-                    IsGuardsOk = false;
-                    break;
-                }
-            }
-
-            if (IsGuardsOk) {
-                const std::byte* BackGuard = Context.Runtime.UserPtr + Context.Descriptor.Size;
-                for (size_t I = 0; I < Context.Layout.BackGuard; ++I) {
-                    if (static_cast<std::uint8_t>(BackGuard[I]) != BackGuardPattern) {
-                        IsGuardsOk = false;
-                        break;
-                    }
-                }
-            }
-        }
-
-        if (!IsHeaderOk || !IsGuardsOk) {
+        auto *Header = reinterpret_cast<DebugHeader *>(Context.Runtime.RawPtr);
+        const size_t PoisonBytes = Context.Layout.RequestedSize;
+        Header->Magic = 0;
+        if (!guardsIntact(Context.Runtime.UserPtr, PoisonBytes)) {
             emitGuardCorruption(Context);
         }
-
-        Header->Magic = 0;
-
-        // 使用 header 中记录的真实分配大小做 poison：即使调用方传入错误的 size，
-        // 也不会越界写坏相邻 block 的 freelist 头指针.
-        const size_t PoisonBytes = MagicOk ? Header->RequestedSize : 0;
-        if (PoisonBytes > 0) {
-            std::memset(Context.Runtime.UserPtr, FreedPattern, PoisonBytes);
-        }
+        std::memset(Context.Runtime.UserPtr, FreedPattern, PoisonBytes);
     }
 }
 
 // ---- dedicated 大对象 ----------------------------------------------------------
 
-bool MemoryAllocatorEngine::releaseDedicatedBlock(AllocationContext &Context) noexcept {
+void MemoryAllocatorEngine::releaseDedicatedBlock(AllocationContext &Context) noexcept {
     DedicatedAllocation Record;
     {
         DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Context.Runtime.UserPtr);
 
-        std::lock_guard Lock(Shard.Mutex);
+        std::unique_lock Lock(Shard.Mutex);
 
         const uint64_t Key = dedicatedAllocationKey(Context.Runtime.UserPtr);
         const auto     It  = Shard.Allocations.find(Key);
         if (It == Shard.Allocations.end()) {
-            return false;
+            Lock.unlock();
+            emitValidationFailure(Context);
+            return;
         }
 
         DedicatedAllocationNode* Node = It->second;
         Record                        = Node->Record;
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            if (!validDedicatedGuards(Record, Context.Runtime.UserPtr)) {
+                Lock.unlock();
+                emitGuardCorruption(Context);
+                return;
+            }
+            Context.Layout.HeaderSize = sizeof(DebugHeader);
+            Context.Layout.FrontGuard = GuardBytes;
+            Context.Layout.BackGuard = GuardBytes;
+        }
         Shard.Allocations.erase(It);
         if (Shard.ActiveCount.load(std::memory_order_relaxed) > 0) {
             Shard.ActiveCount.fetch_sub(1, std::memory_order_relaxed);
@@ -749,6 +747,7 @@ bool MemoryAllocatorEngine::releaseDedicatedBlock(AllocationContext &Context) no
     }
 
     Context.Layout.UserOffset    = Record.UserOffset;
+    Context.Layout.RequestedSize = Record.RequestedSize;
     Context.Layout.TotalSize     = Record.Region.ReservedSize;
     Context.Descriptor.Size      = Record.RequestedSize;
     Context.Descriptor.Alignment = Record.RequestedAlignment;
@@ -758,8 +757,8 @@ bool MemoryAllocatorEngine::releaseDedicatedBlock(AllocationContext &Context) no
     destroyLayout(Context);
 
     VirtualRegion Region = Record.Region;
+    emitDeallocationEvent(Context);
     releaseDedicatedRegion(Region, Record.Lifetime);
-    return true;
 }
 
 void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const AllocationLifetime Lifetime) noexcept {
@@ -769,7 +768,7 @@ void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const 
 
     // Default/Transient 均复用 region cache(大对象 churn 省 syscall);
     // Persistent 语义为长生命周期, 直接归还地址空间.
-    if (Config.EnableDedicatedRegionCache && Lifetime != AllocationLifetime::Persistent) {
+    if (!Region.HugePage && Config.EnableDedicatedRegionCache && Lifetime != AllocationLifetime::Persistent) {
         const size_t     NormalizedSize = normalizeDedicatedCacheSize(Region.ReservedSize);
         constexpr size_t MaxProbe       = MemoryFacadeDedicatedCacheMaxProbe;
         for (size_t Probe = 0; Probe < MaxProbe; ++Probe) {
@@ -806,7 +805,9 @@ void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const 
 
             INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::DedicatedCacheRecycle);
 
-            VirtualMemory::decommit(Region, 0, Region.ReservedSize);
+            if (!VirtualMemory::decommit(Region, 0, Region.ReservedSize)) {
+                break;
+            }
             const bool WasEmpty = Bucket.Count == 0;
             Bucket.Regions[Bucket.Count++] = Region;
             if (WasEmpty) {

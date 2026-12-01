@@ -5,6 +5,7 @@
 #ifndef PICTOR_FREELIST_HPP
 #define PICTOR_FREELIST_HPP
 
+#include <cstddef>
 #include <cstdint>
 
 #include <infra/memory/detail/MemSpan.hpp>
@@ -50,7 +51,7 @@ public:
         return Head == nullptr;
     }
 
-    [[nodiscard]] uint16_t getCount() const noexcept {
+    [[nodiscard]] std::size_t getCount() const noexcept {
         return Count;
     }
 
@@ -62,21 +63,12 @@ public:
         MaxCount = Value;
     }
 
-    [[nodiscard]] MemSpan *getSpanHint() const noexcept {
-        return SpanHint;
-    }
-
-    void setSpanHint(MemSpan* InSpanHint) noexcept {
-        SpanHint = InSpanHint;
-    }
-
     void clear() noexcept;
 
 private:
     void*    Head     = {nullptr};
-    uint16_t Count    = {0};
+    std::size_t Count = {0};
     uint16_t MaxCount = {0};
-    MemSpan* SpanHint = {nullptr}; // 缓存最近使用的 MemSpan 对象
 };
 }
 #endif //PICTOR_FREELIST_HPP

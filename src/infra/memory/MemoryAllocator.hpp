@@ -51,10 +51,14 @@ public:
      * @usage
      *     - 在引擎启动阶段、任何内存分配调用之前调用.
      * @return
-     *     - void
+     *     - 配置已接受时为 true；参数无效或引擎已开始初始化时为 false.
      */
-    static void configure(const AllocatorConfig &Config) {
-        mem::MemoryAllocatorEngine::configureBeforeFirstUse(Config);
+    static bool configure(const AllocatorConfig &Config) {
+        return mem::MemoryAllocatorEngine::configureBeforeFirstUse(Config);
+    }
+
+    [[nodiscard]] static const AllocatorConfig &getConfig() noexcept {
+        return mem::MemoryAllocatorEngine::self().getConfig();
     }
 
     // ============================ 分配 ======================================
@@ -151,9 +155,7 @@ public:
      * @usage
      *     - 始终传入与分配时相同的 Size/Alignment 元数据.
      * @note L4: 释放路径经页表反查真实归属, 错尺寸释放安全(不泄漏/不污染);
-     *       但 Release 构建无 header 元数据, 错尺寸释放的统计事件以调用方
-     *       尺寸计账, CurrentBytes 等字节口径为近似值(调试守卫构建下以
-     *       header 真实尺寸计账, 精确平衡).
+    *       Release 释放事件可携带调用方尺寸；统计观察者按已观察分配的请求尺寸扣减。
      * @return
      *     - void
      */
@@ -171,8 +173,8 @@ public:
      * @usage 常规路径仍应使用 deallocate() 以获得最优性能; 本入口经页表
      *        反查真实 size class(小对象)或按指针反查 dedicated 表, 无法
      *        识别无效指针时静默丢弃.
-     * @note L4: 统计口径 —— Release 构建以块尺寸近似计账; 调试守卫构建下
-     *        以 header 真实请求尺寸计账. M1: 守卫构建下已释放块(header
+    * @note Release 无尺寸释放事件可携带块容量，不能直接当作请求尺寸。
+    *        M1: 守卫构建下已释放块(header
      *        Magic 失效)被拒绝并广播 DoubleFree 事件, 不再二次入链.
      */
     static void deallocateUnknown(void* Ptr) noexcept {
@@ -192,7 +194,7 @@ public:
      *     - ResourceId  uint32_t 资源分组 id.
      *     - IsNoThrow   bool         失败时返回 nullptr 而非抛异常.
      * @usage
-     *     - 新旧尺寸落在同一 size class 且对齐不变时原地返回(O(1)),
+    *     - 无观测器、新旧尺寸落在同一 size class 且对齐不变时原地返回(O(1)),
      *       否则分配新块、拷贝 min(Old,New) 字节并释放旧块.
      * @note H2: 快/慢路径之前先校验指针归属(野指针/已释放指针一律失败关闭,
      *       不再"原地成功"返回悬空指针); 调试守卫构建下同时校验 OldSize
@@ -233,13 +235,14 @@ public:
             OldSize != 0 &&
             OldSize <= mem::MaxSmallAllocation &&
             NewSize <= mem::MaxSmallAllocation) {
-            const std::uint16_t OldClass = mem::sizeToClassIndex(OldSize);
-            const std::uint16_t NewClass = mem::sizeToClassIndex(NewSize);
-            if (OldClass != InvalidSizeClass && OldClass == NewClass) {
+            const std::uint16_t OldClass = mem::MemoryAllocatorEngine::callerClassIndexFor({OldSize, Alignment});
+            const std::uint16_t NewClass = mem::MemoryAllocatorEngine::callerClassIndexFor({NewSize, Alignment});
+            if (OldClass != InvalidSizeClass && OldClass == NewClass && !getEventBus().hasObservers()) {
                 // 同步调试守卫头中的请求尺寸与后置守卫(守卫关闭时为空操作):
                 // 否则后续按 NewSize 释放会误报 GuardCorruption / UAF.
-                mem::MemoryAllocatorEngine::self().notifyInPlaceRealloc(Ptr, NewSize);
-                return Ptr;
+                if (mem::MemoryAllocatorEngine::self().notifyInPlaceRealloc(Ptr, NewSize)) {
+                    return Ptr;
+                }
             }
         }
 
@@ -469,13 +472,13 @@ public:
      * @param
      *     - Observer  ObserverType&  先前绑定的 Observer 实例.
      * @usage
-     *     - 在子系统关闭时调用，以避免悬空回调.
+    *     - 销毁前停止订阅，且不得与同一实例的重新绑定并发。
      * @return
-     *     - void
+     *     - true 表示回调已排空；回调中返回 false 时保持实例存活，退出回调后再从外部解绑。
      */
     template<typename ObserverType>
-    static void unbindObserver(ObserverType &Observer) {
-        mem::MemoryAllocatorEngine::self().getEventBus().unbind(Observer);
+    [[nodiscard]] static bool unbindObserver(ObserverType &Observer) {
+        return mem::MemoryAllocatorEngine::self().getEventBus().unbind(Observer);
     }
 
     /**
@@ -501,6 +504,11 @@ public:
     /** @brief 大页(HugePage)大小; 系统不支持时为 0. */
     [[nodiscard]] static size_t getHugePageSize() noexcept {
         return mem::VirtualMemory::getHugePageSize();
+    }
+
+    /** @brief VM 操作次数、操作字节数、存活保留字节及事件丢弃数；不表示驻留内存。 */
+    [[nodiscard]] static mem::VirtualMemory::Statistics getVirtualMemoryStatistics() noexcept {
+        return mem::VirtualMemory::getStatistics();
     }
 
     /**
@@ -666,7 +674,7 @@ public:
             throwBadAllocException();
         }
 
-        const size_t bytes = count * sizeof(Ty);
+        const size_t bytes = (count == 0 ? 1 : count) * sizeof(Ty);
         void*        Ptr   = AllocatorFacade::allocate(bytes, alignof(Ty));
         return static_cast<Ty *>(Ptr);
     }
@@ -698,7 +706,7 @@ public:
     }
 
     void deallocate(Ty* Ptr, size_t const count) noexcept {
-        AllocatorFacade::deallocate(Ptr, count * sizeof(Ty), alignof(Ty));
+        AllocatorFacade::deallocate(Ptr, (count == 0 ? 1 : count) * sizeof(Ty), alignof(Ty));
     }
 
     template<typename Other>
@@ -715,11 +723,11 @@ public:
 class EngineMemoryResource final : public std::pmr::memory_resource {
 protected:
     [[nodiscard]] void *do_allocate(size_t const bytes, size_t const Alignment) override {
-        return AllocatorFacade::allocate(bytes, Alignment);
+        return AllocatorFacade::allocate(bytes == 0 ? 1 : bytes, Alignment);
     }
 
     void do_deallocate(void* Ptr, size_t const bytes, size_t const Alignment) override {
-        AllocatorFacade::deallocate(Ptr, bytes, Alignment);
+        AllocatorFacade::deallocate(Ptr, bytes == 0 ? 1 : bytes, Alignment);
     }
 
     [[nodiscard]] bool do_is_equal(std::pmr::memory_resource const& other) const noexcept override {

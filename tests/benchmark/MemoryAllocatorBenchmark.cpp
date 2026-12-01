@@ -60,7 +60,7 @@ namespace
     constexpr std::size_t MtReuse64kPerThread = 64;  // 每线程 4MB
     constexpr std::size_t MtBurst64kPerThread = 64;
 
-    volatile std::uint64_t GSink = 0; // 防死代码消除
+
 
     inline void touch(void* Ptr, std::size_t Bytes)
     {

@@ -5,6 +5,7 @@
 #ifndef PICTOR_MEMSPAN_HPP
 #define PICTOR_MEMSPAN_HPP
 
+#include <atomic>
 #include <cstddef>
 #include <infra/memory/detail/MemoryCommon.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
@@ -18,7 +19,6 @@ class MemSpan {
 public:
     static constexpr std::uint8_t StatePartial  = 1u << 0;
     static constexpr std::uint8_t StateEmpty    = 1u << 1;
-    static constexpr std::uint8_t StateReleased = 1u << 2;
 
     /**
      * @brief 清空 span 所有字段，使其可被对象池复用。
@@ -67,7 +67,7 @@ public:
     }
 
     [[nodiscard]] bool isReleased() const noexcept {
-        return (StateFlags & StateReleased) != 0;
+        return Released.load(std::memory_order_acquire);
     }
 
     [[nodiscard]] bool isInPartialList() const noexcept {
@@ -135,6 +135,7 @@ private:
     uint16_t SizeClassIndex   = InvalidSizeClass; // 2
     uint16_t BucketShardIndex = 0;                // 2
     uint8_t  StateFlags       = 0;                // 1
+    std::atomic<bool> Released{false};
 
     // 冷字段
     std::byte* SpanBase = nullptr;

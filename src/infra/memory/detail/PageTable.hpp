@@ -55,12 +55,14 @@ public:
      * @brief 注册一页(系统页对齐地址 -> span).
      * @param Address 页内任意地址(自动截断到页基址).
      */
-    void registerPage(const std::uintptr_t Address, MemSpan *Span) noexcept {
+    [[nodiscard]] bool registerPage(const std::uintptr_t Address, MemSpan *Span) noexcept {
         if (Entry *E = entryFor(Address)) {
             if (E->exchange(Span, std::memory_order_release) == nullptr) {
                 RegisteredPages.fetch_add(1, std::memory_order_relaxed);
             }
+            return true;
         }
+        return false;
     }
 
     /**
@@ -76,7 +78,7 @@ public:
 
     /**
      * @brief 查找页属主 span. 无锁: 两次 acquire load.
-     * @return 属主 span; 未注册返回 nullptr.
+    * @return 属主 span; 未注册返回 nullptr。原子读取不保护描述符生命周期；调用方须从查表前到最后一次访问持有索引读锁。
      */
     [[nodiscard]] MemSpan *lookup(const std::uintptr_t Address) const noexcept {
         const std::uintptr_t Page = Address >> PageShift;
@@ -120,8 +122,8 @@ private:
             if (!Level1[L1].compare_exchange_strong(
                     Expected,
                     NewChunk,
-                    std::memory_order_release,
-                    std::memory_order_relaxed)) {
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire)) {
                 // 其他线程已创建: 我们的 chunk 留作 arena 冗余(单调, 无泄漏问题).
                 ChunkPtr = Expected;
             }

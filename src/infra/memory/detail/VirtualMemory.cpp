@@ -1,32 +1,57 @@
 #include "VirtualMemory.hpp"
-#include "infra/common/Basic.hpp"
 #include "infra/memory/detail/MemoryBench.hpp"
-#include "infra/memory/detail/RadixTreeMap.hpp"
+#include <limits>
 
-namespace infra::mem{
-
-std::atomic<const MemoryEventBus *> VirtualMemory::EventSink{nullptr};
-
-void VirtualRegion::reset() noexcept {
-    Base          = nullptr;
-    ReservedSize  = 0;
-    CommittedSize.store(0, std::memory_order_relaxed);
-    PageSize      = 0;
-    NumaNode      = -1;
-    HugePage      = false;
+namespace infra::mem {
+namespace {
+constexpr auto Relaxed = std::memory_order_relaxed;
+struct AtomicTotals {
+    std::atomic<uint64_t> Count{0}, Bytes{0};
+    VirtualMemory::OperationTotals snapshot() const noexcept {
+        return {Count.load(Relaxed), Bytes.load(Relaxed)};
+    }
+};
+AtomicTotals Reserves, Commits, Decommits, Releases;
+std::atomic<uint64_t> LiveReserved{0}, Dropped{0};
+std::atomic<bool> CollectEvents{false};
+std::atomic_flag QueueLock = ATOMIC_FLAG_INIT;
+constexpr size_t Capacity = 1024;
+struct EventQueue {
+    MemoryEvent Events[Capacity]{};
+    size_t Head = 0, Size = 0;
+};
+EventQueue& queue() noexcept {
+    static EventQueue Queue;
+    return Queue;
 }
 
+size_t rounded(size_t Bytes, size_t Page) noexcept {
+    if (!Bytes || !Page) return 0;
+    const size_t Padding = (Page - Bytes % Page) % Page;
+    return Bytes > std::numeric_limits<size_t>::max() - Padding ? 0 : Bytes + Padding;
+}
+
+size_t rangeSize(const VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept {
+    if (!Region.isValid() || !Region.PageSize || Offset % Region.PageSize ||
+        Offset >= Region.ReservedSize || Bytes > Region.ReservedSize - Offset) return 0;
+    const size_t Length = rounded(Bytes, Region.PageSize);
+    return Length <= Region.ReservedSize - Offset ? Length : 0;
+}
+}
+
+void VirtualRegion::reset() noexcept {
+    *this = VirtualRegion{};
+}
 
 size_t VirtualMemory::getSystemPageSize() noexcept {
-    // 缓存系统页大小: 此前每次调用都执行一次 sysconf/GetSystemInfo.
     static const size_t Cached = []() -> size_t {
 #if defined(_WIN32)
         SYSTEM_INFO Info{};
         ::GetSystemInfo(&Info);
-        return static_cast<std::size_t>(Info.dwPageSize);
+        return Info.dwPageSize;
 #else
         const long Value = ::sysconf(_SC_PAGESIZE);
-        return Value > 0 ? static_cast<std::size_t>(Value) : 4096u;
+        return Value > 0 ? static_cast<size_t>(Value) : 0;
 #endif
     }();
     return Cached;
@@ -34,307 +59,168 @@ size_t VirtualMemory::getSystemPageSize() noexcept {
 
 size_t VirtualMemory::getHugePageSize() noexcept {
 #if defined(_WIN32)
-    const SIZE_T Value = ::GetLargePageMinimum();
-    return Value == 0 ? 0u : static_cast<std::size_t>(Value);
-#elif defined(__linux__) && defined(MAP_HUGETLB)
-    // Linux 且内核头提供 MAP_HUGETLB 时才报告 2MB(实际大小由系统配置决定,
-    // 这里作为请求提示; 是否真正映射成功由 reserve 的返回结果决定).
-    return 2u * 1024u * 1024u;
+    return ::GetLargePageMinimum();
+#elif defined(__linux__) && defined(MAP_HUGETLB) && defined(MAP_HUGE_SHIFT)
+    return size_t{1} << 21;
 #else
-    // macOS/BSD 无 MAP_HUGETLB: 返回 0, 避免把普通 mmap 谎报为大页
-    // (此前恒返 2MB 会让 Region.PageSize/HugePage 与实际映射不符).
-    return 0u;
+    return 0;
 #endif
+}
+
+VirtualMemory::Statistics VirtualMemory::getStatistics() noexcept {
+    return {Reserves.snapshot(), Commits.snapshot(), Decommits.snapshot(), Releases.snapshot(),
+            LiveReserved.load(Relaxed), Dropped.load(Relaxed)};
 }
 
 void VirtualMemory::bindEventBus(const MemoryEventBus* Bus) noexcept {
-    EventSink.store(Bus, std::memory_order_relaxed);
+    CollectEvents.store(Bus != nullptr, Relaxed);
 }
 
-void VirtualMemory::emitBackendEvent(
-    const MemoryEventType Type,
-    void*                 Base,
-    const std::size_t     Bytes) noexcept {
-    // 无 observer 时短路，额外开销仅一次 relaxed load。
-    const MemoryEventBus* Bus = EventSink.load(std::memory_order_relaxed);
-    if (!Bus || !Bus->hasObservers()) {
+bool VirtualMemory::tryPopBackendEvent(MemoryEvent& Event) noexcept {
+    if (QueueLock.test_and_set(std::memory_order_acquire)) return false;
+    auto& Queue = queue();
+    const bool Found = Queue.Size != 0;
+    if (Found) {
+        Event = Queue.Events[Queue.Head];
+        Queue.Head = (Queue.Head + 1) % Capacity;
+        --Queue.Size;
+    }
+    QueueLock.clear(std::memory_order_release);
+    return Found;
+}
+
+void VirtualMemory::emitBackendEvent(MemoryEventType Type, void* Base, size_t Bytes) noexcept {
+    AtomicTotals* Totals;
+    switch (Type) {
+        case MemoryEventType::Reserve: Totals = &Reserves; LiveReserved.fetch_add(Bytes, Relaxed); break;
+        case MemoryEventType::Commit: Totals = &Commits; break;
+        case MemoryEventType::Decommit: Totals = &Decommits; break;
+        case MemoryEventType::Release: Totals = &Releases; LiveReserved.fetch_sub(Bytes, Relaxed); break;
+        default: return;
+    }
+    Totals->Bytes.fetch_add(Bytes, Relaxed);
+    Totals->Count.fetch_add(1, Relaxed);
+    if (!CollectEvents.load(Relaxed)) return;
+    if (QueueLock.test_and_set(std::memory_order_acquire)) {
+        Dropped.fetch_add(1, Relaxed);
         return;
     }
-
-    MemoryEvent Event;
-    Event.Type      = Type;
-    Event.UserPtr   = Base;
-    Event.Size      = Bytes;
-    Event.Timestamp = getTimestampNs();
-    Event.ThreadId  = std::this_thread::get_id();
-    Bus->emit(Event);
+    auto& Queue = queue();
+    if (Queue.Size < Capacity) {
+        auto& Event = Queue.Events[(Queue.Head + Queue.Size++) % Capacity];
+        Event.Type = Type;
+        Event.UserPtr = Base;
+        Event.Size = Bytes;
+        Event.FromOS = true;
+        Event.Timestamp = getTimestampNs();
+        Event.ThreadId = std::this_thread::get_id();
+    } else {
+        Dropped.fetch_add(1, Relaxed);
+    }
+    QueueLock.clear(std::memory_order_release);
 }
 
-VirtualRegion VirtualMemory::reserve(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode) noexcept {
-    const std::size_t systemPageSize  = getSystemPageSize();
-    const std::size_t hugePageSize    = getHugePageSize();
-    const bool requestHugePage        = IsHugePage && hugePageSize > 0;
-    const std::size_t requestPageSize = requestHugePage ? hugePageSize : systemPageSize;
-    const std::size_t AlignedBytes    = alignup(RequestedBytes, requestPageSize);
-    if (AlignedBytes == 0) {
-        return {};
-    }
-
-    // L6: NUMA 绑定仅 Windows 实现(VirtualAllocExNuma); POSIX 侧 NumaNode
-    // 参数被忽略(绑定需要 mbind/libnuma 依赖), 调用方应知晓该限制.
-
+VirtualRegion VirtualMemory::map(size_t Bytes, bool Committed, bool Huge, int32_t Node) noexcept {
+    const size_t Page = Huge ? getHugePageSize() : getSystemPageSize();
+    const size_t Length = rounded(Bytes, Page);
+    if (!Length) return {};
 #if defined(_WIN32)
-    std::byte *Base     = nullptr;
-    bool HugePageMapped = false;
-
-    if (requestHugePage) {
-        constexpr DWORD hugeAllocType = MEM_RESERVE | MEM_LARGE_PAGES;
-        Base                      = static_cast<std::byte *>(
-            allocateWindows(nullptr, AlignedBytes, hugeAllocType, PAGE_READWRITE, NumaNode));
-        HugePageMapped = Base != nullptr;
-    }
-
-    if (!Base) {
-        Base = static_cast<std::byte *>(allocateWindows(nullptr, AlignedBytes, MEM_RESERVE, PAGE_READWRITE, NumaNode));
-        HugePageMapped = false;
-    }
-
-    if (!Base) {
-        return {};
-    }
-
+    const DWORD Flags = MEM_RESERVE | (Committed ? MEM_COMMIT : 0) | (Huge ? MEM_LARGE_PAGES : 0);
+    void* Base = allocateWindows(nullptr, Length, Flags, PAGE_READWRITE, Node);
+    if (!Base) return {};
+#else
+    int Flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#if defined(__linux__) && defined(MAP_HUGETLB) && defined(MAP_HUGE_SHIFT)
+    if (Huge) Flags |= MAP_HUGETLB | (21 << MAP_HUGE_SHIFT);
+#endif
+    void* Base = ::mmap(nullptr, Length, Committed ? PROT_READ | PROT_WRITE : PROT_NONE, Flags, -1, 0);
+    if (Base == MAP_FAILED) return {};
+#endif
     VirtualRegion Region;
-    Region.Base         = Base;
-    Region.ReservedSize = AlignedBytes;
-    Region.PageSize     = HugePageMapped ? hugePageSize : systemPageSize;
-    Region.NumaNode     = NumaNode;
-    Region.HugePage     = HugePageMapped;
-    return Region;
-#else
-    int Flags             = MAP_PRIVATE | MAP_ANONYMOUS;
-    bool HugePageMapped = false;
-#   if defined(MAP_HUGETLB)
-    if (requestHugePage) {
-        Flags          |= MAP_HUGETLB;
-        HugePageMapped = true;
-    }
-#   endif
-    void *Base = ::mmap(nullptr, AlignedBytes, PROT_NONE, Flags, -1, 0);
-
-#   if defined(MAP_HUGETLB)
-    if (Base == MAP_FAILED && HugePageMapped) {
-        Flags          &= ~MAP_HUGETLB;
-        HugePageMapped = false;
-        Base           = ::mmap(nullptr, AlignedBytes, PROT_NONE, Flags, -1, 0);
-    }
-#   endif
-
-    if (Base == MAP_FAILED) {
-        return {};
-    }
-
-    VirtualRegion Region;
-    Region.Base         = static_cast<std::byte *>(Base);
-    Region.ReservedSize = AlignedBytes;
-    Region.PageSize     = HugePageMapped ? hugePageSize : systemPageSize;
-    Region.NumaNode     = NumaNode;
-    Region.HugePage     = HugePageMapped;
-    return Region;
-#endif
-}
-
-VirtualRegion VirtualMemory::reserveAndCommit(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode) noexcept {
-    const std::size_t systemPageSize  = getSystemPageSize();
-    const std::size_t hugePageSize    = getHugePageSize();
-    const bool requestHugePage        = IsHugePage && hugePageSize > 0;
-    const std::size_t requestPageSize = requestHugePage ? hugePageSize : systemPageSize;
-    const std::size_t AlignedBytes    = alignup(RequestedBytes, requestPageSize);
-    if (AlignedBytes == 0) {
-        return {};
-    }
-
+    Region.Base = static_cast<std::byte*>(Base);
+    Region.ReservedSize = Length;
+    Region.PageSize = Page;
+    Region.HugePage = Huge;
 #if defined(_WIN32)
-    if (!requestHugePage) {
-        // 非大页: MEM_RESERVE | MEM_COMMIT 一次完成, 节省一次 syscall
-        // (dedicated 大对象分配/释放热路径).
-        std::byte* Base = static_cast<std::byte *>(allocateWindows(
-            nullptr, AlignedBytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, NumaNode));
-        if (Base) {
-            VirtualRegion Region;
-            Region.Base         = Base;
-            Region.ReservedSize = AlignedBytes;
-            Region.PageSize     = systemPageSize;
-            Region.NumaNode     = NumaNode;
-            Region.HugePage     = false;
-            Region.CommittedSize.store(AlignedBytes, std::memory_order_relaxed);
-            return Region;
-        }
-    }
+    Region.NumaNode = Node;
 #else
-    // POSIX: mmap 一次性映射可读写(按需提交), 天然一步完成.
-    int  Flags          = MAP_PRIVATE | MAP_ANONYMOUS;
-    bool HugePageMapped = false;
-#   if defined(MAP_HUGETLB)
-    if (requestHugePage) {
-        Flags          |= MAP_HUGETLB;
-        HugePageMapped = true;
-    }
-#   endif
-    void* Base = ::mmap(nullptr, AlignedBytes, PROT_READ | PROT_WRITE, Flags, -1, 0);
-
-#   if defined(MAP_HUGETLB)
-    if (Base == MAP_FAILED && HugePageMapped) {
-        // L6: 大页映射失败时回退普通页, 且必须回退 HugePage/PageSize 标记
-        // (此前恒写 requestHugePage, 与实际映射不符, 与 reserve 语义不一致).
-        Flags          &= ~MAP_HUGETLB;
-        HugePageMapped = false;
-        Base           = ::mmap(nullptr, AlignedBytes, PROT_READ | PROT_WRITE, Flags, -1, 0);
-    }
-#   endif
-
-    if (Base != MAP_FAILED) {
-        VirtualRegion Region;
-        Region.Base         = static_cast<std::byte *>(Base);
-        Region.ReservedSize = AlignedBytes;
-        Region.PageSize     = HugePageMapped ? hugePageSize : systemPageSize;
-        Region.NumaNode     = NumaNode;
-        Region.HugePage     = HugePageMapped;
-        Region.CommittedSize.store(AlignedBytes, std::memory_order_relaxed);
-        return Region;
-    }
+    (void)Node;
 #endif
-
-    // 回退: 大页/失败路径按 reserve + commit 两步走.
-    VirtualRegion Region = reserve(RequestedBytes, IsHugePage, NumaNode);
-    if (Region.isValid()) {
-        (void)commit(Region, 0, Region.ReservedSize);
-    }
+    Region.CommittedSize.store(Committed ? Length : 0, Relaxed);
+    emitBackendEvent(MemoryEventType::Reserve, Base, Length);
+    if (Committed) emitBackendEvent(MemoryEventType::Commit, Base, Length);
     return Region;
 }
 
-bool VirtualMemory::commit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
-    if (!Region.isValid()) {
-        return false;
-    }
+VirtualRegion VirtualMemory::reserve(size_t Bytes, bool, int32_t Node) noexcept {
+    return map(Bytes, false, false, Node);
+}
 
-    const std::size_t AlignedOffset = alignup(Offset, Region.PageSize);
-    const std::size_t AlignedBytes  = alignup(Bytes, Region.PageSize);
-    // 溢出防护: 用减法形式比较, 避免 AlignedOffset + AlignedBytes 回绕.
-    if (AlignedOffset > Region.ReservedSize ||
-        AlignedBytes > Region.ReservedSize - AlignedOffset) {
-        return false;
+VirtualRegion VirtualMemory::reserveAndCommit(size_t Bytes, bool Huge, int32_t Node) noexcept {
+    if (Huge) {
+        auto Region = map(Bytes, true, true, Node);
+        if (Region.isValid()) return Region;
     }
+    return map(Bytes, true, false, Node);
+}
 
+bool VirtualMemory::commit(VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept {
+    const size_t Length = rangeSize(Region, Offset, Bytes);
+    if (!Length) return false;
+    const bool Whole = Offset == 0 && Length == Region.ReservedSize;
+    if (Region.HugePage) return Whole;
+    auto* Start = Region.Base + Offset;
 #if defined(_WIN32)
-    // Windows 这里会直接分配物理页面
-    void const *Committed = ::VirtualAlloc(Region.Base + AlignedOffset, AlignedBytes, MEM_COMMIT, PAGE_READWRITE);
-    if (!Committed) {
-        return false;
-    }
+    if (!::VirtualAlloc(Start, Length, MEM_COMMIT, PAGE_READWRITE)) return false;
 #else
-    // 对于支持 POSIX 标准的 mprotect(PROT_READ|WRITE) 也是只改变权限位, 依旧是只有真正用到才会分配
-    if (::mprotect(Region.Base + AlignedOffset, AlignedBytes, PROT_READ | PROT_WRITE) != 0) {
-        return false;
-    }
+    if (::mprotect(Start, Length, PROT_READ | PROT_WRITE) != 0) return false;
 #endif
-
-    // @note: 提交水位为原子, 允许同 region 并发 commit 时安全推进.
-    size_t CommittedBytes = Region.CommittedSize.load(std::memory_order_relaxed);
-    while (CommittedBytes < AlignedOffset + AlignedBytes &&
-           !Region.CommittedSize.compare_exchange_weak(
-               CommittedBytes,
-               AlignedOffset + AlignedBytes,
-               std::memory_order_relaxed,
-               std::memory_order_relaxed)) {
-    }
+    if (Whole) Region.CommittedSize.store(Length, Relaxed);
+    emitBackendEvent(MemoryEventType::Commit, Start, Length);
     return true;
 }
 
-bool VirtualMemory::decommit(VirtualRegion &Region, size_t Offset, size_t Bytes) noexcept {
-    if (!Region.isValid()) {
-        return false;
-    }
-
-    const std::size_t AlignedOffset = alignup(Offset, Region.PageSize);
-    const std::size_t AlignedBytes  = alignup(Bytes, Region.PageSize);
-    if (AlignedOffset > Region.ReservedSize ||
-        AlignedBytes > Region.ReservedSize - AlignedOffset) {
-        return false;
-    }
-
+bool VirtualMemory::decommit(VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept {
+    const size_t Length = rangeSize(Region, Offset, Bytes);
+    if (!Length || Region.HugePage) return false;
+    auto* Start = Region.Base + Offset;
 #if defined(_WIN32)
-    if (::VirtualFree(Region.Base + AlignedOffset, AlignedBytes, MEM_DECOMMIT) == 0) {
-        return false;
-    }
+    if (!::VirtualFree(Start, Length, MEM_DECOMMIT)) return false;
 #else
-    if (::mprotect(Region.Base + AlignedOffset, AlignedBytes, PROT_NONE) != 0) {
-        return false;
-    }
-
-    // @note: mprotect(PROT_NONE) 只撤销访问权限, 不归还物理页(RSS 不下降).
-    //        空闲 span 归还后必须显式 madvise 才能让 OS 回收物理页:
-    //        macOS 用 MADV_FREE(惰性回收), Linux 用 MADV_DONTNEED(立即回收,
-    //        再次访问时零页填充 — 空闲 span 无内容语义, 安全).
-#   if defined(__APPLE__)
-    (void)::madvise(Region.Base + AlignedOffset, AlignedBytes, MADV_FREE);
-#   elif defined(__linux__)
-    (void)::madvise(Region.Base + AlignedOffset, AlignedBytes, MADV_DONTNEED);
-#   endif
+    if (::mprotect(Start, Length, PROT_NONE) != 0) return false;
+#if defined(__APPLE__)
+    (void)::madvise(Start, Length, MADV_FREE);
+#elif defined(__linux__)
+    (void)::madvise(Start, Length, MADV_DONTNEED);
 #endif
-
-    // L1: CommittedSize 的语义收紧为"整个区域已提交"的布尔标记.
-    // 旧实现按 max(decommit 起点) 压缩水位: 部分 decommit 产生空洞、并发
-    // decommit/commit 乱序时, 高偏移的 decommit 可能把水位压到仍提交的低
-    // 区间之下, 让复用侧误判"已提交"而跳过 commit → 触碰未提交页崩溃.
-    // 任何 decommit 后保守归零: 复用侧(dedicated region cache)据此重新
-    // 整体 commit, commit 幂等, 冗余提交安全且仅一次 syscall 代价.
-    Region.CommittedSize.store(0, std::memory_order_relaxed);
-
+#endif
+    Region.CommittedSize.store(0, Relaxed);
+    emitBackendEvent(MemoryEventType::Decommit, Start, Length);
     return true;
 }
 
-void VirtualMemory::release(VirtualRegion &Region) noexcept {
-    if (!Region.isValid()) {
-        return;
-    }
-
+void VirtualMemory::release(VirtualRegion& Region) noexcept {
+    if (!Region.isValid()) return;
 #if defined(_WIN32)
-    ::VirtualFree(Region.Base, 0, MEM_RELEASE);
+    if (!::VirtualFree(Region.Base, 0, MEM_RELEASE)) return;
 #else
-    ::munmap(Region.Base, Region.ReservedSize);
+    if (::munmap(Region.Base, Region.ReservedSize) != 0) return;
 #endif
-
-    Region = {};
+    emitBackendEvent(MemoryEventType::Release, Region.Base, Region.ReservedSize);
+    Region.reset();
 }
 
 #if defined(_WIN32)
-[[nodiscard]] void *VirtualMemory::allocateWindows(
-    void *Hint,
-    const std::size_t Size,
-    const DWORD AllocType,
-    const DWORD Protect,
-    const std::int32_t NumaNode) noexcept {
-    if (NumaNode < 0) {
-        return ::VirtualAlloc(Hint, Size, AllocType, Protect);
+void* VirtualMemory::allocateWindows(void* Hint, size_t Size, DWORD AllocType,
+                                     DWORD Protect, int32_t NumaNode) noexcept {
+    if (NumaNode >= 0) {
+        using NumaFn = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, DWORD, DWORD, DWORD);
+        static const auto AllocateNuma = reinterpret_cast<NumaFn>(
+            ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "VirtualAllocExNuma"));
+        if (AllocateNuma) return AllocateNuma(::GetCurrentProcess(), Hint, Size, AllocType,
+                                              Protect, static_cast<DWORD>(NumaNode));
     }
-
-    using VirtualAllocExNumaFn                     = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, DWORD, DWORD, DWORD);
-    static VirtualAllocExNumaFn VirtualAllocExNuma =
-        reinterpret_cast<VirtualAllocExNumaFn>(::GetProcAddress(
-                                                                ::GetModuleHandleW(L"kernel32.dll"),
-                                                                "VirtualAllocExNuma"));
-
-    if (!VirtualAllocExNuma) {
-        return ::VirtualAlloc(Hint, Size, AllocType, Protect);
-    }
-
-    return VirtualAllocExNuma(
-                              ::GetCurrentProcess(),
-                              Hint,
-                              Size,
-                              AllocType,
-                              Protect,
-                              static_cast<DWORD>(NumaNode));
+    return ::VirtualAlloc(Hint, Size, AllocType, Protect);
 }
 #endif
 }

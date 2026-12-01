@@ -13,7 +13,6 @@
 namespace infra::mem{
 constexpr size_t DefaultChunkBytes = 1024 * 1024; // 默认块大小：1 MiB. 既能摊销 syscall 成本,又不至于过大浪费.
 constexpr size_t MinChunkBytes     = 64 * 1024;   // 最小块：64 KiB. 避免小请求触发过小的块.
-constexpr int MaxRetries           = 8;           // allocate 的最大重试次数：防御性上限,正常 1~2 次即成功.
 
 
 class BootstrapArena {
@@ -81,6 +80,9 @@ public:
     }
 
     [[nodiscard]] static T *allocate(std::size_t N) noexcept(!GHasExceptionsFeature) {
+        if (N > SIZE_MAX / sizeof(T)) {
+            throwBadAllocException();
+        }
         void* Ptr = BootstrapArena::self().allocate(N * sizeof(T), alignof(T));
         if (!Ptr) {
             throwBadAllocException();

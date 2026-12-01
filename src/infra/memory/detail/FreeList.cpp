@@ -41,8 +41,7 @@ void FreeList::pushBatch(void* BatchHead, void* BatchTail, uint16_t BatchCount) 
 
     *reinterpret_cast<void **>(BatchTail) = Head;
     Head                                  = BatchHead;
-    const std::uint32_t Sum               = static_cast<std::uint32_t>(Count) + BatchCount;
-    Count                                 = static_cast<uint16_t>(Sum > 0xFFFFu ? 0xFFFFu : Sum);
+    Count                                += BatchCount;
 }
 
 
@@ -67,7 +66,6 @@ void *FreeList::popBatch(uint16_t InMaxCount, void*&Tail) noexcept {
 
 void FreeList::clear() noexcept {
     Head     = nullptr;
-    SpanHint = nullptr;
     Count    = 0;
 }
 }

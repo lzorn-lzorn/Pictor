@@ -30,9 +30,8 @@ struct VirtualRegion
 {
     std::byte *Base      = nullptr; // 区间起始地址
     size_t ReservedSize  = 0;       // 已 reserve 的总大小
-    // @note: 同一 region 的 commit/decommit 可能由多个线程并发执行
-    //        (PageAllocator 在锁外提交不同 span), 因此用原子维护提交水位,
-    //        消除 releaseSpan 反查/decommit 路径上的数据竞争.
+    // @note 等于 ReservedSize 表示已知整块可访问；否则未知，不是物理用量。
+    //       不相交区间可并发操作；重叠区间及 release 必须由调用方同步。
     std::atomic<size_t> CommittedSize{0};
     size_t PageSize      = 0;       // 该区间使用的页大小
     int32_t NumaNode     = -1;      // NUMA 偏好
@@ -92,13 +91,24 @@ struct PageSpan
 class VirtualMemory
 {
 public:
+    struct OperationTotals {
+        uint64_t Count;
+        uint64_t Bytes;
+    };
+    struct Statistics {
+        OperationTotals Reserve, Commit, Decommit, Release;
+        uint64_t LiveReservedBytes;
+        uint64_t DroppedEvents;
+    };
+    // @note 累计成功操作的范围（含重复提交），并发快照非事务性，不代表 RSS。
+    [[nodiscard]] static Statistics getStatistics() noexcept;
+    [[nodiscard]] static bool tryPopBackendEvent(MemoryEvent& Event) noexcept;
     [[nodiscard]] static size_t getSystemPageSize() noexcept;
     [[nodiscard]] static size_t getHugePageSize() noexcept;
 
     /**
-     * @brief 绑定事件总线：reserve/commit/decommit/release 成功时广播对应事件。
-     * @note 仅广播慢路径（syscall）事件；无 observer 时 emit 自行短路。
-     *       引擎在 MemoryAllocatorEngine 构造时绑定一次。
+    * @brief 非空参数开启有界事件采集；不保留总线指针，不同步调用观察者。
+    * @note 消费方在分配器锁外拉取事件；队列满或竞争时丢弃并计数。
      * @return
      *     - void
      */
@@ -107,7 +117,7 @@ public:
     /**
      * @brief 向操作系统提出内存申请, 但是 OS 不会真的分配内存, 只是标记虚拟内存地址
      * @param RequestedBytes 申请的内存大小
-     * @param IsHugePage 是否申请大页面
+    * @param IsHugePage 保留兼容参数；仅预留时使用普通页。
      * @param NumaNode NumaNode 相关设置, 负数则使用默认配置
      * @return 失败则返回一个空的 VirtualRegion
      */
@@ -118,7 +128,7 @@ public:
      * @param RequestedBytes 申请的内存大小
      * @param IsHugePage 是否申请大页面
      * @param NumaNode NUMA 节点偏好, 负数表示默认
-     * @note 大页无法一次性提交时回退为 reserve + commit 两步.
+    * @note 显式大页不可用时按普通页重新计算大小并回退。
      * @return 失败返回空 VirtualRegion.
      */
     [[nodiscard]] static VirtualRegion reserveAndCommit(size_t RequestedBytes, bool IsHugePage, int32_t NumaNode = -1) noexcept;
@@ -126,8 +136,8 @@ public:
     /**
      * @brief 向操作系统申请实际物理内存
      * @param Region
-     * @param Offset Region Base 开始的偏移量
-     * @param Bytes Commit 的实际上 Size
+    * @param Offset 页对齐的起始偏移量。
+    * @param Bytes 非零长度，末尾向上取整；显式大页仅支持整块映射。
      * @return
      */
     static bool commit(VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept;
@@ -135,8 +145,8 @@ public:
     /**
      * @brief 撤回 commit, 即让操作系统收回物理页面, 但是地址空间依旧保留
      * @param Region
-     * @param Offset
-     * @param Bytes
+    * @param Offset 页对齐的起始偏移量。
+    * @param Bytes 非零长度，末尾向上取整；显式大页不支持撤销提交。
      * @return
      */
     static bool decommit(VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept;
@@ -148,6 +158,7 @@ public:
     static void release(VirtualRegion& Region) noexcept;
 
 private:
+    static VirtualRegion map(size_t Bytes, bool Committed, bool Huge, int32_t Node) noexcept;
 #if defined(_WIN32)
     [[nodiscard]] static void* allocateWindows(
         void* Hint,
@@ -157,7 +168,6 @@ private:
         const std::int32_t NumaNode) noexcept;
 #endif
     static void emitBackendEvent(MemoryEventType Type, void *Base, std::size_t Bytes) noexcept;
-    static std::atomic<const MemoryEventBus *> EventSink;
 };
 
 }

@@ -15,6 +15,7 @@
 #include "TestFramework.h"
 
 #include "infra/memory/MemoryAllocator.hpp"
+#include "infra/memory/detail/BootstrapAllocator.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -69,6 +70,18 @@ PICTOR_TEST_CASE(MemoryConfigureAndPageSizes)
     PICTOR_CHECK_EQ(AllocatorFacade::getPageSize(), SystemPage);
 }
 
+PICTOR_TEST_CASE(MemoryBootstrapMixedAlignment)
+{
+    auto& Arena = mem::BootstrapArena::self();
+    for (const size_t Alignment : {64u, 256u, 4096u}) {
+        PICTOR_CHECK(Arena.allocate(3, 16) != nullptr);
+        void* Block = Arena.allocate(17, Alignment);
+        PICTOR_CHECK(Block != nullptr);
+        PICTOR_CHECK_EQ(asNumber(Block) % Alignment, std::uintptr_t{0});
+    }
+    PICTOR_CHECK(Arena.allocate(SIZE_MAX, 64) == nullptr);
+}
+
 PICTOR_TEST_CASE(MemoryAllocateDeallocateAcrossSizes)
 {
     MemoryStatisticsObserver Stats;
@@ -91,7 +104,7 @@ PICTOR_TEST_CASE(MemoryAllocateDeallocateAcrossSizes)
     const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
     PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
     PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryAlignmentGuarantees)
@@ -114,7 +127,7 @@ PICTOR_TEST_CASE(MemoryAlignmentGuarantees)
     }
 
     PICTOR_CHECK_EQ(Stats.getSnapshot().CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryZeroMemoryFill)
@@ -194,7 +207,7 @@ PICTOR_TEST_CASE(MemoryLifetimeVariants)
     }
 
     PICTOR_CHECK_EQ(Stats.getSnapshot().CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryReallocateSemantics)
@@ -210,13 +223,14 @@ PICTOR_TEST_CASE(MemoryReallocateSemantics)
         AllocatorFacade::deallocate(Fresh, 64, 16);
     }
 
-    // 同一 size class(33 与 40 都落在 40 字节类)且对齐不变 → 原地返回.
+    // @note 观测器开启时，同类扩容也需要完整计量。
     void* InPlace = AllocatorFacade::allocate(33, 8);
     PICTOR_CHECK(InPlace != nullptr);
     if (InPlace)
     {
+        std::memset(InPlace, 0x31, 33);
         void* Resized = AllocatorFacade::reallocate(InPlace, 33, 40, 8);
-        PICTOR_CHECK_EQ(Resized, InPlace);
+        PICTOR_CHECK_EQ(static_cast<unsigned char*>(Resized)[32], 0x31);
         AllocatorFacade::deallocate(Resized, 40, 8);
     }
 
@@ -247,7 +261,7 @@ PICTOR_TEST_CASE(MemoryReallocateSemantics)
     }
 
     PICTOR_CHECK_EQ(Stats.getSnapshot().CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 // ---------------------------------------------------------------- 观测
@@ -282,7 +296,7 @@ PICTOR_TEST_CASE(MemoryStatisticsObserverCounts)
     const MemoryStatisticsSnapshot End = Stats.getSnapshot();
     PICTOR_CHECK_EQ(End.AllocateCount, End.DeallocateCount);
     PICTOR_CHECK_EQ(End.CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryLeakDetectorTracksLiveAllocations)
@@ -302,7 +316,7 @@ PICTOR_TEST_CASE(MemoryLeakDetectorTracksLiveAllocations)
     AllocatorFacade::deallocate(B, 512, 16);
     PICTOR_CHECK(Leaks.isEmpty());
 
-    AllocatorFacade::unbindObserver(Leaks);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Leaks));
 }
 
 PICTOR_TEST_CASE(MemoryFrameTracking)
@@ -521,7 +535,7 @@ PICTOR_TEST_CASE(MemoryMultithreadedChurnNoLeak)
     const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
     PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
     PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 // ---------------------------------------------------------------- 调试守卫构建
@@ -549,8 +563,8 @@ PICTOR_TEST_CASE(MemoryDedicatedWrongSizeDeallocInDebugBuild)
         PICTOR_CHECK_EQ(Stats.getSnapshot().CurrentBytes, std::size_t{0});
     }
 
-    AllocatorFacade::unbindObserver(Stats);
-    AllocatorFacade::unbindObserver(Leaks);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Leaks));
 }
 #endif
 
@@ -579,7 +593,7 @@ PICTOR_TEST_CASE(MemoryDoubleFreeRejectedInGuardBuild)
         PICTOR_CHECK_EQ(Snap.DoubleFreeCount, std::uint64_t{1});
     }
 
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryReallocValidationInGuardBuild)
@@ -670,7 +684,7 @@ PICTOR_TEST_CASE(MemoryWrongSizeDeallocIsSafe)
     const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
     PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
     PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryDeallocateUnknownInterop)
@@ -704,7 +718,7 @@ PICTOR_TEST_CASE(MemoryDeallocateUnknownInterop)
     const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
     PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
     PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryAlignmentCapRejected)
@@ -780,7 +794,7 @@ PICTOR_TEST_CASE(MemoryMultithreadedWrongSizeChurnNoCorruption)
     //       调用方尺寸(近似值), CurrentBytes 不作精确断言.
     const MemoryStatisticsSnapshot Snap = Stats.getSnapshot();
     PICTOR_CHECK_EQ(Snap.AllocateCount, Snap.DeallocateCount);
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 // ---------------------------------------------------------------- 页分配器
@@ -788,8 +802,7 @@ PICTOR_TEST_CASE(MemoryMultithreadedWrongSizeChurnNoCorruption)
 
 PICTOR_TEST_CASE(MemoryPageAllocatorReleaseReacquireChurn)
 {
-    const std::size_t PageSize = AllocatorFacade::getPageSize();
-    mem::PageSpan      Spans[4];
+    mem::PageSpan Spans[4];
 
     for (std::size_t I = 0; I < 4; ++I)
     {
@@ -831,6 +844,12 @@ struct alignas(64) OverAlignedPod
 
 PICTOR_TEST_CASE(MemoryGlobalNewDeleteOverride)
 {
+    void* First = ::operator new(0);
+    void* Second = ::operator new(0);
+    PICTOR_CHECK(First != Second);
+    ::operator delete(First);
+    ::operator delete(Second);
+
     // 普通 new/delete 往返.
     int* A = new int(42);
     PICTOR_CHECK(A != nullptr);
@@ -865,12 +884,22 @@ PICTOR_TEST_CASE(MemoryGlobalNewDeleteOverride)
 // (P0-4 修复验证: 原地 realloc 同步 header, 不再产生假 GuardCorruption/UAF)
 
 #if INFRA_MEM_ENABLE_DEBUG_GUARDS && INFRA_MEM_ENABLE_UAF_DETECTION
-PICTOR_TEST_CASE(MemoryInPlaceReallocGuardConsistency)
+PICTOR_TEST_CASE(MemoryReallocGuardedClassBoundary)
+{
+    void* Original = AllocatorFacade::allocate(513, 8);
+    std::memset(Original, 0x5C, 513);
+    void* Resized = AllocatorFacade::reallocate(Original, 513, 640, 8);
+    PICTOR_CHECK(Resized != Original);
+    PICTOR_CHECK_EQ(static_cast<unsigned char*>(Resized)[512], 0x5C);
+    AllocatorFacade::deallocate(Resized, 640, 8);
+}
+
+PICTOR_TEST_CASE(MemoryObservedReallocGuardConsistency)
 {
     MemoryStatisticsObserver Stats;
     AllocatorFacade::bindMemoryStatisticsObserver(Stats);
 
-    // 33 与 40 落在同一 size class: 原地返回.
+    // @note 即使同类扩容发生搬移，数据与守卫也应保持一致。
     void* Ptr = AllocatorFacade::allocate(33, 8);
     PICTOR_CHECK(Ptr != nullptr);
     if (Ptr)
@@ -878,7 +907,7 @@ PICTOR_TEST_CASE(MemoryInPlaceReallocGuardConsistency)
         std::memset(Ptr, 0xAB, 33);
 
         void* Resized = AllocatorFacade::reallocate(Ptr, 33, 40, 8);
-        PICTOR_CHECK_EQ(Resized, Ptr);
+        PICTOR_CHECK_EQ(static_cast<unsigned char*>(Resized)[32], 0xAB);
 
         // 按新尺寸写入并释放: 不应产生假 GuardCorruption / UseAfterFree.
         std::memset(Resized, 0xBC, 40);
@@ -891,7 +920,7 @@ PICTOR_TEST_CASE(MemoryInPlaceReallocGuardConsistency)
         PICTOR_CHECK_EQ(Snap.CurrentBytes, std::size_t{0});
     }
 
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 
 PICTOR_TEST_CASE(MemoryQuarantineDetectsUseAfterFreeWrite)
@@ -914,6 +943,6 @@ PICTOR_TEST_CASE(MemoryQuarantineDetectsUseAfterFreeWrite)
         PICTOR_CHECK_EQ(Snap.UseAfterFreeCount, std::uint64_t{1});
     }
 
-    AllocatorFacade::unbindObserver(Stats);
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
 }
 #endif

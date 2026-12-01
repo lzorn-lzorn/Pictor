@@ -3,7 +3,7 @@
 //
 // 本头文件只保留必须内联的部分:
 //   * 生命周期模板入口 allocateWithLifetime / deallocateWithLifetime;
-//   * 模板化分配路径 allocateRawBlock / freeSmallBlock / releaseSmallBlock /
+//   * 模板化分配路径 tryAllocateRawBlock / freeSmallBlock / releaseSmallBlock /
 //     enqueueSmallBlockQuarantine / acquireDedicatedRegion;
 //   * 类声明与成员布局.
 // 其余实现全部位于 MemoryAllocEngine.cpp, 以缩短编译依赖与头文件体量。
@@ -14,6 +14,7 @@
 #ifndef PICTOR_MEMORYALLOCENGINE_HPP
 #define PICTOR_MEMORYALLOCENGINE_HPP
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -161,7 +162,9 @@ public:
 
     [[nodiscard]] static MemoryAllocatorEngine &self();
 
-    static void configureBeforeFirstUse(const AllocatorConfig &InConfig);
+    static bool configureBeforeFirstUse(const AllocatorConfig &InConfig);
+
+    [[nodiscard]] const AllocatorConfig &getConfig() const noexcept { return Config; }
 
     [[nodiscard]] void *allocate(const AllocationDescriptor &Descriptor);
 
@@ -222,7 +225,7 @@ public:
             return nullptr;
         }
 
-        if (!allocateRawBlock<Lifetime>(Context)) {
+        if (!tryAllocateRawBlock<Lifetime>(Context)) {
             return nullptr;
         }
 
@@ -279,75 +282,22 @@ public:
         //      * 都失败: 判定为无效指针, 发 ValidationError 并丢弃.
         const CentralPool::BlockProbe Probe = CentralPool.probeBlock(Context.Runtime.UserPtr);
         if (Probe.Valid) {
-            // LayoutWasCorrected 按"调用方声明尺寸推导的 class"(镜像
-            // buildLayout 的守卫/对齐语义)判定: 与真实 class 一致时走常规
-            // quarantine(UAF 检测), 失配时才绕过(该类场景 header 可能已被
-            // 错误尺寸的守卫写入污染). 注意不可与未构建的
-            // Layout.SizeClassIndex 比较 — probe 先行时它恒为
-            // InvalidSizeClass, 会把全部释放都判为失配而绕过 quarantine.
             const std::uint16_t CallerClass = callerClassIndexFor(Context.Descriptor);
             Context.Layout.LayoutWasCorrected =
                 CallerClass == InvalidSizeClass ||
                 Probe.SizeClassIndex != CallerClass;
-            Context.Layout.IsSmallAllocation = true;
-            applyProbeToLayout(Context, Probe);
-
-            // 调试守卫: 以 header 记录的真实请求尺寸/守卫布局回填描述符与
-            // 布局(守卫字段此时尚未经 buildLayout 填充, 必须恢复, 否则前后
-            // 守卫校验会被静默跳过), 消除"调用方尺寸与 header 不符"导致的
-            // 假 GuardCorruption 与假 UAF(poison 范围与扫描范围一致).
-            if constexpr (MemoryCompileEnableDebugGuards) {
-                applyHeaderSizeToContext(Context, Probe);
-
-                // M1: 二次释放拒绝. destroyLayout 会在每次成功释放时把
-                // header Magic 置零, 因此"仍落在存活 span 内但 Magic 已失效"
-                // 的块只可能是已释放块(或 header 被破坏的块). 继续归还会把
-                // 同一地址再次压入 freelist, 之后被两次分发造成堆破坏.
-                // 拒绝(广播 DoubleFree 事件)而不是再次归还.
-                // @note Release 构建无 header 元数据, 无法检测 double-free,
-                //       与主流分配器一致(见 callerClassIndexFor 附近语义).
-                const auto *Header = reinterpret_cast<const DebugHeader *>(Probe.RawPtr);
-                if (Header->Magic != DebugHeaderMagic) {
-                    emitDoubleFreeEvent(Context);
-                    return;
-                }
-            }
+            finishSmallFree<Lifetime>(Context, Probe);
         }
         else {
             // 指针不在任何存活小对象 span 中: 可能是大对象/高对齐分配,
             // 而调用方传入了小对象尺寸 — 回退 dedicated 表查找.
-            if (!validateRequest(Context)) {
-                emitValidationFailure(Context);
-                return;
-            }
-
-            if (!buildLayout(Context)) {
-                emitValidationFailure(Context);
-                return;
-            }
-
-            if (releaseDedicatedBlock(Context)) {
-                emitDeallocationEvent(Context);
-                return;
-            }
-
-            emitValidationFailure(Context);
-            return;
+            releaseDedicatedBlock(Context);
         }
-
-        // 真实归属：Default/Transient 走线程缓存(可能后续 spill/drain 到中央池),
-        // Persistent 直接回中央池.
-        Context.Runtime.IsFromThreadCache = Lifetime != AllocationLifetime::Persistent;
-        Context.Runtime.IsFromCentralPool = Lifetime == AllocationLifetime::Persistent;
-
-        destroyLayout(Context);
-        freeSmallBlock<Lifetime>(Context);
-        emitDeallocationEvent(Context);
     }
 
     static void applyProbeToLayout(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept;
 
-    static void applyHeaderSizeToContext(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept;
+    bool loadSmallGuardLayout(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept;
 
     [[nodiscard]] static std::uint16_t callerClassIndexFor(const AllocationDescriptor &Descriptor) noexcept;
 
@@ -387,7 +337,7 @@ public:
      * @param Ptr void*   原地返回的用户指针.
      * @param NewSize size_t 新的请求尺寸.
      */
-    void notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept;
+    bool notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept;
 
     /**
      * @brief realloc 源指针校验(H2): 确认 Ptr 确属本分配器且(守卫构建下)
@@ -517,20 +467,20 @@ private:
 
     static AllocatorConfig &getGlobalConfig();
 
-    static std::atomic<bool> &SelfConstructed();
+    static bool &configurationClosed();
 
     [[nodiscard]] static void *getZeroSizeAllocationPointer() noexcept;
 
     [[nodiscard]] static bool isZeroSizeAllocationPointer(const void* Ptr) noexcept;
 
-    void prepareContext(AllocationContext &Context, const bool FillObserverMetadata);
+    void prepareContext(AllocationContext &Context, bool FillObserverMetadata);
 
     [[nodiscard]] bool validateRequest(AllocationContext &Context);
 
     [[nodiscard]] bool buildLayout(AllocationContext &Context);
 
     template<AllocationLifetime Lifetime>
-    [[nodiscard]] bool allocateRawBlock(AllocationContext &Context) {
+    [[nodiscard]] bool tryAllocateRawBlock(AllocationContext &Context) {
         Context.Stage = AllocationStage::Allocate;
 
         if (Context.Layout.IsSmallAllocation) {
@@ -666,8 +616,7 @@ private:
     template<AllocationLifetime Lifetime>
     void freeSmallBlock(AllocationContext &Context) {
         Context.Stage = AllocationStage::Free;
-        // 失配纠正过的释放绕过 quarantine：块未被 poison, 扫描会产生假 UAF 事件.
-        if (!Context.Layout.LayoutWasCorrected && shouldQuarantineSmallBlock(Context)) {
+        if (shouldQuarantineSmallBlock(Context)) {
             enqueueSmallBlockQuarantine<Lifetime>(Context);
             return;
         }
@@ -678,7 +627,24 @@ private:
                                     Context.Runtime.RawPtr);
     }
 
-    [[nodiscard]] bool releaseDedicatedBlock(AllocationContext &Context) noexcept;
+    template<AllocationLifetime Lifetime>
+    void finishSmallFree(AllocationContext &Context, const CentralPool::BlockProbe &Probe) noexcept {
+        applyProbeToLayout(Context, Probe);
+        Context.Layout.IsSmallAllocation = true;
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            if (!loadSmallGuardLayout(Context, Probe)) {
+                return;
+            }
+        }
+        Context.Runtime.IsFromThreadCache = Lifetime != AllocationLifetime::Persistent;
+        Context.Runtime.IsFromCentralPool = Lifetime == AllocationLifetime::Persistent;
+        destroyLayout(Context);
+        emitDeallocationEvent(Context);
+        freeSmallBlock<Lifetime>(Context);
+    }
+
+    static bool validDedicatedGuards(const DedicatedAllocation &Record, const void *Ptr) noexcept;
+    void releaseDedicatedBlock(AllocationContext &Context) noexcept;
 
     template<AllocationLifetime Lifetime>
     void releaseSmallBlock(
@@ -704,6 +670,8 @@ private:
     template<AllocationLifetime Lifetime>
     void enqueueSmallBlockQuarantine(const AllocationContext &Context) {
         INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::QuarantineEnqueue, Context.Layout.SizeClassIndex);
+
+        (void)ThreadCacheRegistry::tryGet();
 
         SmallBlockQuarantineEntry Entry;
         Entry.RawPtr           = Context.Runtime.RawPtr;

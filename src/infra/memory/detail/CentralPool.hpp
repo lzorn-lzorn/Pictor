@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -146,8 +147,7 @@ public:
      */
     [[nodiscard]] uint32_t fetchBatch(uint16_t  SizeClassIndex,
                                       void**    OutBlocks,
-                                      uint32_t  MaxBlocks,
-                                      MemSpan** OutSpanHint = nullptr);
+                                      uint32_t  MaxBlocks);
 
     /**
      * @brief 将一条链式 Block 批归还给某个中央 Size class.
@@ -160,12 +160,12 @@ public:
      * @return
      *     - void
      */
-    void returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Count, MemSpan* InitialHint = nullptr);
+    void returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Count);
 
     /**
      * @brief 小对象指针反查结果：从页映射推导真实 span 与 size class.
      * @note 用于释放路径不信任调用方 size 的校验/纠正；
-     *       指针必须仍属于某个存活 span(块未被释放)，否则 Valid=false.
+    *       结果仅描述查询时的映射，不证明块仍外借，也不延长其生命周期.
      */
     struct BlockProbe {
         bool          Valid          = false;
@@ -213,10 +213,6 @@ private:
         std::array<SizeClassBucketShard, CentralPoolBucketMaxShardCount> Shards{};
     };
 
-    // 页基址 -> MemSpan* 映射: 两级页表(PageToSpanTable), 查找/注册均为无锁
-    // 原子操作, 替代原先 64 分片 RwSpinLock + unordered_map(多线程释放路径
-    // 每个块一次 shared_lock 锁申请/解锁曾是中央池的主要锁竞争来源).
-
     [[nodiscard]] static size_t determineBucketShardCount() noexcept;
 
     [[nodiscard]] size_t getThreadShardIndex() const noexcept {
@@ -242,11 +238,7 @@ private:
 
     [[nodiscard]] bool registerSpanPages(MemSpan &InSpan);
 
-    [[nodiscard]] MemSpan *findSpanSnapshot(void* Ptr) const;
-
     [[nodiscard]] static bool isBlockInSpan(const MemSpan &InSpan, const void* Ptr) noexcept;
-
-    [[nodiscard]] MemSpan *findSpanHinted(void* Ptr, MemSpan* Hint, uint16_t ExpectedSizeClass) const;
 
     // 跨 shard 偷块：本线程 shard 无 span 时从兄弟 shard 的 partial span 取块,
     // 避免为每个 (class, shard) 组合重复开 span.
@@ -254,8 +246,7 @@ private:
         uint16_t SizeClassIndex,
         size_t   OwnShardIndex,
         void**   OutBlocks,
-        uint32_t MaxBlocks,
-        MemSpan*&OutSpan);
+        uint32_t MaxBlocks);
 
     // 在锁内收集超限空 span(标记 released)，返回待回收链表; 锁外完成
     // 页映射反注册与页归还, 避免自旋锁内做 syscall.
@@ -287,7 +278,11 @@ private:
     std::array<SizeClass, NumSizeClasses>       Classes = {};
     std::array<SizeClassBucket, NumSizeClasses> Buckets = {};
 
-    // 两级页表: 页 -> span 无锁映射(替代原分片哈希页映射).
+    // @note 仅在"持有 span 指针跨越多步访问"的路径(returnBatch 的批量归还、
+    //       以及 register/unregister)使用读/写锁, 与 shard 锁的次序为
+    //       先取此锁再取 shard 锁。probeBlock 只复制不可变字段、不持有 span
+    //       指针, 故不取锁(见 probeBlock 注释)。
+    mutable std::shared_mutex SpanIndexMutex;
     PageToSpanTable PageTable;
 
     std::mutex                                         SpanStorageMutex;
@@ -299,14 +294,6 @@ private:
     // BootstrapAllocator, 避免全局 new 被替换后 push_back 自递归.
     std::vector<MemSpan *, BootstrapAllocator<MemSpan *> > SpanPoolChunks;
 
-    // span 对象延迟复用环(见 releaseSpanObject): 释放的 span 元数据先进环,
-    // 环满时最老的才回到空闲池. 关闭"读者已从页表读到 span 指针、但 span
-    // 已被 release/reset/复用"的 ABA 窗口(双重释放场景), 复用至少延迟
-    // SpanRetirementRingCapacity 次回收周期. 环内 span 字段保持有效
-    // (SizeClassIndex 供回池路由), 只在 acquire 时 reset.
-    static constexpr size_t SpanRetirementRingCapacity = 128;
-    std::array<MemSpan *, SpanRetirementRingCapacity> SpanRetirementRing = {};
-    size_t                                            SpanRetirementHead = 0; // 仅在 SpanStorageMutex 内读写
 };
 
 } // namespace infra::mem

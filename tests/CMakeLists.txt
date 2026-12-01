@@ -27,6 +27,9 @@ add_executable(InfraTests
     containers/IntrusiveRBTreeTests.cpp
     functions/OptionalTests.cpp
     memory/MemoryAllocatorTests.cpp
+    memory/SpanLifetimeTests.cpp
+    memory/CacheCountTests.cpp
+    memory/MemoryContractTests.cpp
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     benchmark/BenchmarkMain.cpp

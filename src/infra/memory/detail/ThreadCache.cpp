@@ -16,14 +16,6 @@ void ThreadCacheRegistry::ensureLinked() noexcept {
 }
 
 ThreadCacheRegistry::ThreadLocalSlot::~ThreadLocalSlot() {
-    // M2: 线程死亡兜底 —— 先排空本线程 quarantine 分片再回收缓存对象.
-    // 仅显式调用 onThreadExit() 才能排空 quarantine; 普通线程结束(如
-    // std::thread 直接返回、线程池线程复用前的裸退出)不会经过该入口,
-    // 而 quarantine 分片按线程哈希绑定, 若无其他线程共享同一分片, 滞留
-    // 条目会被永久钉住(有界泄漏). 在 TLS 析构里兜底后该窗口被关闭.
-    // @note 析构期访问的其它 thread_local(线程哈希等)均为平凡可析构类型,
-    //       其存储在线程完全退出前保持有效; 引擎单例为进程级静态存储,
-    //       不受 TLS 析构顺序影响.
     MemoryAllocatorEngine::self().flushQuarantine();
     recycleCurrentCache();
 }
@@ -34,7 +26,7 @@ ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorCo
       DeferredBudgetBytes(std::max<size_t>(
           1,
           Config.ThreadCacheMaxBytes / ThreadCacheDeferredBudgetDivisor)),
-      RefillBatch(Config.RefillBatchSize)
+    RefillBatch(std::clamp<uint16_t>(Config.RefillBatchSize, 1, ThreadCacheDeferredDrainMaxBatch))
 {
     const size_t BytesPerClass = std::max<size_t>(
         ThreadCacheMinBytesPerClass,
@@ -86,19 +78,13 @@ ThreadCacheAllocation ThreadCache::allocate(uint16_t SizeClassIndex, size_t Bloc
         return Result;
     }
 
-    constexpr uint32_t MaxBatch = 128;
-    void *Batch[MaxBatch]{};
-    MemSpan *FetchedSpanHint = nullptr;
-    const uint32_t Target    = std::min<uint32_t>(RefillBatch, MaxBatch);
-    const uint32_t Fetched   = CentralPool->fetchBatch(SizeClassIndex, Batch, Target, &FetchedSpanHint);
+    constexpr uint32_t MaxBatch        = ThreadCacheDeferredDrainMaxBatch;
+    void*              Batch[MaxBatch] = {};
+    const uint32_t     Target          = std::min<uint32_t>(RefillBatch, List.getMaxCount() + 1u);
+    const uint32_t     Fetched         = CentralPool->fetchBatch(SizeClassIndex, Batch, Target);
     if (Fetched == 0)
     {
         return {};
-    }
-
-    if (FetchedSpanHint)
-    {
-        List.setSpanHint(FetchedSpanHint);
     }
 
     for (uint32_t I = 1; I < Fetched; ++I)
@@ -150,14 +136,13 @@ void ThreadCache::deallocate(uint16_t SizeClassIndex, size_t BlockSize, void *Pt
         ThreadCacheTrimTriggerDenominator;
     if (getTotalRetainedBytes() > TriggerBytes)
     {
-        trimToBudget(false);
+        trimToBudget();
     }
 }
 
 void ThreadCache::onIdle()
 {
-    drainDeferredToCentral(true);
-    trimToBudget(true);
+    flushAll();
 }
 
 void ThreadCache::flushAll()
@@ -167,11 +152,10 @@ void ThreadCache::flushAll()
     for (size_t I = 0; I < NumSizeClasses; ++I)
     {
         const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
-        drainToCentral(
-            static_cast<uint16_t>(I),
-            BlockSize,
-            FreeLists[I].getCount(),
-            FreeLists[I].getSpanHint());
+        while (!FreeLists[I].isEmpty())
+        {
+            drainToCentral(static_cast<uint16_t>(I), BlockSize, ThreadCacheDeferredDrainMaxBatch);
+        }
     }
 }
 
@@ -191,23 +175,18 @@ void ThreadCache::refillFromDeferred(uint16_t SizeClassIndex, size_t BlockSize)
     }
 
     FreeList &List        = FreeLists[SizeClassIndex];
-    const uint16_t Target = std::max<uint16_t>(1, RefillBatch);
+    const uint32_t Target = std::min<uint32_t>(RefillBatch, List.getMaxCount() + 1u);
     uint16_t Moved        = 0;
     while (Moved < Target && Deferred.Head)
     {
         void *Block = Deferred.Head;
         Deferred.Head = *reinterpret_cast<void **>(Block);
-        --Deferred.Count;
         DeferredBytes -= BlockSize;
         List.push(Block);
         CurrentBytes += BlockSize;
         ++Moved;
     }
 
-    if (!Deferred.Head)
-    {
-        Deferred.SpanHint = nullptr;
-    }
 }
 
 void ThreadCache::spillToDeferred(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount)
@@ -228,20 +207,10 @@ void ThreadCache::spillToDeferred(uint16_t SizeClassIndex, size_t BlockSize, uin
         CurrentBytes -= BlockSize;
         *reinterpret_cast<void **>(Block) = Deferred.Head;
         Deferred.Head                     = Block;
-        ++Deferred.Count;
         DeferredBytes += BlockSize;
         ++Spilled;
     }
 
-    if (Deferred.SpanHint == nullptr)
-    {
-        Deferred.SpanHint = List.getSpanHint();
-    }
-
-    if (List.isEmpty())
-    {
-        List.setSpanHint(nullptr);
-    }
 }
 
 void ThreadCache::drainDeferredClassToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount)
@@ -265,19 +234,13 @@ void ThreadCache::drainDeferredClassToCentral(uint16_t SizeClassIndex, size_t Bl
         Deferred.Head                     = *reinterpret_cast<void **>(Block);
         *reinterpret_cast<void **>(Block) = Chain;
         Chain                             = Block;
-        --Deferred.Count;
         DeferredBytes -= BlockSize;
         ++Drained;
     }
 
     if (Chain && Drained > 0)
     {
-        CentralPool->returnBatch(SizeClassIndex, Chain, Drained, Deferred.SpanHint);
-    }
-
-    if (!Deferred.Head)
-    {
-        Deferred.SpanHint = nullptr;
+        CentralPool->returnBatch(SizeClassIndex, Chain, Drained);
     }
 }
 
@@ -295,10 +258,10 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll)
         for (size_t I = 0; I < NumSizeClasses; ++I)
         {
             const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
-            drainDeferredClassToCentral(
-                static_cast<uint16_t>(I),
-                BlockSize,
-                DeferredLists[I].Count);
+            while (DeferredLists[I].Head)
+            {
+                drainDeferredClassToCentral(static_cast<uint16_t>(I), BlockSize, ThreadCacheDeferredDrainMaxBatch);
+            }
         }
         return;
     }
@@ -327,13 +290,10 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll)
             }
 
             const size_t BlockSize   = classIndexToSize(static_cast<uint16_t>(Index));
-            const uint16_t Requested = std::min<uint16_t>(
-                DeferredLists[Index].Count,
-                DrainBatch);
             drainDeferredClassToCentral(
                 static_cast<uint16_t>(Index),
                 BlockSize,
-                Requested);
+                DrainBatch);
             LastDeferredDrainClass = (Index + 1) % NumSizeClasses;
             Drained                = true;
             break;
@@ -346,7 +306,7 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll)
     }
 }
 
-void ThreadCache::drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount, MemSpan *SpanHint)
+void ThreadCache::drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount)
 {
     if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0)
     {
@@ -368,25 +328,20 @@ void ThreadCache::drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint
 
     if (Chain && Drained > 0)
     {
-        CentralPool->returnBatch(SizeClassIndex, Chain, Drained, SpanHint);
-    }
-
-    if (List.isEmpty())
-    {
-        List.setSpanHint(nullptr);
+        CentralPool->returnBatch(SizeClassIndex, Chain, Drained);
     }
 }
 
-void ThreadCache::trimToBudget(bool ForceAll)
+void ThreadCache::trimToBudget()
 {
     INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::ThreadCacheTrimToBudget);
 
-    if (!ForceAll && getTotalRetainedBytes() <= MaxBytes)
+    if (getTotalRetainedBytes() <= MaxBytes)
     {
         return;
     }
 
-    drainDeferredToCentral(ForceAll);
+    drainDeferredToCentral(false);
 
     constexpr uint16_t MinDrainChunk = ThreadCacheTrimMinDrainChunk;
     constexpr uint16_t MaxDrainChunk = ThreadCacheTrimMaxDrainChunk;
@@ -396,26 +351,6 @@ void ThreadCache::trimToBudget(bool ForceAll)
             std::min<uint32_t>(
                 MaxDrainChunk,
                 std::max<uint32_t>(MinDrainChunk, RefillBatch / 2u))));
-
-    if (ForceAll)
-    {
-        for (size_t I = 0; I < NumSizeClasses; ++I)
-        {
-            FreeList &List = FreeLists[I];
-            if (List.isEmpty() || List.getCount() == 0)
-            {
-                continue;
-            }
-
-            const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
-            drainToCentral(
-                static_cast<uint16_t>(I),
-                BlockSize,
-                List.getCount(),
-                List.getSpanHint());
-        }
-        return;
-    }
 
     const size_t TargetBytes =
         (MaxBytes * ThreadCacheTrimTargetNumerator) /
@@ -438,12 +373,10 @@ void ThreadCache::trimToBudget(bool ForceAll)
             }
 
             const size_t BlockSize   = classIndexToSize(static_cast<uint16_t>(index));
-            const uint16_t Requested = std::min<uint16_t>(List.getCount(), DrainChunk);
             drainToCentral(
                 static_cast<uint16_t>(index),
                 BlockSize,
-                Requested,
-                List.getSpanHint());
+                DrainChunk);
             LastDrainClass = (index + 1) % NumSizeClasses;
             Drained        = true;
             break;
