@@ -12,6 +12,7 @@ add_library(InfraMemory STATIC
     detail/FreeList.cpp
     detail/MemSpan.cpp
     detail/MemoryVisibility.cpp
+    detail/MetadataBudget.cpp
 )
 
 # 用引擎分配器替换全局 operator new/delete(含对齐与 nothrow 变体)。
@@ -47,6 +48,9 @@ option(PICTOR_MEM_UAF_DETECTION "Enable quarantine-based use-after-free detectio
 option(PICTOR_MEM_INTERNAL_BENCH_TIMING "Enable allocator-internal bench timing" OFF)
 option(PICTOR_MEM_CAPTURE_STACK "Capture allocation stack ids" OFF)
 option(PICTOR_MEM_DEBUG_INSTRUMENT_DEBUG_BUILDS "Enable guards+UAF automatically for Debug configurations" ON)
+# P1 验收: 元数据预算 OOM 注入测试钩子. 经 PUBLIC 定义同时传给库与测试,
+# 保证头文件内 #if 门控的 inline 成员在所有 TU 中 ODR 一致.
+option(PICTOR_MEM_METADATA_TEST_HOOKS "Enable MetadataBudget OOM-injection test hooks" OFF)
 
 if(PICTOR_MEM_UAF_DETECTION AND NOT PICTOR_MEM_DEBUG_GUARDS)
     set(PICTOR_MEM_DEBUG_GUARDS ON CACHE BOOL "Enabled by PICTOR_MEM_UAF_DETECTION" FORCE)
@@ -60,6 +64,7 @@ target_compile_definitions(InfraMemory PUBLIC
     $<$<OR:$<BOOL:${PICTOR_MEM_UAF_DETECTION}>,$<AND:$<BOOL:${PICTOR_MEM_DEBUG_INSTRUMENT_DEBUG_BUILDS}>,$<CONFIG:Debug>>>:INFRA_MEM_ENABLE_UAF_DETECTION=1>
     $<$<BOOL:${PICTOR_MEM_INTERNAL_BENCH_TIMING}>:INFRA_MEM_ENABLE_INTERNAL_BENCH_TIMING=1>
     $<$<BOOL:${PICTOR_MEM_CAPTURE_STACK}>:INFRA_MEM_CAPTURE_STACK=1>
+    $<$<BOOL:${PICTOR_MEM_METADATA_TEST_HOOKS}>:INFRA_MEM_METADATA_BUDGET_TEST_HOOKS=1>
 )
 
 target_link_libraries(InfraMemory PUBLIC InfraCommon InfraContainers)

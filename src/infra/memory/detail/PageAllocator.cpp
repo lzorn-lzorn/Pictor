@@ -18,15 +18,18 @@ PageAllocator::PageAllocator(const AllocatorConfig& InConfig)
         return;
     }
 
-    // 从 bootstrap arena 分配 Shard 数组
-    void* Mem = BootstrapArena::self().allocate(sizeof(Shard) * ActiveShardCount, alignof(Shard));
-    if (!Mem)
+    // P1: Shard 数组从元数据预算分配(独占 region, 计入 RegionCursor 类别).
+    ShardsMemory = MetadataBudget::self().acquireChunk(
+        EMetadataCategory::RegionCursor,
+        sizeof(Shard) * ActiveShardCount,
+        alignof(Shard));
+    if (!ShardsMemory.isValid())
     {
         ActiveShardCount = 0;
         return;
     }
 
-    Shards = static_cast<Shard*>(Mem);
+    Shards = static_cast<Shard*>(ShardsMemory.Base);
     for (size_t I = 0; I < ActiveShardCount; ++I)
     {
         new (Shards + I) Shard{};
@@ -47,20 +50,25 @@ PageAllocator::~PageAllocator()
         Shard& ShardState = Shards[I];
         {
             std::lock_guard<SpinLock> Lock(ShardState.Mutex);
-            for (RegionCursor* Cursor = ShardState.RegionsHead;
-                 Cursor != nullptr;
-                 Cursor = Cursor->Next)
-            {
-                VirtualMemory::release(Cursor->Region);
-            }
+            RegionCursor* Cursor = ShardState.RegionsHead;
             ShardState.RegionsHead = nullptr;
+            while (Cursor)
+            {
+                RegionCursor* Next = Cursor->Next;
+                VirtualMemory::release(Cursor->Region);
+                const MetadataChunk CursorMemory = Cursor->CursorMemory;
+                Cursor->~RegionCursor();
+                MetadataBudget::self().releaseChunk(EMetadataCategory::RegionCursor, CursorMemory);
+                Cursor = Next;
+            }
         }
 
         // 手动调用析构（bootstrap 内存不会自动析构）
         ShardState.~Shard();
     }
 
-    // Shards 数组本身来自 arena，deallocate 是 no-op，无需显式释放
+    // Shards 数组来自元数据预算的独占 region, 整块归还.
+    MetadataBudget::self().releaseChunk(EMetadataCategory::RegionCursor, ShardsMemory);
     Shards = nullptr;
     ActiveShardCount = 0;
 }
@@ -211,19 +219,20 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
             return {};
         }
 
-        // 从 bootstrap arena 切出 RegionCursor（placement new）
-        void* NodeMem = BootstrapArena::self().allocate(
-            sizeof(RegionCursor), alignof(RegionCursor));
-        if (!NodeMem) [[unlikely]]
+        // P1: RegionCursor 从元数据预算切出(独占 region, 空 region 回收时整块归还)
+        const MetadataChunk CursorMemory = MetadataBudget::self().acquireChunk(
+            EMetadataCategory::RegionCursor, sizeof(RegionCursor), alignof(RegionCursor));
+        if (!CursorMemory.isValid()) [[unlikely]]
         {
             VirtualMemory::release(Region);
             return {};
         }
 
-        RegionCursor* NewCursor = new (NodeMem) RegionCursor{};
+        RegionCursor* NewCursor = new (CursorMemory.Base) RegionCursor{};
         NewCursor->Region = Region;
         NewCursor->ReservedPages = Region.ReservedSize / PageSize;
         NewCursor->NextPage = 0;
+        NewCursor->CursorMemory = CursorMemory;
 
         {
             std::lock_guard<SpinLock> Lock(ShardState.Mutex);
@@ -261,6 +270,8 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
 
         if (VirtualMemory::commit(CommitCursor->Region, Offset, PendingSpan.getBytes()))
         {
+            // P4: 外借计数在提交成功后递增(回滚路径未递增, 无需递减).
+            CommitCursor->OutstandingSpans.fetch_add(1, std::memory_order_relaxed);
             return PendingSpan;
         }
 
@@ -309,6 +320,9 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount)
                     }
 
                     VirtualMemory::release(CommitCursor->Region);
+                    const MetadataChunk CursorMemory = CommitCursor->CursorMemory;
+                    CommitCursor->~RegionCursor();
+                    MetadataBudget::self().releaseChunk(EMetadataCategory::RegionCursor, CursorMemory);
                 }
             }
             else
@@ -341,6 +355,7 @@ void PageAllocator::releaseSpan(const PageSpan& Span) noexcept
     bool ShouldDecommit = false;
     size_t Offset = 0;
     RegionCursor* Owner = nullptr;
+    RegionCursor* ReclaimCursor = nullptr;
     {
         std::lock_guard<SpinLock> Lock(ShardState.Mutex);
 
@@ -379,6 +394,12 @@ void PageAllocator::releaseSpan(const PageSpan& Span) noexcept
         }
         const size_t SpanBytes = Span.PageCount * Span.PageSize;
 
+        // P4: 校验通过后扣减外借计数(与 acquire 成功路径的 fetch_add 成对).
+        if (Owner->OutstandingSpans.load(std::memory_order_relaxed) > 0)
+        {
+            Owner->OutstandingSpans.fetch_sub(1, std::memory_order_relaxed);
+        }
+
         if constexpr (MemoryCompileLazyCommit)
         {
             // @note: 大 span 不再"每次归还都 decommit"(churn 场景变成反复
@@ -399,18 +420,62 @@ void PageAllocator::releaseSpan(const PageSpan& Span) noexcept
         VirtualMemory::decommit(Owner->Region, Offset, Span.getBytes());
     }
 
-    // 空闲集合插入可能因 BootstrapArena 耗尽抛异常: 本函数 noexcept,
+    // 空闲集合插入可能因元数据预算耗尽抛异常: 本函数 noexcept,
     // 捕获后降级为 decommit + 放弃合并(损失一次 span 合并机会, 不崩溃、
     // 不穿透分配器 noexcept 释放链).
     PICTOR_TRY
     {
         std::lock_guard<SpinLock> Lock(ShardState.Mutex);
         insertFreeSpanLocked(*Owner, Span);
+
+        // P4: 空 region 回收 —— region 内无外借 span、空闲集合覆盖整 region
+        //     且 bump 游标已耗尽时整块归还系统; 每 shard 至少保留一个
+        //     region, 避免反复 reserve/release 抖动.
+        if (Owner->OutstandingSpans.load(std::memory_order_relaxed) == 0 &&
+            Owner->NextPage == Owner->ReservedPages &&
+            Owner->FreeSpans.size() == 1 &&
+            Owner->FreeSpans[0].Base == Owner->Region.Base &&
+            Owner->FreeSpans[0].PageCount == Owner->ReservedPages &&
+            (ShardState.RegionsHead != Owner || ShardState.RegionsHead->Next != nullptr))
+        {
+            ReclaimCursor = detachRegionLocked(ShardState, Owner);
+        }
     }
     PICTOR_CATCH_ALL
     {
         (void)VirtualMemory::decommit(Owner->Region, Offset, Span.getBytes());
     }
+
+    // VM 释放与游标析构在锁外完成(整块 region 归还元数据预算).
+    if (ReclaimCursor)
+    {
+        VirtualMemory::release(ReclaimCursor->Region);
+        const MetadataChunk CursorMemory = ReclaimCursor->CursorMemory;
+        ReclaimCursor->~RegionCursor();
+        MetadataBudget::self().releaseChunk(EMetadataCategory::RegionCursor, CursorMemory);
+    }
+}
+
+PageAllocator::RegionCursor* PageAllocator::detachRegionLocked(Shard& ShardState, RegionCursor* Cursor) noexcept
+{
+    RegionCursor** Link = &ShardState.RegionsHead;
+    while (*Link && *Link != Cursor)
+    {
+        Link = &(*Link)->Next;
+    }
+    if (*Link != Cursor)
+    {
+        return nullptr; // 防御: 已不在链表(不应发生)
+    }
+    *Link = Cursor->Next;
+    Cursor->Next = nullptr;
+
+    ShardState.RegionIndex.erase(Cursor->RegionId);
+    if (ShardState.LastBumpCursor == Cursor)
+    {
+        ShardState.LastBumpCursor = nullptr;
+    }
+    return Cursor;
 }
 
 double PageAllocator::toUsageRatio(const size_t Used, const size_t Capacity) noexcept

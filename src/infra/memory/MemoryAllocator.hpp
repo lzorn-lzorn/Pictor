@@ -481,6 +481,18 @@ public:
         return mem::MemoryAllocatorEngine::self().getRuntimeStats();
     }
 
+    /**
+     * @brief 读取元数据预算统计(与游戏内存严格分账).
+     * @usage
+     *     - HUD/遥测轮询: 回答"分配器自身元数据吃了多少"、核心 vs 监控
+     *       各占多少、预算是否被拒、监控是否已降级.
+     * @return
+     *     - mem::MetadataBudgetStats  元数据预算快照(含逐类别明细).
+     */
+    [[nodiscard]] static mem::MetadataBudgetStats getMetadataBudgetStats() noexcept {
+        return mem::MetadataBudget::self().getStats();
+    }
+
     // ============================ 观测 ======================================
 
     /**

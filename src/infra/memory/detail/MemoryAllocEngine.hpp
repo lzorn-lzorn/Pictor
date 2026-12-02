@@ -33,6 +33,7 @@
 
 #include <infra/memory/detail/ThreadCache.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/containers/MPMCQueue.hpp>
 
 namespace infra::mem{
@@ -47,9 +48,9 @@ inline constexpr size_t MemoryFacadeDedicatedCacheMaxProbe       = 4;    // 大�
 inline constexpr size_t MemoryFacadeDedicatedNodeChunkSize       = 256;  // dedicated 元数据节点池每次扩容的节点数.
 
 /**
- * @brief dedicated 元数据 map 的节点池: 每槽 64B, 从 BootstrapArena 批量切出
- *        (单调内存, 不归还系统), 让 unordered_map 节点不再走系统堆, 消除
- *        大对象高 churn 时的系统分配器竞争. 槽尺寸 64B 覆盖常见
+ * @brief dedicated 元数据 map 的节点池: 每槽 64B, 从元数据预算批量切出
+ *        (bump arena, 受硬预算约束), 让 unordered_map 节点不再走系统堆,
+ *        消除大对象高 churn 时的系统分配器竞争. 槽尺寸 64B 覆盖常见
  *        _Hash_node<pair<uintptr_t, T*>>(约 32B) 并有冗余.
  */
 struct DedicatedMapNodePool {
@@ -62,7 +63,8 @@ struct DedicatedMapNodePool {
     [[nodiscard]] void *acquire() noexcept {
         std::lock_guard<SpinLock> Lock(Mutex);
         if (!FreeList) {
-            void *Mem = BootstrapArena::self().allocate(SlotSize * SlotsPerChunk, SlotSize);
+            void *Mem = MetadataBudget::self().acquire(
+                EMetadataCategory::DedicatedMapNode, SlotSize * SlotsPerChunk, SlotSize);
             if (!Mem) {
                 return nullptr;
             }
@@ -105,12 +107,12 @@ public:
 
     [[nodiscard]] Ty *allocate(const size_t Count) {
         if (Count != 1) {
-            // 桶数组(Count>1): 也走 BootstrapArena(单调, 不归还). 若回退
-            // std::allocator, 分配会经过被替换的全局 new(被观测器计账)而
-            // 释放却直接系统 free(不计账), 造成统计永久失衡; 且 arena 无
-            // 重入问题. 桶数量极小, 单调增长可接受.
-            void *Mem = BootstrapArena::self().allocate(
-                Count * sizeof(Ty), alignof(Ty));
+            // 桶数组(Count>1): 也走元数据预算(bump arena, 受硬预算约束).
+            // 若回退 std::allocator, 分配会经过被替换的全局 new(被观测器
+            // 计账)而释放却直接系统 free(不计账), 造成统计永久失衡; 且
+            // 预算分配无重入问题. 桶数量极小, 单调增长可接受.
+            void *Mem = MetadataBudget::self().acquire(
+                EMetadataCategory::DedicatedMapNode, Count * sizeof(Ty), alignof(Ty));
             if (!Mem) {
                 throwBadAllocException();
             }
@@ -128,7 +130,7 @@ public:
         if (Count == 1) {
             getDedicatedMapNodePool().release(Ptr);
         }
-        // Count != 1: BootstrapArena 单调内存, 不归还.
+        // Count != 1: 元数据预算 bump arena 单调, 不归还.
     }
 
     template<typename Other>
@@ -443,9 +445,14 @@ private:
         DedicatedAllocationNode* NextFree = nullptr;
     };
 
+    // P1/P4: 节点数组与 chunk 头同驻一个独占 region(元数据预算), 整块可
+    // 回缩; 节点一经释放必回到属主 chunk 的分片, 保证空闲计数精确.
     struct DedicatedAllocationNodeChunk {
-        DedicatedAllocationNode*      Nodes = nullptr;
-        DedicatedAllocationNodeChunk* Next  = nullptr;
+        DedicatedAllocationNode*      Nodes     = nullptr;
+        MetadataChunk                 Memory{}; // acquireChunk 返回的独占 region 句柄
+        DedicatedAllocationNodeChunk* Next      = nullptr;
+        size_t                        NodeCount = 0;
+        std::atomic<size_t>           FreeCount{0}; // 位于本分片自由链中的节点数
     };
 
     struct DedicatedAllocationShard {
@@ -820,6 +827,9 @@ private:
     void releaseDedicatedAllocationNode(DedicatedAllocationNode* Node) noexcept;
 
     [[nodiscard]] bool growDedicatedNodePoolLocked(DedicatedNodePoolShard &Pool);
+
+    /** @brief P4: 把空闲率 100% 的节点 chunk 整块归还元数据预算. */
+    void shrinkDedicatedNodePools() noexcept;
 
     void releaseDedicatedNodeChunks() noexcept;
 

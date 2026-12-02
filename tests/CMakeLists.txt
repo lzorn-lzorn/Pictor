@@ -30,6 +30,7 @@ add_executable(InfraTests
     memory/SpanLifetimeTests.cpp
     memory/CacheCountTests.cpp
     memory/MemoryContractTests.cpp
+    memory/MetadataBudgetTests.cpp
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     benchmark/BenchmarkMain.cpp

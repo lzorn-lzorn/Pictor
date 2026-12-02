@@ -403,6 +403,7 @@ MemSpan *CentralPool::acquireSpanObject(uint16_t ClassIndex) {
         if (Node) {
             SpanPoolFreeCount.fetch_sub(1, std::memory_order_relaxed);
             Node->reset();
+            noteSpanAcquiredLocked(Node);
         }
         return Node;
     };
@@ -448,21 +449,23 @@ void CentralPool::releaseSpanObject(MemSpan* InSpan) {
     Head.store(InSpan, std::memory_order_relaxed);
 
     SpanPoolFreeCount.fetch_add(1, std::memory_order_relaxed);
+    noteSpanReleasedLocked(InSpan);
 }
 
 bool CentralPool::growSpanPoolLocked() {
     // 调用方必须已持有 SpanStorageMutex。
-    // @note: chunk 改从 BootstrapArena 切出(不再用系统 new): 引擎元数据
-    //        分配不走全局 operator new, 避免全局 new/delete 被替换后发生
-    //        自递归/自锁(此前在持锁状态下 new MemSpan[] 会重入分配器,
-    //        进而再次尝试获取 SpanStorageMutex 造成死锁).
-    void* Mem = BootstrapArena::self().allocate(
-        sizeof(MemSpan) * SpanPoolChunkSize, alignof(MemSpan));
-    if (!Mem) {
+    // @note P1/P4: chunk 改从元数据预算切出(独占 region, 不再用系统 new 或
+    //         单调 BootstrapArena): 全局 new/delete 被替换后不发生自递归/
+    //         自锁, 且整块空闲时可归还系统(见 shrinkSpanPool).
+    const MetadataChunk ChunkMemory = MetadataBudget::self().acquireChunk(
+        EMetadataCategory::SpanPool,
+        sizeof(MemSpan) * SpanPoolChunkSize,
+        alignof(MemSpan));
+    if (!ChunkMemory.isValid()) {
         return false;
     }
 
-    auto*    ChunkBase = static_cast<MemSpan *>(Mem);
+    auto*    ChunkBase = static_cast<MemSpan *>(ChunkMemory.Base);
     MemSpan* LocalHead = nullptr;
     MemSpan* LocalTail = nullptr;
     for (size_t i = 0; i < SpanPoolChunkSize; ++i) {
@@ -480,10 +483,122 @@ bool CentralPool::growSpanPoolLocked() {
     }
     SpanFreeList.store(LocalHead, std::memory_order_relaxed);
 
-    SpanPoolChunks.push_back(ChunkBase);
+    SpanPoolChunks.push_back(SpanPoolChunkRecord{ChunkBase, SpanPoolChunkSize, ChunkMemory, SpanPoolChunkSize});
     SpanPoolAllocatedCount.fetch_add(SpanPoolChunkSize, std::memory_order_relaxed);
     SpanPoolFreeCount.fetch_add(SpanPoolChunkSize, std::memory_order_relaxed);
     return true;
+}
+
+void CentralPool::noteSpanAcquiredLocked(MemSpan* InSpan) noexcept {
+    const uintptr_t Address = reinterpret_cast<uintptr_t>(InSpan);
+    for (SpanPoolChunkRecord &Chunk : SpanPoolChunks) {
+        const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk.Base);
+        const uintptr_t End   = Begin + Chunk.SpanCount * sizeof(MemSpan);
+        if (Address >= Begin && Address < End) {
+            if (Chunk.FreeCount > 0) {
+                --Chunk.FreeCount;
+            }
+            return;
+        }
+    }
+}
+
+void CentralPool::noteSpanReleasedLocked(MemSpan* InSpan) noexcept {
+    const uintptr_t Address = reinterpret_cast<uintptr_t>(InSpan);
+    for (SpanPoolChunkRecord &Chunk : SpanPoolChunks) {
+        const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk.Base);
+        const uintptr_t End   = Begin + Chunk.SpanCount * sizeof(MemSpan);
+        if (Address >= Begin && Address < End) {
+            if (Chunk.FreeCount < Chunk.SpanCount) {
+                ++Chunk.FreeCount;
+            }
+            return;
+        }
+    }
+}
+
+bool CentralPool::shrinkSpanPool() {
+    std::lock_guard storageLock(SpanStorageMutex);
+    return shrinkSpanPoolLocked();
+}
+
+bool CentralPool::shrinkSpanPoolLocked() {
+    // P4: 找一个空闲率 100% 的 chunk, 从全部自由链摘除其 span 后整块归还.
+    for (size_t Index = 0; Index < SpanPoolChunks.size(); ++Index) {
+        SpanPoolChunkRecord &Chunk = SpanPoolChunks[Index];
+        if (!Chunk.Base || Chunk.FreeCount != Chunk.SpanCount) {
+            continue;
+        }
+
+        const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk.Base);
+        const uintptr_t End   = Begin + Chunk.SpanCount * sizeof(MemSpan);
+
+        struct RemovedBatch {
+            MemSpan* Head  = nullptr;
+            size_t   Count = 0;
+        };
+        auto RemoveFrom = [Begin, End](std::atomic<MemSpan *> &Head) -> RemovedBatch {
+            RemovedBatch Batch;
+            MemSpan*     Kept = nullptr;
+            MemSpan*     Node = Head.load(std::memory_order_relaxed);
+            while (Node) {
+                MemSpan* Next = Node->PoolNext;
+                const uintptr_t Address = reinterpret_cast<uintptr_t>(Node);
+                if (Address >= Begin && Address < End) {
+                    Node->PoolNext = Batch.Head;
+                    Batch.Head     = Node;
+                    ++Batch.Count;
+                }
+                else {
+                    Node->PoolNext = Kept;
+                    Kept           = Node;
+                }
+                Node = Next;
+            }
+            Head.store(Kept, std::memory_order_relaxed);
+            return Batch;
+        };
+
+        RemovedBatch Removed = RemoveFrom(SpanFreeList);
+        for (std::atomic<MemSpan *> &ClassHead : SpanClassFreeLists) {
+            RemovedBatch Batch = RemoveFrom(ClassHead);
+            if (!Batch.Head) {
+                continue;
+            }
+            MemSpan* Tail = Batch.Head;
+            while (Tail->PoolNext) {
+                Tail = Tail->PoolNext;
+            }
+            Tail->PoolNext = Removed.Head;
+            Removed.Head   = Batch.Head;
+            Removed.Count += Batch.Count;
+        }
+
+        if (Removed.Count != Chunk.SpanCount) {
+            // 防御: 记账不一致(不应发生)——摘除的 span 放回通用链, 放弃回缩.
+            if (Removed.Head) {
+                MemSpan* Tail = Removed.Head;
+                while (Tail->PoolNext) {
+                    Tail = Tail->PoolNext;
+                }
+                Tail->PoolNext = SpanFreeList.load(std::memory_order_relaxed);
+                SpanFreeList.store(Removed.Head, std::memory_order_relaxed);
+            }
+            return false;
+        }
+
+        MetadataBudget::self().releaseChunk(EMetadataCategory::SpanPool, Chunk.Memory);
+        if (SpanPoolAllocatedCount.load(std::memory_order_relaxed) >= Chunk.SpanCount) {
+            SpanPoolAllocatedCount.fetch_sub(Chunk.SpanCount, std::memory_order_relaxed);
+        }
+        if (SpanPoolFreeCount.load(std::memory_order_relaxed) >= Chunk.SpanCount) {
+            SpanPoolFreeCount.fetch_sub(Chunk.SpanCount, std::memory_order_relaxed);
+        }
+        SpanPoolChunks.erase(SpanPoolChunks.begin() + static_cast<std::ptrdiff_t>(Index));
+        return true;
+    }
+
+    return false;
 }
 
 bool CentralPool::registerSpanPages(MemSpan &InSpan) {

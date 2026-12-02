@@ -21,6 +21,7 @@
 #include <infra/memory/detail/PageTable.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
 #include <infra/memory/detail/PageAllocator.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 
 namespace infra::mem
 {
@@ -204,6 +205,14 @@ public:
      */
     [[nodiscard]] size_t warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, size_t &RemainingBudget);
 
+    /**
+     * @brief 回缩 span 对象池(P4): 整块归还空闲率为 100% 的 chunk.
+     * @usage 帧边界/确定性释放点由引擎 flushDeferredFrees 触发; 空闲 chunk
+     *        不足一整块时为空操作.
+     * @return true 表示本次回缩了至少一个 chunk.
+     */
+    bool shrinkSpanPool();
+
 private:
     static constexpr size_t SpanPoolChunkSize = CentralPoolSpanPoolChunkSize;
 
@@ -262,6 +271,20 @@ private:
 
     void releaseSpanObject(MemSpan* InSpan);
 
+    // P4: 每 chunk 空闲计数与整块回缩(均在 SpanStorageMutex 下调用).
+    struct SpanPoolChunkRecord {
+        MemSpan*      Base      = nullptr;
+        size_t        SpanCount = 0;
+        MetadataChunk Memory{};             // acquireChunk 返回的独占 region 句柄
+        // 位于池自由链中的 span 数; 全部读写都在 SpanStorageMutex 下,
+        // 无需原子(且保持记录可复制, 供 vector push_back/erase).
+        size_t        FreeCount = 0;
+    };
+
+    void noteSpanAcquiredLocked(MemSpan* InSpan) noexcept;
+    void noteSpanReleasedLocked(MemSpan* InSpan) noexcept;
+    bool shrinkSpanPoolLocked();
+
     void unregisterSpanPages(const MemSpan &InSpan);
 
     void applyReturnedBatchLocked(SizeClassBucketShard &Shard,
@@ -295,9 +318,9 @@ private:
     std::atomic<size_t>                                SpanPoolAllocatedCount = 0;
     std::atomic<size_t>                                SpanPoolFreeCount      = 0;
     std::array<std::atomic<MemSpan *>, NumSizeClasses> SpanClassFreeLists     = {};
-    // chunk 来自 BootstrapArena(单调内存), 不 delete; 向量本身也用
-    // BootstrapAllocator, 避免全局 new 被替换后 push_back 自递归.
-    std::vector<MemSpan *, BootstrapAllocator<MemSpan *> > SpanPoolChunks;
+    // chunk 来自元数据预算(独占 region, 可整块回缩), 不 delete; 记录向量
+    // 本身也走 MetadataAllocator, 避免全局 new 被替换后 push_back 自递归.
+    std::vector<SpanPoolChunkRecord, MetadataAllocator<SpanPoolChunkRecord, EMetadataCategory::SpanPool>> SpanPoolChunks;
 
 };
 

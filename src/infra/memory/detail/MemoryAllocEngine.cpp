@@ -95,6 +95,18 @@ MemoryAllocatorEngine &MemoryAllocatorEngine::self() {
             Config = getGlobalConfig();
             configurationClosed() = true;
         }
+
+        // P5: 元数据预算先于引擎构造配置(span 池/页表/region cursor 等核心
+        // 元数据在引擎构造期即开始分配, 需从第一笔起就受预算约束).
+        MetadataBudgetConfig BudgetConfig;
+        BudgetConfig.CoreBudgetBytes     = Config.MetadataCoreBudgetBytes;
+        BudgetConfig.ObserverBudgetBytes = Config.MetadataObserverBudgetBytes;
+        MetadataBudget::configureBeforeFirstUse(
+            BudgetConfig,
+            Config.MetadataBudgetEnforced
+                ? EMetadataBudgetMode::Enforced
+                : EMetadataBudgetMode::AccountingOnly);
+
         auto* Instance = new (Storage.Data) MemoryAllocatorEngine(Config);
 #if INFRA_MEM_OVERRIDE_GLOBAL_NEW
         // 确保 StandardNewDelete.cpp(若编译进库)被链接: 静态库的对象文件
@@ -113,6 +125,17 @@ bool MemoryAllocatorEngine::configureBeforeFirstUse(const AllocatorConfig &InCon
     }
 
     getGlobalConfig() = InConfig;
+
+    // P5: 元数据预算随引擎配置一并下发(预算配置关闭后不可再改).
+    MetadataBudgetConfig BudgetConfig;
+    BudgetConfig.CoreBudgetBytes     = InConfig.MetadataCoreBudgetBytes;
+    BudgetConfig.ObserverBudgetBytes = InConfig.MetadataObserverBudgetBytes;
+    MetadataBudget::configureBeforeFirstUse(
+        BudgetConfig,
+        InConfig.MetadataBudgetEnforced
+            ? EMetadataBudgetMode::Enforced
+            : EMetadataBudgetMode::AccountingOnly);
+
     return true;
 }
 
@@ -540,6 +563,10 @@ AllocatorWarmupResult MemoryAllocatorEngine::warmupThreadCache(const AllocatorWa
 void MemoryAllocatorEngine::flushDeferredFrees() noexcept {
     flushQuarantine();
     ThreadCacheRegistry::onThreadIdle();
+    // P4: 块全部回流中央池后, 把空闲率 100% 的 span/dedicated 元数据 chunk
+    // 整块归还系统(内部为空闲 chunk 扫描, 无空闲 chunk 时近零开销).
+    CentralPool.shrinkSpanPool();
+    shrinkDedicatedNodePools();
 }
 
 MemoryAllocatorEngine::RuntimeStats MemoryAllocatorEngine::getRuntimeStats() noexcept {
@@ -584,6 +611,9 @@ MemoryAllocatorEngine::RuntimeStats MemoryAllocatorEngine::getRuntimeStats() noe
             Stats.QuarantineBytes      += Shard.Bytes.load(std::memory_order_relaxed);
         }
     }
+
+    // P5: 元数据预算统计(与游戏内存严格分账).
+    Stats.MetadataBudget = MetadataBudget::self().getStats();
 
     return Stats;
 }
@@ -1230,6 +1260,18 @@ MemoryAllocatorEngine::DedicatedAllocationNode *MemoryAllocatorEngine::acquireDe
     Pool.FreeList                 = Node ? Node->NextFree : nullptr;
     if (Node) {
         Node->NextFree = nullptr;
+        // P4: 空闲计数维护(不变量: 节点只在属主 chunk 分片的自由链中).
+        const uintptr_t Address = reinterpret_cast<uintptr_t>(Node);
+        for (DedicatedAllocationNodeChunk* Chunk = Pool.Chunks; Chunk; Chunk = Chunk->Next) {
+            const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk->Nodes);
+            const uintptr_t End   = Begin + Chunk->NodeCount * sizeof(DedicatedAllocationNode);
+            if (Address >= Begin && Address < End) {
+                if (Chunk->FreeCount.load(std::memory_order_relaxed) > 0) {
+                    Chunk->FreeCount.fetch_sub(1, std::memory_order_relaxed);
+                }
+                break;
+            }
+        }
     }
     return Node;
 }
@@ -1239,6 +1281,28 @@ void MemoryAllocatorEngine::releaseDedicatedAllocationNode(DedicatedAllocationNo
         return;
     }
 
+    // P4: 节点回到【属主 chunk 的分片】(跨线程释放亦然), 保证 chunk 内节点
+    // 不跨分片散布, 空闲计数精确, 整块回缩可行.
+    const uintptr_t Address = reinterpret_cast<uintptr_t>(Node);
+    for (DedicatedNodePoolShard &Pool : DedicatedNodePools) {
+        std::lock_guard<SpinLock> Lock(Pool.Mutex);
+        for (DedicatedAllocationNodeChunk* Chunk = Pool.Chunks; Chunk; Chunk = Chunk->Next) {
+            const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk->Nodes);
+            const uintptr_t End   = Begin + Chunk->NodeCount * sizeof(DedicatedAllocationNode);
+            if (Address < Begin || Address >= End) {
+                continue;
+            }
+            Node->Record   = {};
+            Node->NextFree = Pool.FreeList;
+            Pool.FreeList  = Node;
+            if (Chunk->FreeCount.load(std::memory_order_relaxed) < Chunk->NodeCount) {
+                Chunk->FreeCount.fetch_add(1, std::memory_order_relaxed);
+            }
+            return;
+        }
+    }
+
+    // 防御: 归属不可考(不应发生)——退回当前线程分片, 维持旧语义.
     DedicatedNodePoolShard &  Pool = DedicatedNodePools[dedicatedNodePoolShardIndexForCurrentThread()];
     std::lock_guard<SpinLock> Lock(Pool.Mutex);
     Node->Record   = {};
@@ -1249,26 +1313,23 @@ void MemoryAllocatorEngine::releaseDedicatedAllocationNode(DedicatedAllocationNo
 bool MemoryAllocatorEngine::growDedicatedNodePoolLocked(DedicatedNodePoolShard &Pool) {
     constexpr size_t ChunkNodeCount = MemoryFacadeDedicatedNodeChunkSize;
 
-    // @note: chunk 与节点数组改从 BootstrapArena 切出(不再用系统 new):
-    //        引擎元数据分配不走全局 operator new, 避免全局 new/delete 被
-    //        替换后发生自递归/自锁(此前持锁状态下 new 会重入分配器).
-    // L8: 先申请大块(节点数组)再申请小块(chunk 头): 单调 arena 失败无法
-    //     回收, 此顺序保证"大块成功后才可能浪费小块", 而不是反过来
-    //     (旧顺序下 chunk 成功、节点失败会永久浪费 chunk 且不入链).
-    void *NodesMem = BootstrapArena::self().allocate(
-        sizeof(DedicatedAllocationNode) * ChunkNodeCount, alignof(DedicatedAllocationNode));
-    if (!NodesMem) {
+    // P1/P4: 节点数组与 chunk 头同驻一个独占 region(元数据预算, 不走系统
+    //        new 与单调 BootstrapArena): 全局 new/delete 被替换后无自递归/
+    //        自锁, 且整块空闲时可归还系统(见 shrinkDedicatedNodePools).
+    const size_t HeaderBytes = alignup(sizeof(DedicatedAllocationNodeChunk), alignof(DedicatedAllocationNode));
+    const size_t RegionBytes = HeaderBytes + sizeof(DedicatedAllocationNode) * ChunkNodeCount;
+    const MetadataChunk ChunkMemory = MetadataBudget::self().acquireChunk(
+        EMetadataCategory::DedicatedNode, RegionBytes, alignof(std::max_align_t));
+    if (!ChunkMemory.isValid()) {
         return false;
     }
 
-    void *ChunkMem = BootstrapArena::self().allocate(
-        sizeof(DedicatedAllocationNodeChunk), alignof(DedicatedAllocationNodeChunk));
-    if (!ChunkMem) {
-        return false;
-    }
-
-    auto* Chunk = new (ChunkMem) DedicatedAllocationNodeChunk();
-    Chunk->Nodes = new (NodesMem) DedicatedAllocationNode[ChunkNodeCount]();
+    auto* Chunk = new (ChunkMemory.Base) DedicatedAllocationNodeChunk();
+    Chunk->Nodes     = reinterpret_cast<DedicatedAllocationNode *>(
+        static_cast<std::byte *>(ChunkMemory.Base) + HeaderBytes);
+    Chunk->Memory    = ChunkMemory;
+    Chunk->NodeCount = ChunkNodeCount;
+    Chunk->FreeCount.store(ChunkNodeCount, std::memory_order_relaxed);
 
     for (size_t I = 0; I < ChunkNodeCount; ++I) {
         Chunk->Nodes[I].Record   = {};
@@ -1281,12 +1342,61 @@ bool MemoryAllocatorEngine::growDedicatedNodePoolLocked(DedicatedNodePoolShard &
     return true;
 }
 
+void MemoryAllocatorEngine::shrinkDedicatedNodePools() noexcept {
+    // P4: 空闲率 100% 的 chunk(全部节点都在本分片自由链)整块归还元数据预算.
+    for (DedicatedNodePoolShard &Pool : DedicatedNodePools) {
+        DedicatedAllocationNodeChunk *ToRelease = nullptr;
+        {
+            std::lock_guard<SpinLock> Lock(Pool.Mutex);
+            DedicatedAllocationNodeChunk **Link = &Pool.Chunks;
+            while (*Link) {
+                DedicatedAllocationNodeChunk *Chunk = *Link;
+                if (Chunk->FreeCount.load(std::memory_order_relaxed) != Chunk->NodeCount) {
+                    Link = &Chunk->Next;
+                    continue;
+                }
+
+                // 重建自由链: 摘除属于该 chunk 的全部节点(随 region 一起归还).
+                DedicatedAllocationNode *Kept = nullptr;
+                DedicatedAllocationNode *Node = Pool.FreeList;
+                Pool.FreeList                 = nullptr;
+                const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk->Nodes);
+                const uintptr_t End   = Begin + Chunk->NodeCount * sizeof(DedicatedAllocationNode);
+                while (Node) {
+                    DedicatedAllocationNode *Next = Node->NextFree;
+                    const uintptr_t Address = reinterpret_cast<uintptr_t>(Node);
+                    if (Address < Begin || Address >= End) {
+                        Node->NextFree = Kept;
+                        Kept           = Node;
+                    }
+                    Node = Next;
+                }
+                Pool.FreeList = Kept;
+
+                *Link = Chunk->Next;
+                Chunk->Next = nullptr;
+                ToRelease   = Chunk;
+                break;
+            }
+        }
+        if (ToRelease) {
+            MetadataBudget::self().releaseChunk(EMetadataCategory::DedicatedNode, ToRelease->Memory);
+        }
+    }
+}
+
 void MemoryAllocatorEngine::releaseDedicatedNodeChunks() noexcept {
-    // chunk 内存来自 BootstrapArena(单调, 不回收), 仅清空指针结构.
+    // chunk 内存来自元数据预算(独占 region), 整块归还系统.
     for (DedicatedNodePoolShard &Pool: DedicatedNodePools) {
         std::lock_guard<SpinLock> Lock(Pool.Mutex);
+        DedicatedAllocationNodeChunk *Chunk = Pool.Chunks;
         Pool.Chunks   = nullptr;
         Pool.FreeList = nullptr;
+        while (Chunk) {
+            DedicatedAllocationNodeChunk *Next = Chunk->Next;
+            MetadataBudget::self().releaseChunk(EMetadataCategory::DedicatedNode, Chunk->Memory);
+            Chunk = Next;
+        }
     }
 }
 

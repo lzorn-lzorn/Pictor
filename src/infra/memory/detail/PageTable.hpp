@@ -6,7 +6,8 @@
 //     不再有 shared_lock 的锁申请/解锁开销);
 //   * 注册/反注册 = 逐页 release store(数组写), 远快于 hash insert/erase;
 //   * 内存: L1 固定 2MB(.bss), L2 chunk 每 1GB 被触碰的地址空间 2MB,
-//     从 BootstrapArena 惰性分配(单调, 永不回收, 与页表生命周期一致).
+//     从元数据预算惰性分配(独占 region, 计入 PageTableL2 类别并受核心
+//     预算约束; 竞争失败方的冗余 chunk 直接归还系统).
 //
 // 并发时序与旧实现保持同一不变量: span 在分发任何块之前注册, 且仅在全部
 // 块回收后(先置 isReleased)才反注册; 读取方发现 Released 或空条目时回退.
@@ -22,7 +23,7 @@
 #include <cstdint>
 
 #include <infra/common/Basic.hpp>
-#include <infra/memory/detail/BootstrapAllocator.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/memory/detail/MemSpan.hpp>
 
 namespace infra::mem{
@@ -111,20 +112,24 @@ private:
 
         Chunk *ChunkPtr = Level1[L1].load(std::memory_order_acquire);
         if (!ChunkPtr) {
-            // 惰性创建 L2 chunk(2MB), 内存来自单调 BootstrapArena.
-            void *Mem = BootstrapArena::self().allocate(sizeof(Chunk), alignof(Chunk));
-            if (!Mem) [[unlikely]] {
+            // 惰性创建 L2 chunk(2MB), 内存来自元数据预算(独占 region, 计入
+            // PageTableL2 类别并受核心预算约束).
+            const MetadataChunk ChunkMemory = MetadataBudget::self().acquireChunk(
+                EMetadataCategory::PageTableL2, sizeof(Chunk), alignof(Chunk));
+            if (!ChunkMemory.isValid()) [[unlikely]] {
                 return nullptr;
             }
 
-            auto *NewChunk = new (Mem) Chunk();
+            auto *NewChunk = new (ChunkMemory.Base) Chunk();
             Chunk *Expected = nullptr;
             if (!Level1[L1].compare_exchange_strong(
                     Expected,
                     NewChunk,
                     std::memory_order_acq_rel,
                     std::memory_order_acquire)) {
-                // 其他线程已创建: 我们的 chunk 留作 arena 冗余(单调, 无泄漏问题).
+                // 其他线程已创建: 本线程的冗余 chunk 直接归还系统
+                // (此前来自单调 arena, 只能留作 2MB 浪费; 现在可整块回缩).
+                MetadataBudget::self().releaseChunk(EMetadataCategory::PageTableL2, ChunkMemory);
                 ChunkPtr = Expected;
             }
             else {

@@ -10,6 +10,7 @@
 
 #include <infra/memory/detail/CentralPool.hpp>
 #include <infra/memory/detail/FreeList.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 
 namespace infra::mem{
 inline constexpr size_t   ThreadCacheMinBytesPerClass       = 256; // 每个 size-class 的最小预算字节数，避免小类被饿死.
@@ -164,13 +165,13 @@ public:
         }
 
         if (!Slot.Cache) {
-            // 自举安全: 缓存对象来自 BootstrapArena(单调内存, 不走全局
-            // operator new)。全局 new 被本模块覆盖后, 若仍用 new 创建缓存
-            // 将形成"创建线程缓存 → 分配器 → 创建线程缓存"的无限递归.
-            void* Mem = BootstrapArena::self().allocate(
-                sizeof(ThreadCache), alignof(ThreadCache));
+            // 自举安全: 缓存对象来自元数据预算(不走全局 operator new)。
+            // 全局 new 被本模块覆盖后, 若仍用 new 创建缓存将形成
+            // "创建线程缓存 → 分配器 → 创建线程缓存"的无限递归.
+            void* Mem = MetadataBudget::self().acquire(
+                EMetadataCategory::ThreadCache, sizeof(ThreadCache), alignof(ThreadCache));
             if (!Mem) {
-                assert(false && "BootstrapArena exhausted while creating ThreadCache");
+                assert(false && "MetadataBudget exhausted while creating ThreadCache");
                 std::abort();
             }
             Slot.Cache = new (Mem) ThreadCache(*CentralPool, *Config);

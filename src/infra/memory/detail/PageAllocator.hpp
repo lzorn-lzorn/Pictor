@@ -4,7 +4,7 @@
 
 #include <infra/memory/detail/MemoryCommon.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
-#include <infra/memory/detail/BootstrapAllocator.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/memory/detail/RadixTreeMap.hpp>
 
 namespace infra::mem{
@@ -23,8 +23,12 @@ class PageAllocator {
         size_t        NextPage      = 0;
         // 该 region 内空闲 span 集合, 按偏移升序; 释放时与相邻空闲 span 合并
         // (coalesce), 获取时对更大 span 做头部拆分 (split)。
-        std::vector<PageSpan, BootstrapAllocator<PageSpan> > FreeSpans;
+        std::vector<PageSpan, MetadataAllocator<PageSpan, EMetadataCategory::RegionCursor>> FreeSpans;
         RegionCursor*                                        Next = nullptr;
+        // P4: 当前外借的 span 数(0 且 FreeSpans 覆盖整 region 时可整块回收);
+        //     与独占 region 句柄(整块回收时归还元数据预算).
+        std::atomic<size_t> OutstandingSpans{0};
+        MetadataChunk       CursorMemory{};
     };
 
     // RadixTreeMap 配置：L0=8,L1=8,L2=8 -> 24 位键空间(1600w)
@@ -116,10 +120,16 @@ private:
     // 把 span 插入属主 region 的空闲集合, 并与前后相邻空闲 span 合并。
     static void insertFreeSpanLocked(RegionCursor &Cursor, const PageSpan &Span);
 
+    // P4: 满足回收条件时把 region 从 shard 摘除(链表/索引/游标缓存), 返回待
+    // 回收游标; 不满足时返回 nullptr. 调用方须持有 shard 锁, 且 VM 释放/游标
+    // 析构由调用方在锁外完成.
+    [[nodiscard]] RegionCursor *detachRegionLocked(Shard &ShardState, RegionCursor *Cursor) noexcept;
+
     AllocatorConfig Config;
     size_t          PageSize         = 0;
     size_t          ActiveShardCount = 0;
     Shard*          Shards           = nullptr;
+    MetadataChunk   ShardsMemory{};  // Shard[] 数组的元数据预算句柄(析构时归还)
 };
 };
 

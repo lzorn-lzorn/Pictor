@@ -20,6 +20,7 @@
 #include <system_error>
 #include <infra/common/Basic.hpp>
 #include <infra/common/Exception.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 
 #undef max
 #undef min
@@ -114,6 +115,12 @@ struct AllocatorConfig {
     size_t   UseAfterFreeQuarantineBytes           = 512u * 1024u;
     size_t   UseAfterFreeQuarantineMaxEntries      = 8192;
     int32_t  PreferredNumaNode                     = -1;
+    // ---- 元数据预算(P5 接线; 经引擎 configure 传播到 MetadataBudget) ----
+    // 核心/监控元数据硬预算; 监控侧软上限(存活映射 count-only 阈值、
+    // 问题上限)由 MemoryTracker 以原子配置项维护(见 MemoryVisibility.hpp).
+    size_t   MetadataCoreBudgetBytes     = mem::MetadataBudgetDefaultCoreBudgetBytes;
+    size_t   MetadataObserverBudgetBytes = mem::MetadataBudgetDefaultObserverBudgetBytes;
+    bool     MetadataBudgetEnforced      = true; // false = AccountingOnly(行为与旧版一致)
 };
 
 // @note: prefetch 在真正访问某块内存之前, 提前告诉 CPU 把对应缓存行加载到缓存中, 以减少后续读/写时的 cache miss 延迟
@@ -497,6 +504,9 @@ struct AllocatorRuntimeStatsSnapshot {
     size_t RegionIndexLevel2NodesCapacity        = 0;
     double RegionIndexLevel2UsageRatio           = 0.0;
     size_t RegionIndexPoolExhaustionWarningCount = 0;
+
+    // P5: 元数据预算统计(与游戏内存严格分账).
+    mem::MetadataBudgetStats MetadataBudget{};
 };
 
 template<typename Ty>
@@ -512,6 +522,62 @@ struct ObserverEntry {
     void (*Callback)(void*, const MemoryEvent &) = nullptr;
 };
 
+/**
+ * @brief 监控隔离分配器(P2): 观察者/tracker 的容器内存经 MetadataBudget
+ *        分配, 与游戏堆零交集, 并自带"分配期间抑制事件发射"护栏 ——
+ *        元数据分配即使在事件发射之外发生, 也不会被引擎广播为分配事件,
+ *        杜绝 tracker 自观测与持分片锁时的重入死锁.
+ * @note 与 MetadataAllocator 同构(is_always_equal + 显式 rebind), 差别仅
+ *       在于 acquire/release 全程持 EventEmitScope 抑制嵌套广播.
+ */
+template<typename Ty, mem::EMetadataCategory Category>
+class ObserverAllocator {
+public:
+    using value_type = Ty;
+
+    using is_always_equal = std::true_type;
+
+    template<typename Other>
+    struct rebind {
+        using other = ObserverAllocator<Other, Category>;
+    };
+
+    constexpr ObserverAllocator() noexcept = default;
+
+    template<typename Other>
+    constexpr ObserverAllocator(const ObserverAllocator<Other, Category> &) noexcept {
+    }
+
+    [[nodiscard]] Ty *allocate(const size_t Count) {
+        if (Count > std::numeric_limits<size_t>::max() / sizeof(Ty)) [[unlikely]] {
+            throwBadAllocException();
+        }
+
+        const size_t    Bytes     = (Count == 0 ? 1 : Count) * sizeof(Ty);
+        EventEmitScope  Suppress; // 护栏: 本分配及其嵌套分配不进事件总线
+        void *          Ptr       = mem::MetadataBudget::self().acquire(Category, Bytes, alignof(Ty));
+        if (!Ptr) {
+            throwBadAllocException();
+        }
+        return static_cast<Ty *>(Ptr);
+    }
+
+    void deallocate(Ty *Ptr, const size_t Count) noexcept {
+        EventEmitScope Suppress;
+        mem::MetadataBudget::self().release(Category, Ptr, (Count == 0 ? 1 : Count) * sizeof(Ty));
+    }
+
+    template<typename Other>
+    [[nodiscard]] constexpr bool operator==(const ObserverAllocator<Other, Category> &) const noexcept {
+        return true;
+    }
+
+    template<typename Other>
+    [[nodiscard]] constexpr bool operator!=(const ObserverAllocator<Other, Category> &) const noexcept {
+        return false;
+    }
+};
+
 class MemoryEventBus {
 public:
     // @note: 快照惰性创建(bind 时按需分配)。不能在构造器中 make_shared:
@@ -522,16 +588,19 @@ public:
     template<CMemoryObserver ObserverType>
     void bind(ObserverType &Observer) {
         EventEmitScope EmitScope;
-        auto Entry = std::make_shared<ObserverEntry>();
+        // P2: 快照与条目改经 ObserverAllocator(监控隔离) —— 绑定期的少量
+        // 分配不再走系统 new; 分配期间由 EventEmitScope + ObserverAllocator
+        // 双重护栏抑制事件发射, 与 emit 的锁无自死锁可能.
+        auto Entry = std::allocate_shared<ObserverEntry>(EntryAllocator{});
         Entry->Object   = &Observer;
         Entry->Callback = [](void* object, const MemoryEvent &event) {
             static_cast<ObserverType *>(object)->onMemoryEvent(event);
         };
 
-        // bind/unbind 内部的快照复制会经全局 new 分配(全局 new 被替换时
-        // 重入引擎管线): 抑制嵌套事件发射, 避免与 emit 的锁形成自死锁.
+        // bind/unbind 内部的快照复制会经元数据预算分配: 抑制嵌套事件发射,
+        // 避免与 emit 的锁形成自死锁.
         std::lock_guard SnapshotLock(SnapshotMutex);
-        auto Next = std::make_shared<Entries>();
+        auto Next = std::allocate_shared<Entries>(EntriesAllocator{});
         if (Snapshot) {
             for (const auto &Existing : *Snapshot) {
                 if (!Existing->Enabled && Existing->Active == 0) continue;
@@ -625,7 +694,9 @@ public:
     }
 
 private:
-    using Entries = std::vector<std::shared_ptr<ObserverEntry>>;
+    using EntryAllocator   = ObserverAllocator<ObserverEntry, mem::EMetadataCategory::EventBus>;
+    using EntriesAllocator = ObserverAllocator<std::shared_ptr<ObserverEntry>, mem::EMetadataCategory::EventBus>;
+    using Entries          = std::vector<std::shared_ptr<ObserverEntry>, EntriesAllocator>;
     mutable std::condition_variable Drained;
     mutable std::mutex                                               SnapshotMutex;
     std::shared_ptr<const Entries>                                   Snapshot;

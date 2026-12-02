@@ -38,8 +38,16 @@
 
 #include <infra/memory/detail/MemoryBench.hpp>
 #include <infra/memory/detail/MemoryCommon.hpp>
+#include <infra/memory/detail/MetadataBudget.hpp>
 
 namespace infra{
+
+// P2: tracker/观察者的字符串与容器全部走元数据预算(监控隔离) ——
+// 与游戏堆零交集、受 Observer 预算约束、分配期抑制自观测.
+using TimelineString = std::basic_string<char, std::char_traits<char>,
+                                         ObserverAllocator<char, mem::EMetadataCategory::TrackerTimeline>>;
+using IssueString = std::basic_string<char, std::char_traits<char>,
+                                      ObserverAllocator<char, mem::EMetadataCategory::TrackerIssues>>;
 
 struct LeakRecord {
     size_t          Size         = 0;
@@ -153,7 +161,10 @@ public:
 
 private:
     mutable std::mutex                     Mutex;
-    std::unordered_map<void *, LeakRecord> LiveAllocations;
+    std::unordered_map<
+        void *, LeakRecord,
+        std::hash<void *>, std::equal_to<void *>,
+        ObserverAllocator<std::pair<void *const, LeakRecord>, mem::EMetadataCategory::LeakDetector>> LiveAllocations;
 };
 
 
@@ -374,7 +385,10 @@ private:
 
     struct SizeShard {
         std::mutex Mutex;
-        std::unordered_map<void *, size_t> Sizes;
+        std::unordered_map<
+            void *, size_t,
+            std::hash<void *>, std::equal_to<void *>,
+            ObserverAllocator<std::pair<void *const, size_t>, mem::EMetadataCategory::StatsObserver>> Sizes;
     };
     std::array<SizeShard, 16> SizeShards;
 
@@ -390,6 +404,9 @@ private:
 
 inline constexpr size_t MemoryTrackerUnknownSize               = std::numeric_limits<size_t>::max();
 inline constexpr size_t MemoryTrackerDefaultMaxTimelineEntries = 10000;
+// P3: 存活映射软限(超限降级 count-only, 只计数不保留逐块明细)与问题上限.
+inline constexpr size_t MemoryTrackerDefaultActiveSoftLimitBytes = 8u * 1024u * 1024u;
+inline constexpr size_t MemoryTrackerDefaultIssuesSoftLimit      = 4096;
 
 enum class EHookAllocationOp : uint8_t {
     New,
@@ -457,12 +474,12 @@ enum class EMemoryIssueType : uint8_t {
 struct MemoryPayloadPreview {
     size_t      CapturedBytes = 0;
     size_t      OriginalBytes = 0;
-    std::string Hex;
+    IssueString Hex;
 };
 
 struct TraceRecord {
-    std::string    Name;
-    std::string    Source;
+    TimelineString Name;
+    TimelineString Source;
     uint64_t       TimestampUs  = 0;
     std::uint32_t  ThreadId     = 0;
     std::uintptr_t Address      = 0;
@@ -480,7 +497,7 @@ struct MemoryIssueRecord {
     size_t               Alignment   = 0;
     uint64_t             TimestampNs = 0;
     std::uint32_t        ThreadId    = 0;
-    std::string          Message;
+    IssueString          Message;
     MemoryPayloadPreview Payload;
 };
 
@@ -504,6 +521,9 @@ struct LiveAllocationRecord {
 struct MemoryTrackerStatistics {
     uint64_t EngineEventCount = 0;
     uint64_t HookEventCount   = 0;
+
+    // P3: 任一 shard 的存活映射已降级为 count-only(只计数不保留逐块明细).
+    bool CountOnlyActiveAllocations = false;
 
     uint64_t AllocateCount        = 0;
     uint64_t DeallocateCount      = 0;
@@ -554,6 +574,8 @@ struct MemoryTrackerReport {
     std::vector<TraceRecord>          Timeline;
     std::vector<MemoryIssueRecord>    Issues;
     std::vector<LiveAllocationRecord> LiveAllocations;
+    // P5: 元数据预算快照(与游戏内存分账; 报告生成时刻读取).
+    mem::MetadataBudgetStats          MetadataBudget{};
 };
 
 class IMemoryTrackerReportBackend {
@@ -582,6 +604,9 @@ public:
 
         Writer.writeKey("statistics");
         writeStatistics(Report.Statistics, Writer);
+
+        Writer.writeKey("metadataBudget");
+        writeMetadataBudget(Report.MetadataBudget, Writer);
 
         Writer.writeKey("issues");
         writeIssues(Report.Issues, Writer);
@@ -642,6 +667,8 @@ private:
         Writer.writeUInt(Stats.EngineEventCount);
         Writer.writeKey("hookEventCount");
         Writer.writeUInt(Stats.HookEventCount);
+        Writer.writeKey("countOnlyActiveAllocations");
+        Writer.writeBool(Stats.CountOnlyActiveAllocations);
         Writer.writeKey("allocateCount");
         Writer.writeUInt(Stats.AllocateCount);
         Writer.writeKey("deallocateCount");
@@ -718,6 +745,27 @@ private:
         Writer.writeUInt(Stats.CurrentLiveBlocks);
         Writer.writeKey("peakLiveBlocks");
         Writer.writeUInt(Stats.PeakLiveBlocks);
+        Writer.endObject();
+    }
+
+    static void writeMetadataBudget(const mem::MetadataBudgetStats &Stats, IFileWriter &Writer) {
+        Writer.beginObject();
+        Writer.writeKey("totalUsed");
+        Writer.writeUInt(Stats.TotalUsed);
+        Writer.writeKey("totalPeak");
+        Writer.writeUInt(Stats.TotalPeak);
+        Writer.writeKey("totalLimit");
+        Writer.writeUInt(Stats.TotalLimit);
+        Writer.writeKey("chunkCount");
+        Writer.writeUInt(Stats.ChunkCount);
+        Writer.writeKey("bulkChunkCount");
+        Writer.writeUInt(Stats.BulkChunkCount);
+        Writer.writeKey("rejectedCount");
+        Writer.writeUInt(Stats.RejectedCount);
+        Writer.writeKey("budgetEnforced");
+        Writer.writeBool(Stats.BudgetEnforced);
+        Writer.writeKey("mode");
+        Writer.writeString(Stats.Mode == mem::EMetadataBudgetMode::Enforced ? "enforced" : "accounting_only");
         Writer.endObject();
     }
 
@@ -1045,6 +1093,27 @@ public:
         return global().FreedHistoryLimit.load(std::memory_order_relaxed);
     }
 
+    /**
+     * @brief P3: 存活映射软限(字节). 超出后该分片降级为 count-only.
+     * @param Limit size_t 软限字节; 0 = 永不降级.
+     */
+    static void setActiveAllocationSoftLimitBytes(const size_t Limit) {
+        global().ActiveAllocationSoftLimitBytes.store(Limit, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] static size_t getActiveAllocationSoftLimitBytes() {
+        return global().ActiveAllocationSoftLimitBytes.load(std::memory_order_relaxed);
+    }
+
+    /** @brief P3: 每分片问题记录上限(超限丢最旧). 0 = 不限制. */
+    static void setIssuesSoftLimit(const size_t Limit) {
+        global().IssuesSoftLimit.store(Limit, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] static size_t getIssuesSoftLimit() {
+        return global().IssuesSoftLimit.load(std::memory_order_relaxed);
+    }
+
     static void setMaxTimelineEntries(const size_t Limit) {
         global().MaxTimelineEntries.store(Limit, std::memory_order_relaxed);
     }
@@ -1095,7 +1164,8 @@ public:
     [[nodiscard]] MemoryTrackerReport getReport() const {
         HookSuppressionScope Scope;
         MemoryTrackerReport  Report;
-        Report.Statistics = getStatisticsImpl();
+        Report.Statistics   = getStatisticsImpl();
+        Report.MetadataBudget = mem::MetadataBudget::self().getStats();
 
         std::vector<TraceRecord> Timeline;
         for (TrackerShard &Shard: global().Shards) {
@@ -1181,6 +1251,7 @@ public:
             Shard.FreedOrder.clear();
             Shard.Statistics        = {};
             Shard.NextFreedSequence = 0;
+            Shard.CountOnlyActiveAllocations.store(false, std::memory_order_relaxed);
         }
     }
 
@@ -1221,13 +1292,22 @@ private:
 
     struct TrackerShard {
         std::mutex                           Mutex;
-        std::unordered_map<void *, ActiveAllocation> ActiveAllocations;
-        std::unordered_map<void *, FreedAllocation>  FreedAllocations;
-        std::deque<FreedOrderEntry>                  FreedOrder;
-        std::deque<TraceRecord>                      Timeline;
-        std::vector<MemoryIssueRecord>               Issues;
+        // P2: 全部容器经 ObserverAllocator(监控隔离); P3: CountOnly 降级标志.
+        std::unordered_map<
+            void *, ActiveAllocation,
+            std::hash<void *>, std::equal_to<void *>,
+            ObserverAllocator<std::pair<void *const, ActiveAllocation>, mem::EMetadataCategory::TrackerActive>> ActiveAllocations;
+        std::unordered_map<
+            void *, FreedAllocation,
+            std::hash<void *>, std::equal_to<void *>,
+            ObserverAllocator<std::pair<void *const, FreedAllocation>, mem::EMetadataCategory::TrackerFreed>> FreedAllocations;
+        std::deque<FreedOrderEntry, ObserverAllocator<FreedOrderEntry, mem::EMetadataCategory::TrackerFreed>> FreedOrder;
+        std::deque<TraceRecord, ObserverAllocator<TraceRecord, mem::EMetadataCategory::TrackerTimeline>> Timeline;
+        std::vector<MemoryIssueRecord, ObserverAllocator<MemoryIssueRecord, mem::EMetadataCategory::TrackerIssues>> Issues;
         MemoryTrackerStatistics                      Statistics;
         uint64_t                                     NextFreedSequence = 0;
+        // P3: 存活映射超软限后降级为只计数(统计口径继续精确, 逐块明细放弃).
+        std::atomic<bool>                            CountOnlyActiveAllocations{false};
     };
 
     [[nodiscard]] static int& getHookSuppressionDepth() noexcept {
@@ -1333,6 +1413,9 @@ private:
         for (TrackerShard &Shard: global().Shards) {
             std::lock_guard Lock(Shard.Mutex);
             aggregateStatisticsInto(Aggregated, Shard.Statistics);
+            if (Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
+                Aggregated.CountOnlyActiveAllocations = true;
+            }
         }
         return Aggregated;
     }
@@ -1470,6 +1553,12 @@ private:
         Issue.Payload     = Payload;
         Shard.Issues.push_back(std::move(Issue));
         ++Shard.Statistics.IssueCount;
+
+        // P3: 问题上限(超限丢最旧), 防止问题风暴吃光监控预算.
+        const size_t Limit = global().IssuesSoftLimit.load(std::memory_order_relaxed);
+        while (Limit != 0 && Shard.Issues.size() > Limit) {
+            Shard.Issues.erase(Shard.Issues.begin());
+        }
     }
 
     void rememberFreedAllocationLocked(TrackerShard &Shard, void* Ptr, const FreedAllocation &Record) {
@@ -1525,6 +1614,26 @@ private:
         }
     }
 
+    // P3: 存活映射超过软限(字节)时, 该分片降级为 count-only —— 丢弃逐块
+    // 明细(统计计数由 Shard.Statistics 独立维护, 不受影响), 防止元数据
+    // 吃掉游戏内存. 调用方须持有 Shard.Mutex.
+    void maybeDowngradeToCountOnlyLocked(TrackerShard &Shard) {
+        if (Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
+            return;
+        }
+        const size_t SoftLimit = global().ActiveAllocationSoftLimitBytes.load(std::memory_order_relaxed);
+        if (SoftLimit == 0) {
+            return;
+        }
+        if (mem::MetadataBudget::self().getUsed(mem::EMetadataCategory::TrackerActive) <= SoftLimit) {
+            return;
+        }
+        Shard.ActiveAllocations.clear();
+        Shard.FreedAllocations.clear();
+        Shard.FreedOrder.clear();
+        Shard.CountOnlyActiveAllocations.store(true, std::memory_order_relaxed);
+    }
+
     void recordEngineEvent(const MemoryEvent &Event) {
         // 守卫未启用时整个函数体被丢弃, 避免产生不可达代码告警.
         if constexpr (isCompiledEnabled()) {
@@ -1558,7 +1667,7 @@ private:
                         ++Shard.Statistics.OsAllocateCount;
                     }
 
-                    if (Event.UserPtr) {
+                    if (Event.UserPtr && !Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
                         auto Existing = Shard.ActiveAllocations.find(Event.UserPtr);
                         if (Existing != Shard.ActiveAllocations.end() && Existing->second.FromEngineEvent) {
                             Existing->second.Size            = Event.Size;
@@ -1590,13 +1699,14 @@ private:
                         Allocation.FromOS                = Event.FromOS;
                         Shard.ActiveAllocations[Event.UserPtr] = std::move(Allocation);
                         Shard.FreedAllocations.erase(Event.UserPtr);
+                        maybeDowngradeToCountOnlyLocked(Shard);
                     }
                     break;
                 }
 
                 case MemoryEventType::Deallocate: {
                     size_t ReleasedSize = 0;
-                    if (Event.UserPtr) {
+                    if (Event.UserPtr && !Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
                         auto ActiveIter = Shard.ActiveAllocations.find(Event.UserPtr);
                         if (ActiveIter != Shard.ActiveAllocations.end()) {
                             ReleasedSize = ActiveIter->second.Size;
@@ -1616,6 +1726,11 @@ private:
                         else {
                             Shard.FreedAllocations.erase(Event.UserPtr);
                         }
+                    }
+                    else if (Event.UserPtr) {
+                        // P3 count-only: 引擎事件携带真实尺寸, 以事件尺寸扣减.
+                        ReleasedSize = Event.Size;
+                        if (Shard.Statistics.CurrentLiveBlocks > 0) --Shard.Statistics.CurrentLiveBlocks;
                     }
 
                     ++Shard.Statistics.DeallocateCount;
@@ -1857,6 +1972,11 @@ private:
         if (OldPtr == NewPtr) {
             TrackerShard &  Shard = Shards[shardIndexFor(OldPtr)];
             std::lock_guard Lock(Shard.Mutex);
+            if (Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
+                // P3 降级: 无逐块明细, 原地 realloc 的尺寸差不可考, 直接返回
+                // (分配口径已在 allocation 时计账).
+                return;
+            }
             auto const Iter = Shard.ActiveAllocations.find(OldPtr);
             if (Iter == Shard.ActiveAllocations.end()) {
                 ++Shard.Statistics.InvalidFreeCount;
@@ -1975,6 +2095,19 @@ private:
             return;
         }
 
+        if (Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
+            // P3 降级: 只维护统计口径(未知尺寸的 hook 分配只计块数).
+            if (Size != MemoryTrackerUnknownSize) {
+                Shard.Statistics.TotalAllocatedBytes += Size;
+                Shard.Statistics.CurrentLiveBytes    += Size;
+                updatePeak(Shard.Statistics.PeakLiveBytes, Shard.Statistics.CurrentLiveBytes);
+            }
+            ++Shard.Statistics.CurrentLiveBlocks;
+            updatePeak(Shard.Statistics.PeakLiveBlocks, Shard.Statistics.CurrentLiveBlocks);
+            (void) Caller;
+            return;
+        }
+
         auto Existing = Shard.ActiveAllocations.find(Ptr);
         if (Existing != Shard.ActiveAllocations.end()) {
             if (Existing->second.FromEngineEvent) {
@@ -2023,6 +2156,7 @@ private:
         Allocation.FromEngineEvent = false;
         Shard.ActiveAllocations[Ptr] = std::move(Allocation);
         Shard.FreedAllocations.erase(Ptr);
+        maybeDowngradeToCountOnlyLocked(Shard);
         (void) Caller;
     }
 
@@ -2037,6 +2171,22 @@ private:
         const std::uint32_t    ThreadId) {
         if (!Ptr) {
             ++Shard.Statistics.HookNullFreeCount;
+            return;
+        }
+
+        if (Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
+            // P3 降级: 以调用方尺寸近似扣减(未知尺寸只计块数), 双重释放/
+            // 不匹配检测随逐块明细一并放弃.
+            if (Size != MemoryTrackerUnknownSize) {
+                Shard.Statistics.TotalFreedBytes += Size;
+                Shard.Statistics.CurrentLiveBytes = Shard.Statistics.CurrentLiveBytes >= Size
+                                                        ? Shard.Statistics.CurrentLiveBytes - Size
+                                                        : 0;
+            }
+            if (Shard.Statistics.CurrentLiveBlocks > 0) {
+                --Shard.Statistics.CurrentLiveBlocks;
+            }
+            (void) Caller;
             return;
         }
 
@@ -2164,9 +2314,11 @@ private:
 
     std::array<TrackerShard, ShardCount> Shards = {};
 
-    std::atomic<size_t> PayloadPreviewBytes = 32;
-    std::atomic<size_t> FreedHistoryLimit   = 8192;
-    std::atomic<size_t> MaxTimelineEntries  = MemoryTrackerDefaultMaxTimelineEntries;
+    std::atomic<size_t> PayloadPreviewBytes            = 32;
+    std::atomic<size_t> FreedHistoryLimit              = 8192;
+    std::atomic<size_t> MaxTimelineEntries             = MemoryTrackerDefaultMaxTimelineEntries;
+    std::atomic<size_t> ActiveAllocationSoftLimitBytes = MemoryTrackerDefaultActiveSoftLimitBytes;
+    std::atomic<size_t> IssuesSoftLimit                = MemoryTrackerDefaultIssuesSoftLimit;
     std::atomic<bool>   HookEnabled{false};
 };
 } // namespace infra
