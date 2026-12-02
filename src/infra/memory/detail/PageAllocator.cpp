@@ -19,8 +19,7 @@ PageAllocator::PageAllocator(const AllocatorConfig& InConfig)
     }
 
     // 从 bootstrap arena 分配 Shard 数组
-    void* Mem = BootstrapArena::self().allocate(
-        sizeof(Shard) * ActiveShardCount, alignof(Shard));
+    void* Mem = BootstrapArena::self().allocate(sizeof(Shard) * ActiveShardCount, alignof(Shard));
     if (!Mem)
     {
         ActiveShardCount = 0;

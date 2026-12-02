@@ -311,6 +311,24 @@ public:
 
     [[nodiscard]] size_t prewarm(const std::vector<MemoryPrewarmRequest> &Requests);
 
+    /**
+     * @brief 运行时预热: 预创建 span(覆盖所有 shard)、预填当前线程缓存、预热 dedicated 路径.
+     * @param Plan const AllocatorWarmupPlan&  预热计划(见 MemoryCommon.hpp).
+     * @usage 引擎启动阶段(任何分配之前或之后均可)调用一次; 运行时不再触发
+     *        span 创建/mmap/commit/页表注册等一次性成本.
+     * @return AllocatorWarmupResult  实际预热统计.
+     */
+    [[nodiscard]] AllocatorWarmupResult warmup(const AllocatorWarmupPlan &Plan);
+
+    /**
+     * @brief 仅预热当前线程缓存(多线程引擎在 worker 线程启动时调用).
+     * @param Plan const AllocatorWarmupPlan&  预热计划(仅使用 Sizes/BlocksPerThreadCache).
+     * @usage 全局结构(span/页)由主线程 warmup() 完成, worker 线程各自调用本函数
+     *       预填自己的 TLS 缓存, 之后首次分配即命中.
+     * @return AllocatorWarmupResult  实际预填统计.
+     */
+    [[nodiscard]] AllocatorWarmupResult warmupThreadCache(const AllocatorWarmupPlan &Plan);
+
     void flushDeferredFrees() noexcept;
 
     /**

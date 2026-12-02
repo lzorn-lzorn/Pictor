@@ -256,6 +256,59 @@ SizeClass CentralPool::buildSizeClass(size_t PageSize, uint32_t BlockSize) noexc
     return Info;
 }
 
+size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, size_t &RemainingBudget) {
+    if (ClassIndex >= NumSizeClasses || SpansPerShard == 0) {
+        return 0;
+    }
+
+    const SizeClass &Info      = Classes[ClassIndex];
+    const size_t     SpanBytes = static_cast<size_t>(Info.BlocksPerSpan) * Info.BlockSize;
+    size_t           Created   = 0;
+
+    // 语义: 每个 shard 至少拥有 SpansPerShard 个可分配 span(幂等).
+    // 已覆盖的 shard 全部跳过, 因此重复调用不会继续在别的 shard 上新建.
+    for (size_t ShardIndex = 0; ShardIndex < ActiveBucketShardCount; ++ShardIndex) {
+        SizeClassBucketShard &Shard = Buckets[ClassIndex].Shards[ShardIndex];
+
+        size_t Existing = 0;
+        {
+            std::lock_guard<SpinLock> Lock(Shard.Lock);
+            for (MemSpan *It = Shard.PartialSpans; It; It = It->Next) {
+                ++Existing;
+            }
+            Existing += Shard.EmptySpanCount;
+        }
+        if (Existing >= SpansPerShard) {
+            continue;
+        }
+
+        for (size_t Need = Existing; Need < SpansPerShard; ++Need) {
+            if (RemainingBudget != 0 && SpanBytes > RemainingBudget) {
+                return Created;
+            }
+
+            // 锁外创建(页获取/commit/页表注册均为慢操作).
+            MemSpan *SpanObj = createSpanForClass(ClassIndex, static_cast<uint16_t>(ShardIndex));
+            if (!SpanObj) {
+                return Created;
+            }
+
+            {
+                std::lock_guard<SpinLock> Lock(Shard.Lock);
+                insertSpan(Shard.PartialSpans, SpanObj);
+                SpanObj->setPartial(true);
+            }
+
+            if (RemainingBudget != 0) {
+                RemainingBudget -= SpanBytes;
+            }
+            ++Created;
+        }
+    }
+
+    return Created;
+}
+
 MemSpan *CentralPool::createSpanForClass(
     uint16_t ClassIndex,
     uint16_t ShardIndex) {

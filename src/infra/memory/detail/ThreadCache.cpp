@@ -7,9 +7,7 @@
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
 
-namespace infra::mem
-{
-
+namespace infra::mem{
 thread_local ThreadCacheRegistry::ThreadLocalSlot ThreadCacheRegistry::Slot = {};
 
 void ThreadCacheRegistry::ensureLinked() noexcept {
@@ -21,19 +19,17 @@ ThreadCacheRegistry::ThreadLocalSlot::~ThreadLocalSlot() {
 }
 
 ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorConfig &Config)
-    : CentralPool(&CentralPool),
-      MaxBytes(Config.ThreadCacheMaxBytes),
-      DeferredBudgetBytes(std::max<size_t>(
-          1,
-          Config.ThreadCacheMaxBytes / ThreadCacheDeferredBudgetDivisor)),
-    RefillBatch(std::clamp<uint16_t>(Config.RefillBatchSize, 1, ThreadCacheDeferredDrainMaxBatch))
-{
+    : CentralPool(&CentralPool)
+  , MaxBytes(Config.ThreadCacheMaxBytes)
+  , DeferredBudgetBytes(std::max<size_t>(
+                                         1,
+                                         Config.ThreadCacheMaxBytes / ThreadCacheDeferredBudgetDivisor))
+  , RefillBatch(std::clamp<uint16_t>(Config.RefillBatchSize, 1, ThreadCacheDeferredDrainMaxBatch)) {
     const size_t BytesPerClass = std::max<size_t>(
-        ThreadCacheMinBytesPerClass,
-        Config.ThreadCacheMaxBytes / NumSizeClasses);
+                                                  ThreadCacheMinBytesPerClass,
+                                                  Config.ThreadCacheMaxBytes / NumSizeClasses);
 
-    for (size_t I = 0; I < NumSizeClasses; ++I)
-    {
+    for (size_t I = 0; I < NumSizeClasses; ++I) {
         const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
 
         // @note: 中类预算曲线: 每类目标 = max(MaxBytes/NumClasses, BlockSize*512),
@@ -42,34 +38,30 @@ ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorCo
         //        调大后 4KB 类可本地保留 512 块(2MB)、64KB 类 128 块(8MB),
         //        全局 MaxBytes 仍由 deallocate 的 trim 路径兜底, 不失控.
         const size_t PerClassTarget = std::max<size_t>(
-            BytesPerClass,
-            std::min<size_t>(BlockSize * 512, Config.ThreadCacheMaxBytes / 2));
+                                                       BytesPerClass,
+                                                       std::min<size_t>(BlockSize * 512, Config.ThreadCacheMaxBytes / 2));
         const size_t CountFromBytes = std::max<size_t>(
-            ThreadCacheMinObjectsPerClass,
-            PerClassTarget / BlockSize);
+                                                       ThreadCacheMinObjectsPerClass,
+                                                       PerClassTarget / BlockSize);
         const size_t Capped = std::min<size_t>(CountFromBytes, Config.ThreadCacheMaxPerClass);
         FreeLists[I].setMaxCount(static_cast<uint16_t>(Capped));
     }
 }
 
-ThreadCacheAllocation ThreadCache::allocate(uint16_t SizeClassIndex, size_t BlockSize)
-{
+ThreadCacheAllocation ThreadCache::allocate(uint16_t SizeClassIndex, size_t BlockSize) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::ThreadCacheAllocate, SizeClassIndex);
 
-    if (SizeClassIndex >= NumSizeClasses) [[unlikely]]
-    {
+    if (SizeClassIndex >= NumSizeClasses) [[unlikely]] {
         return {};
     }
 
     FreeList &List = FreeLists[SizeClassIndex];
-    if (List.isEmpty())
-    {
+    if (List.isEmpty()) {
         refillFromDeferred(SizeClassIndex, BlockSize);
     }
 
-    if (!List.isEmpty()) [[likely]]
-    {
-        void *Block  = List.pop();
+    if (!List.isEmpty()) [[likely]] {
+        void* Block  = List.pop();
         CurrentBytes -= BlockSize;
 
         ThreadCacheAllocation Result;
@@ -82,13 +74,11 @@ ThreadCacheAllocation ThreadCache::allocate(uint16_t SizeClassIndex, size_t Bloc
     void*              Batch[MaxBatch] = {};
     const uint32_t     Target          = std::min<uint32_t>(RefillBatch, List.getMaxCount() + 1u);
     const uint32_t     Fetched         = CentralPool->fetchBatch(SizeClassIndex, Batch, Target);
-    if (Fetched == 0)
-    {
+    if (Fetched == 0) {
         return {};
     }
 
-    for (uint32_t I = 1; I < Fetched; ++I)
-    {
+    for (uint32_t I = 1; I < Fetched; ++I) {
         List.push(Batch[I]);
         CurrentBytes += BlockSize;
     }
@@ -99,12 +89,10 @@ ThreadCacheAllocation ThreadCache::allocate(uint16_t SizeClassIndex, size_t Bloc
     return Result;
 }
 
-void ThreadCache::deallocate(uint16_t SizeClassIndex, size_t BlockSize, void *Ptr)
-{
+void ThreadCache::deallocate(uint16_t SizeClassIndex, size_t BlockSize, void* Ptr) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::ThreadCacheDeallocate, SizeClassIndex);
 
-    if (SizeClassIndex >= NumSizeClasses || !Ptr)
-    {
+    if (SizeClassIndex >= NumSizeClasses || !Ptr) [[unlikely]] {
         return;
     }
 
@@ -113,153 +101,160 @@ void ThreadCache::deallocate(uint16_t SizeClassIndex, size_t BlockSize, void *Pt
     CurrentBytes += BlockSize;
 
     // freelist 超预算：spill 到 deferred 次级缓冲，避免直接打中央池锁。
-    if (List.getCount() > List.getMaxCount() || CurrentBytes > MaxBytes)
-    {
+    if (List.getCount() > List.getMaxCount() || CurrentBytes > MaxBytes) {
         const uint16_t SpillCount = List.getMaxCount() > 0
-            ? static_cast<uint16_t>(
-                std::max<uint32_t>(
-                    ThreadCacheSpillMinCount,
-                    std::min<uint32_t>(
-                        RefillBatch,
-                        static_cast<uint32_t>(List.getMaxCount() / 4 + 1))))
-            : 1;
+                                        ? static_cast<uint16_t>(
+                                            std::max<uint32_t>(
+                                                ThreadCacheSpillMinCount,
+                                                std::min<uint32_t>(
+                                                    RefillBatch,
+                                                    static_cast<uint32_t>(List.getMaxCount() / 4 + 1))))
+                                        : 1;
         spillToDeferred(SizeClassIndex, BlockSize, SpillCount);
     }
 
-    if (DeferredBytes > DeferredBudgetBytes)
-    {
+    if (DeferredBytes > DeferredBudgetBytes) {
         drainDeferredToCentral(false);
     }
 
-    const size_t TriggerBytes =
-        (MaxBytes * ThreadCacheTrimTriggerNumerator) /
-        ThreadCacheTrimTriggerDenominator;
-    if (getTotalRetainedBytes() > TriggerBytes)
-    {
+    const size_t TriggerBytes = (MaxBytes * ThreadCacheTrimTriggerNumerator) / ThreadCacheTrimTriggerDenominator;
+    if (getTotalRetainedBytes() > TriggerBytes) {
         trimToBudget();
     }
 }
 
-void ThreadCache::onIdle()
-{
+void ThreadCache::onIdle() {
     flushAll();
 }
 
-void ThreadCache::flushAll()
-{
+uint32_t ThreadCache::prefill(uint16_t SizeClassIndex, uint32_t Count) {
+    if (SizeClassIndex >= NumSizeClasses || Count == 0) {
+        return 0;
+    }
+
+    FreeList &List = FreeLists[SizeClassIndex];
+    // 目标为"该类 freelist 至少持有 Target 块": 不得超过该类预算, 否则下一次
+    // deallocate 会立刻 trim 掉预填块; 幂等(重复调用不会无限叠加).
+    const uint32_t Target   = std::min<uint32_t>(Count, List.getMaxCount());
+    const uint32_t Existing = static_cast<uint32_t>(std::min<size_t>(List.getCount(), Target));
+    const uint32_t Need     = Target - Existing;
+    if (Need == 0) {
+        return 0;
+    }
+
+    const size_t BlockSize = classIndexToSize(SizeClassIndex);
+    void*        Batch[ThreadCacheDeferredDrainMaxBatch] = {};
+    uint32_t     Filled = 0;
+    while (Filled < Need) {
+        const uint32_t Want    = std::min<uint32_t>(Need - Filled, ThreadCacheDeferredDrainMaxBatch);
+        const uint32_t Fetched = CentralPool->fetchBatch(SizeClassIndex, Batch, Want);
+        if (Fetched == 0) {
+            break;
+        }
+
+        for (uint32_t I = 0; I < Fetched; ++I) {
+            List.push(Batch[I]);
+            CurrentBytes += BlockSize;
+        }
+        Filled += Fetched;
+    }
+
+    return Filled;
+}
+
+void ThreadCache::flushAll() {
     drainDeferredToCentral(true);
 
-    for (size_t I = 0; I < NumSizeClasses; ++I)
-    {
+    for (size_t I = 0; I < NumSizeClasses; ++I) {
         const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
-        while (!FreeLists[I].isEmpty())
-        {
+        while (!FreeLists[I].isEmpty()) {
             drainToCentral(static_cast<uint16_t>(I), BlockSize, ThreadCacheDeferredDrainMaxBatch);
         }
     }
 }
 
-void ThreadCache::refillFromDeferred(uint16_t SizeClassIndex, size_t BlockSize)
-{
+void ThreadCache::refillFromDeferred(uint16_t SizeClassIndex, size_t BlockSize) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::ThreadCacheRefillDeferred, SizeClassIndex);
 
-    if (SizeClassIndex >= NumSizeClasses)
-    {
+    if (SizeClassIndex >= NumSizeClasses) {
         return;
     }
 
     DeferredFreeList &Deferred = DeferredLists[SizeClassIndex];
-    if (!Deferred.Head)
-    {
+    if (!Deferred.Head) {
         return;
     }
 
-    FreeList &List        = FreeLists[SizeClassIndex];
+    FreeList &     List   = FreeLists[SizeClassIndex];
     const uint32_t Target = std::min<uint32_t>(RefillBatch, List.getMaxCount() + 1u);
-    uint16_t Moved        = 0;
-    while (Moved < Target && Deferred.Head)
-    {
-        void *Block = Deferred.Head;
+    uint16_t       Moved  = 0;
+    while (Moved < Target && Deferred.Head) {
+        void* Block   = Deferred.Head;
         Deferred.Head = *reinterpret_cast<void **>(Block);
         DeferredBytes -= BlockSize;
         List.push(Block);
         CurrentBytes += BlockSize;
         ++Moved;
     }
-
 }
 
-void ThreadCache::spillToDeferred(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount)
-{
+void ThreadCache::spillToDeferred(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::ThreadCacheSpillDeferred, SizeClassIndex);
 
-    if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0)
-    {
+    if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0) [[unlikely]] {
         return;
     }
 
-    FreeList &List             = FreeLists[SizeClassIndex];
+    FreeList &        List     = FreeLists[SizeClassIndex];
     DeferredFreeList &Deferred = DeferredLists[SizeClassIndex];
-    uint16_t Spilled           = 0;
-    while (Spilled < RequestedCount && !List.isEmpty())
-    {
-        void *Block  = List.pop();
-        CurrentBytes -= BlockSize;
+    uint16_t          Spilled  = 0;
+    while (Spilled < RequestedCount && !List.isEmpty()) {
+        void* Block                       = List.pop();
+        CurrentBytes                      -= BlockSize;
         *reinterpret_cast<void **>(Block) = Deferred.Head;
         Deferred.Head                     = Block;
-        DeferredBytes += BlockSize;
+        DeferredBytes                     += BlockSize;
         ++Spilled;
     }
-
 }
 
-void ThreadCache::drainDeferredClassToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount)
-{
-    if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0)
-    {
+void ThreadCache::drainDeferredClassToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount) {
+    if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0) [[unlikely]] {
         return;
     }
 
     DeferredFreeList &Deferred = DeferredLists[SizeClassIndex];
-    if (!Deferred.Head)
-    {
+    if (!Deferred.Head) [[unlikely]] {
         return;
     }
 
-    void *Chain      = nullptr;
+    void*    Chain   = nullptr;
     uint32_t Drained = 0;
-    while (Drained < RequestedCount && Deferred.Head)
-    {
-        void *Block                       = Deferred.Head;
+    while (Drained < RequestedCount && Deferred.Head) {
+        void* Block                       = Deferred.Head;
         Deferred.Head                     = *reinterpret_cast<void **>(Block);
         *reinterpret_cast<void **>(Block) = Chain;
         Chain                             = Block;
-        DeferredBytes -= BlockSize;
+        DeferredBytes                     -= BlockSize;
         ++Drained;
     }
 
-    if (Chain && Drained > 0)
-    {
+    if (Chain && Drained > 0) {
         CentralPool->returnBatch(SizeClassIndex, Chain, Drained);
     }
 }
 
-void ThreadCache::drainDeferredToCentral(bool ForceAll)
-{
+void ThreadCache::drainDeferredToCentral(bool ForceAll) {
     INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::ThreadCacheDrainDeferred);
 
-    if (!ForceAll && DeferredBytes <= DeferredBudgetBytes)
-    {
+    if (!ForceAll && DeferredBytes <= DeferredBudgetBytes) {
         return;
     }
 
-    if (ForceAll)
-    {
-        for (size_t I = 0; I < NumSizeClasses; ++I)
-        {
+    if (ForceAll) {
+        for (size_t I = 0; I < NumSizeClasses; ++I) {
             const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
-            while (DeferredLists[I].Head)
-            {
+            while (DeferredLists[I].Head) {
                 drainDeferredClassToCentral(static_cast<uint16_t>(I), BlockSize, ThreadCacheDeferredDrainMaxBatch);
             }
         }
@@ -267,77 +262,60 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll)
     }
 
     const uint16_t DrainBatch = static_cast<uint16_t>(
-        std::max<uint32_t>(
-            ThreadCacheDeferredDrainMinBatch,
-            std::min<uint32_t>(
-                ThreadCacheDeferredDrainMaxBatch,
-                RefillBatch)));
+        std::max<uint32_t>(ThreadCacheDeferredDrainMinBatch,
+                           std::min<uint32_t>(ThreadCacheDeferredDrainMaxBatch, RefillBatch)));
     // M3: 热路径批量上限(8 批) —— 单次 free 不再允许扫过全部 size class
     // 造成毫秒级尾部延迟; 超额部分由 onIdle/flushAll 全量回收, 预算收敛
     // 只是被分摊到多次释放上.
-    const uint32_t MaxBatches = static_cast<uint32_t>(
-        ThreadCacheDeferredDrainHotPathMaxBatches);
+    const uint32_t MaxBatches = static_cast<uint32_t>(ThreadCacheDeferredDrainHotPathMaxBatches);
 
-    for (uint32_t Batch = 0; Batch < MaxBatches && DeferredBytes > DeferredBudgetBytes; ++Batch)
-    {
+    for (uint32_t Batch = 0; Batch < MaxBatches && DeferredBytes > DeferredBudgetBytes; ++Batch) {
         bool Drained = false;
-        for (size_t Offset = 0; Offset < NumSizeClasses; ++Offset)
-        {
+        for (size_t Offset = 0; Offset < NumSizeClasses; ++Offset) {
             const size_t Index = (LastDeferredDrainClass + Offset) % NumSizeClasses;
-            if (!DeferredLists[Index].Head)
-            {
+            if (!DeferredLists[Index].Head) {
                 continue;
             }
 
-            const size_t BlockSize   = classIndexToSize(static_cast<uint16_t>(Index));
-            drainDeferredClassToCentral(
-                static_cast<uint16_t>(Index),
-                BlockSize,
-                DrainBatch);
+            const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(Index));
+            drainDeferredClassToCentral(static_cast<uint16_t>(Index), BlockSize, DrainBatch);
             LastDeferredDrainClass = (Index + 1) % NumSizeClasses;
             Drained                = true;
             break;
         }
 
-        if (!Drained)
-        {
+        if (!Drained) {
             break;
         }
     }
 }
 
-void ThreadCache::drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount)
-{
-    if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0)
-    {
+void ThreadCache::drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint16_t RequestedCount) {
+    if (SizeClassIndex >= NumSizeClasses || RequestedCount == 0) [[unlikely]] {
         return;
     }
 
-    FreeList &List   = FreeLists[SizeClassIndex];
-    void *Chain      = nullptr;
-    uint32_t Drained = 0;
+    FreeList &List    = FreeLists[SizeClassIndex];
+    void*     Chain   = nullptr;
+    uint32_t  Drained = 0;
 
-    while (Drained < RequestedCount && !List.isEmpty())
-    {
-        void *Block                       = List.pop();
+    while (Drained < RequestedCount && !List.isEmpty()) {
+        void* Block                       = List.pop();
         *reinterpret_cast<void **>(Block) = Chain;
         Chain                             = Block;
         CurrentBytes                      -= BlockSize;
         ++Drained;
     }
 
-    if (Chain && Drained > 0)
-    {
+    if (Chain && Drained > 0) {
         CentralPool->returnBatch(SizeClassIndex, Chain, Drained);
     }
 }
 
-void ThreadCache::trimToBudget()
-{
+void ThreadCache::trimToBudget() {
     INFRA_MEM_BENCH_SCOPE(EMemoryBenchPoint::ThreadCacheTrimToBudget);
 
-    if (getTotalRetainedBytes() <= MaxBytes)
-    {
+    if (getTotalRetainedBytes() <= MaxBytes) [[unlikely]] {
         return;
     }
 
@@ -345,12 +323,7 @@ void ThreadCache::trimToBudget()
 
     constexpr uint16_t MinDrainChunk = ThreadCacheTrimMinDrainChunk;
     constexpr uint16_t MaxDrainChunk = ThreadCacheTrimMaxDrainChunk;
-    const uint16_t DrainChunk        = static_cast<uint16_t>(
-        std::max<uint32_t>(
-            1,
-            std::min<uint32_t>(
-                MaxDrainChunk,
-                std::max<uint32_t>(MinDrainChunk, RefillBatch / 2u))));
+    const uint16_t     DrainChunk    = static_cast<uint16_t>(std::max<uint32_t>(1, std::min<uint32_t>(MaxDrainChunk, std::max<uint32_t>(MinDrainChunk, RefillBatch / 2u))));
 
     const size_t TargetBytes =
         (MaxBytes * ThreadCacheTrimTargetNumerator) /
@@ -358,35 +331,27 @@ void ThreadCache::trimToBudget()
     // M3: 热路径批量上限(4 批 × 8~32 块) —— 与 deferred 排水一致, 单次
     // free 的 trim 工作量有界; 超出预算的部分由 onIdle(帧边界)/flushAll
     // (线程退出)完成, 保留内存不超过触发阈值即渐进收敛.
-    const uint32_t MaxBatchesPerPass = static_cast<uint32_t>(
+    const auto MaxBatchesPerPass = static_cast<uint32_t>(
         ThreadCacheTrimHotPathMaxBatches);
-    for (uint32_t batch = 0; batch < MaxBatchesPerPass && CurrentBytes > TargetBytes; ++batch)
-    {
+    for (uint32_t batch = 0; batch < MaxBatchesPerPass && CurrentBytes > TargetBytes; ++batch) {
         bool Drained = false;
-        for (size_t offset = 0; offset < NumSizeClasses; ++offset)
-        {
-            const size_t index = (LastDrainClass + offset) % NumSizeClasses;
-            FreeList &List     = FreeLists[index];
-            if (List.isEmpty() || List.getCount() == 0)
-            {
+        for (size_t offset = 0; offset < NumSizeClasses; ++offset) {
+            const size_t Index = (LastDrainClass + offset) % NumSizeClasses;
+            FreeList &   List  = FreeLists[Index];
+            if (List.isEmpty() || List.getCount() == 0) {
                 continue;
             }
 
-            const size_t BlockSize   = classIndexToSize(static_cast<uint16_t>(index));
-            drainToCentral(
-                static_cast<uint16_t>(index),
-                BlockSize,
-                DrainChunk);
-            LastDrainClass = (index + 1) % NumSizeClasses;
+            const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(Index));
+            drainToCentral(static_cast<uint16_t>(Index), BlockSize, DrainChunk);
+            LastDrainClass = (Index + 1) % NumSizeClasses;
             Drained        = true;
             break;
         }
 
-        if (!Drained)
-        {
+        if (!Drained) {
             break;
         }
     }
 }
-
 }

@@ -434,6 +434,109 @@ size_t MemoryAllocatorEngine::prewarm(const std::vector<MemoryPrewarmRequest> &R
     return warmed;
 }
 
+namespace {
+// 解析预热目标: 空 Sizes = 全部 size class; 否则按 size -> class 去重.
+// 必须使用 callerClassIndexFor(镜像 buildLayout 的守卫/对齐语义), 而不是
+// sizeToClassIndex(裸尺寸): 守卫构建下实际分配的 class 含 header+前后守卫,
+// 用裸尺寸会预热到错误的 class, 运行期仍然 miss.
+std::array<bool, NumSizeClasses> resolveWarmupClasses(const AllocatorWarmupPlan &Plan) {
+    std::array<bool, NumSizeClasses> Selected{};
+    if (Plan.Sizes.empty()) {
+        Selected.fill(true);
+        return Selected;
+    }
+
+    for (const uint32_t Size: Plan.Sizes) {
+        AllocationDescriptor Descriptor;
+        Descriptor.Size      = Size;
+        Descriptor.Alignment = alignof(std::max_align_t);
+
+        const std::uint16_t ClassIndex = MemoryAllocatorEngine::callerClassIndexFor(Descriptor);
+        if (ClassIndex != InvalidSizeClass) {
+            Selected[ClassIndex] = true;
+        }
+    }
+    return Selected;
+}
+} // namespace
+
+AllocatorWarmupResult MemoryAllocatorEngine::warmup(const AllocatorWarmupPlan &Plan) {
+    AllocatorWarmupResult Result;
+
+    const std::array<bool, NumSizeClasses> Selected = resolveWarmupClasses(Plan);
+
+    // 1) 每个 (class, shard) 预创建 span: 把 mmap/commit/freelist 构建/页表注册
+    //    这些一次性成本前移到启动阶段; 之后任何线程的首次分配都不再触发建 span.
+    size_t RemainingBudget = Plan.MaxWarmupBytes;
+    for (std::uint16_t ClassIndex = 0; ClassIndex < NumSizeClasses; ++ClassIndex) {
+        if (!Selected[ClassIndex] || Plan.SpansPerShard == 0) {
+            continue;
+        }
+
+        const SizeClass Info      = CentralPool.getSizeClassInfo(ClassIndex);
+        const size_t    SpanBytes = static_cast<size_t>(Info.BlocksPerSpan) * Info.BlockSize;
+        const size_t    Created   = CentralPool.warmupClass(ClassIndex, Plan.SpansPerShard, RemainingBudget);
+        Result.SpansCreated += Created;
+        Result.BytesWarmed  += Created * SpanBytes;
+    }
+
+    // 2) dedicated 大对象: 分配/释放 1MB 若干次, 填充 region cache, 使运行期
+    //    大对象分配命中缓存(避免 reserve+commit/release 往返).
+    if (Plan.WarmDedicated) {
+        constexpr size_t WarmSize = 1024 * 1024;
+        AllocationDescriptor Descriptor;
+        Descriptor.Size      = WarmSize;
+        Descriptor.Alignment = alignof(std::max_align_t);
+
+        for (int Round = 0; Round < 4; ++Round) {
+            void* Ptr = allocateWithLifetime<AllocationLifetime::Default>(Descriptor);
+            if (!Ptr) {
+                break;
+            }
+            deallocateWithLifetime<AllocationLifetime::Default>(Ptr, Descriptor);
+            ++Result.DedicatedWarmed;
+        }
+    }
+
+    // 3) 当前线程缓存预填(worker 线程各自调用 warmupThreadCache()).
+    if (Plan.BlocksPerThreadCache > 0) {
+        const AllocatorWarmupResult Tls = warmupThreadCache(Plan);
+        Result.BlocksFilled += Tls.BlocksFilled;
+    }
+
+    flushQuarantine();
+    return Result;
+}
+
+AllocatorWarmupResult MemoryAllocatorEngine::warmupThreadCache(const AllocatorWarmupPlan &Plan) {
+    AllocatorWarmupResult Result;
+    if (Plan.BlocksPerThreadCache == 0) {
+        return Result;
+    }
+
+    const std::array<bool, NumSizeClasses> Selected = resolveWarmupClasses(Plan);
+    ThreadCache &Cache = ThreadCacheRegistry::self();
+
+    // 预填总量受线程缓存预算约束, 避免刚填满就被下一次释放 trim 掉.
+    size_t FilledBytes = 0;
+    for (std::uint16_t ClassIndex = 0; ClassIndex < NumSizeClasses; ++ClassIndex) {
+        if (!Selected[ClassIndex]) {
+            continue;
+        }
+
+        const size_t BlockSize = classIndexToSize(ClassIndex);
+        if (Config.ThreadCacheMaxBytes != 0 && FilledBytes + BlockSize > Config.ThreadCacheMaxBytes) {
+            break;
+        }
+
+        const std::uint32_t Filled = Cache.prefill(ClassIndex, Plan.BlocksPerThreadCache);
+        Result.BlocksFilled += Filled;
+        FilledBytes += static_cast<size_t>(Filled) * BlockSize;
+    }
+
+    return Result;
+}
+
 void MemoryAllocatorEngine::flushDeferredFrees() noexcept {
     flushQuarantine();
     ThreadCacheRegistry::onThreadIdle();

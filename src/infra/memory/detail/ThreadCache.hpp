@@ -65,6 +65,15 @@ public:
 
     void flushAll();
 
+    /**
+     * @brief 预热: 直接从中央池取块并全部压入本 size class 的 freelist.
+     * @param SizeClassIndex  uint16_t  目标 size-class 索引.
+     * @param Count           uint32_t  期望预填块数(受该类 MaxCount 截断).
+     * @usage 启动阶段由 warmup() 调用, 使首次分配即命中线程缓存.
+     * @return uint32_t  实际预填的块数.
+     */
+    [[nodiscard]] uint32_t prefill(uint16_t SizeClassIndex, uint32_t Count);
+
     [[nodiscard]] size_t getCurrentBytes() const noexcept {
         return CurrentBytes;
     }

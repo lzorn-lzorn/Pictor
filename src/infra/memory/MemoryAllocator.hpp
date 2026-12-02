@@ -436,6 +436,39 @@ public:
     }
 
     /**
+     * @brief 运行时预热(启动期慢初始化, 换取运行期零冷启动).
+     * @param
+     *     - Plan  const AllocatorWarmupPlan&  预热计划.
+     * @usage
+     *     - 引擎启动阶段调用一次: 按 shard 预创建 span(消除运行期首次分配该
+     *       class 时的 mmap/commit/freelist 构建/页表注册), 预填当前线程缓存,
+     *       并可预热 dedicated 大对象 region cache.
+     *     - 多线程引擎: 主线程调用本函数完成全局结构预热, 每个 worker 线程
+     *       启动时各自调用 warmupThreadCache() 预填自己的 TLS 缓存.
+     *     - 初始化可以很慢(毫秒~百毫秒级), 但之后运行期不再有 span 创建、
+     *       mmap/mprotect、页表注册等一次性开销.
+     * @return
+     *     - AllocatorWarmupResult  实际预热统计(span 数/预填块数/字节数).
+     */
+    [[nodiscard]] static AllocatorWarmupResult warmup(const AllocatorWarmupPlan &Plan) {
+        return mem::MemoryAllocatorEngine::self().warmup(Plan);
+    }
+
+    /**
+     * @brief 仅预热当前线程缓存(供 worker 线程启动时调用).
+     * @param
+     *     - Plan  const AllocatorWarmupPlan&  预热计划(仅使用 Sizes/BlocksPerThreadCache).
+     * @usage
+     *     - 全局 span 预热由主线程 warmup() 完成; 本函数只填充当前线程的 TLS
+     *       freelist, 使该线程首次分配即命中.
+     * @return
+     *     - AllocatorWarmupResult  实际预填统计.
+     */
+    [[nodiscard]] static AllocatorWarmupResult warmupThreadCache(const AllocatorWarmupPlan &Plan) {
+        return mem::MemoryAllocatorEngine::self().warmupThreadCache(Plan);
+    }
+
+    /**
      * @brief 读取对诊断面板有用的运行时分配器计数器.
      * @param
      *     - none

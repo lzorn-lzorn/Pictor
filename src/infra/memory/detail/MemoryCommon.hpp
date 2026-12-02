@@ -348,6 +348,36 @@ struct MemoryPrewarmRequest {
     AllocationLifetime Lifetime       = AllocationLifetime::Transient;
 };
 
+/**
+ * @brief 运行时预热计划: 用启动期"慢初始化"换取运行期"零冷启动".
+ * @note 与 prewarm() 的差别:
+ *       * prewarm() 只在调用线程所属 shard 上物化 span, 并填充当前线程缓存;
+ *       * warmup() 可按 shard 预创建 span(覆盖所有 worker 线程的首次分配),
+ *         预填当前线程缓存, 并可预热 dedicated 大对象 region cache.
+ *       冷启动的主要成本是: 64MB region reserve + span 页 commit + span 内
+ *       逐块 freelist 构建 + 页表注册, 全部发生在"某 class 首次分配"时.
+ *       预热即把这些一次性成本前移到启动阶段.
+ */
+struct AllocatorWarmupPlan {
+    // 要预热的小对象尺寸(字节, 按 size class 向上取整); 空 = 全部 size class.
+    std::vector<uint32_t> Sizes;
+    // 每个活跃 shard 上为该 class 预创建的 span 数; 0 = 不预创建.
+    uint32_t SpansPerShard = 1;
+    // 预创建 span 的总字节预算(0 = 不限制). 超预算即停止创建.
+    size_t MaxWarmupBytes = 0;
+    // 当前线程每个 class 预填到线程缓存的块数; 0 = 不填充.
+    uint32_t BlocksPerThreadCache = 0;
+    // 预热 dedicated 大对象路径(分配/释放 1MB 填充 region cache).
+    bool WarmDedicated = false;
+};
+
+struct AllocatorWarmupResult {
+    size_t SpansCreated    = 0; // 预创建的 span 数.
+    size_t BlocksFilled    = 0; // 预填进当前线程缓存的块数.
+    size_t DedicatedWarmed = 0; // 预热 dedicated 路径的 region 次数.
+    size_t BytesWarmed     = 0; // 预创建 span 的总字节数.
+};
+
 struct AllocationLayout {
     size_t RequestedSize      = 0;
     size_t RequestedAlignment = alignof(std::max_align_t);

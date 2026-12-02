@@ -341,6 +341,86 @@ PICTOR_TEST_CASE(MemoryPrewarmReturnsRequestedCount)
     PICTOR_CHECK_EQ(AllocatorFacade::prewarm({Empty}), std::size_t{0});
 }
 
+// ---------------------------------------------------------------- 预热(warmup)
+// 验证"启动期慢初始化 → 运行期零冷启动": 预热后同一 class 的首次分配即命中
+// 线程缓存, 不再触发中央池取块(也就没有建 span/mmap/页表注册的开销).
+
+PICTOR_TEST_CASE(MemoryWarmupEliminatesColdCentralFetch)
+{
+    // 先冲刷当前线程缓存, 使 prefill 一定能填进去(不受此前用例残留影响).
+    AllocatorFacade::flushCurrentThreadCache();
+
+    AllocatorWarmupPlan Plan;
+    Plan.Sizes                = {64, 4096};
+    Plan.SpansPerShard        = 1;
+    Plan.MaxWarmupBytes       = 64 * 1024 * 1024;
+    Plan.BlocksPerThreadCache = 32;
+
+    const AllocatorWarmupResult Warm = AllocatorFacade::warmup(Plan);
+    // 首次预热会创建 span; 若此前已预热过(如 --repeat)则只剩预填, 属预期.
+    PICTOR_CHECK(Warm.SpansCreated > 0 || Warm.BlocksFilled > 0);
+    PICTOR_CHECK(Warm.BlocksFilled > 0);
+
+    // 绑定统计观察者后, 稳态复用循环应零 CentralFetch(预热块全部命中).
+    MemoryStatisticsObserver Stats;
+    AllocatorFacade::bindMemoryStatisticsObserver(Stats);
+    const MemoryStatisticsSnapshot Before = Stats.getSnapshot();
+
+    // @note 循环次数必须小于预填块数: 守卫+UAF 构建下 free 会进入 quarantine
+    //       (而不是回 freelist), 循环过多次会把预填块耗尽, 届时 fetch 属预期.
+    for (int Round = 0; Round < 16; ++Round)
+    {
+        void* Ptr = AllocatorFacade::allocate(64, 16);
+        PICTOR_CHECK(Ptr != nullptr);
+        if (Ptr)
+        {
+            AllocatorFacade::deallocate(Ptr, 64, 16);
+        }
+    }
+
+    const MemoryStatisticsSnapshot AfterWarm = Stats.getSnapshot();
+    PICTOR_CHECK_EQ(AfterWarm.CentralFetchCount - Before.CentralFetchCount, std::uint64_t{0});
+
+    // 对照组: 冲刷线程缓存后再分配同一 class, 必然重新走中央池取块,
+    // 证明上面的 0 是"真的命中", 而不是统计不到.
+    AllocatorFacade::flushCurrentThreadCache();
+    const MemoryStatisticsSnapshot BeforeCold = Stats.getSnapshot();
+    void* Cold = AllocatorFacade::allocate(64, 16);
+    PICTOR_CHECK(Cold != nullptr);
+    const MemoryStatisticsSnapshot AfterCold = Stats.getSnapshot();
+    PICTOR_CHECK_GT(AfterCold.CentralFetchCount - BeforeCold.CentralFetchCount, std::uint64_t{0});
+
+    if (Cold)
+    {
+        AllocatorFacade::deallocate(Cold, 64, 16);
+    }
+    PICTOR_CHECK(AllocatorFacade::unbindObserver(Stats));
+}
+
+PICTOR_TEST_CASE(MemoryWarmupIsIdempotentAndBounded)
+{
+    AllocatorWarmupPlan Plan;
+    Plan.Sizes                = {512};
+    Plan.SpansPerShard        = 2;
+    Plan.BlocksPerThreadCache = 8;
+
+    const AllocatorWarmupResult First = AllocatorFacade::warmup(Plan);
+    const AllocatorWarmupResult Second = AllocatorFacade::warmup(Plan);
+    // 重复调用不再叠加预填(幂等): 第二次的 BlocksFilled 为 0.
+    PICTOR_CHECK_EQ(Second.BlocksFilled, std::size_t{0});
+    // 两次调用的 span 创建数量一致(第二次不再新建).
+    PICTOR_CHECK_EQ(Second.SpansCreated, std::size_t{0});
+    PICTOR_CHECK(First.SpansCreated >= Second.SpansCreated);
+
+    // 预算为 0 表示不限制; 给一个极小预算时不应创建任何 span.
+    AllocatorWarmupPlan Tiny;
+    Tiny.Sizes            = {65536};
+    Tiny.SpansPerShard    = 1;
+    Tiny.MaxWarmupBytes   = 1;
+    const AllocatorWarmupResult Bounded = AllocatorFacade::warmup(Tiny);
+    PICTOR_CHECK_EQ(Bounded.SpansCreated, std::size_t{0});
+}
+
 // ---------------------------------------------------------------- 内部系统封装
 
 PICTOR_TEST_CASE(MemoryThreadCacheWrappers)

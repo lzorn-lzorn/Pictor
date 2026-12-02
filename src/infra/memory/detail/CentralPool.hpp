@@ -136,18 +136,13 @@ public:
 
     /**
      * @brief 从某个 Size class 取一批 Block 到线程本地缓存.
-     * @param
-     *     - SizeClassIndex  uint16_t  目标 Size-class 索引.
-     *     - OutBlocks       void**    调用方提供的输出 Block 数组.
-     *     - MaxBlocks       uint32_t  要获取的最大 Block 数量.
-     * @usage
-     *     - 在 ThreadCache 未命中时调用，以摊薄同步开销.
-     * @return
-     *     - uint32_t  返回的 Block 数量.
+     * @param SizeClassIndex  uint16_t  目标 Size-class 索引.
+     * @param OutBlocks       void**    调用方提供的输出 Block 数组.
+     * @param MaxBlocks       uint32_t  要获取的最大 Block 数量.
+     * @usage 在 ThreadCache 未命中时调用，以摊薄同步开销.
+     * @return uint32_t  返回的 Block 数量.
      */
-    [[nodiscard]] uint32_t fetchBatch(uint16_t  SizeClassIndex,
-                                      void**    OutBlocks,
-                                      uint32_t  MaxBlocks);
+    [[nodiscard]] uint32_t fetchBatch(uint16_t  SizeClassIndex, void** OutBlocks, uint32_t MaxBlocks);
 
     /**
      * @brief 将一条链式 Block 批归还给某个中央 Size class.
@@ -198,6 +193,16 @@ public:
     }
 
     [[nodiscard]] PageToSpanPoolStats getPageToSpanPoolStats();
+
+    /**
+     * @brief 预热: 为指定 size class 在每个活跃 shard 上预创建 span.
+     * @param ClassIndex      uint16_t  目标 size-class 索引.
+     * @param SpansPerShard   uint32_t  每个 shard 预创建的 span 数.
+     * @param RemainingBudget size_t&   预创建 span 的字节预算(0 = 不限制), 按 span 字节扣减.
+     * @usage 启动阶段由 warmup() 调用, 把"首分配建 span"的 mmap/commit/页表注册成本前移.
+     * @return size_t  实际创建的 span 数.
+     */
+    [[nodiscard]] size_t warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, size_t &RemainingBudget);
 
 private:
     static constexpr size_t SpanPoolChunkSize = CentralPoolSpanPoolChunkSize;
