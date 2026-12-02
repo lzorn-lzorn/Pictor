@@ -13,6 +13,7 @@ add_library(InfraMemory STATIC
     detail/MemSpan.cpp
     detail/MemoryVisibility.cpp
     detail/MetadataBudget.cpp
+    detail/ScratchAllocator.cpp
 )
 
 # 用引擎分配器替换全局 operator new/delete(含对齐与 nothrow 变体)。
