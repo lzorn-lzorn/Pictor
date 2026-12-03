@@ -42,7 +42,7 @@ public:
         uint16_t        InSizeClassIndex,
         uint16_t        InBucketShardIndex,
         std::byte*      InSpanBase,
-        const PageSpan &InBackingSpan) noexcept;
+        PageSpan const& InBackingSpan) noexcept;
 
     [[nodiscard]] void *popBlock() noexcept;
 

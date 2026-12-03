@@ -140,21 +140,17 @@ public:
      * @param SizeClassIndex  uint16_t  目标 Size-class 索引.
      * @param OutBlocks       void**    调用方提供的输出 Block 数组.
      * @param MaxBlocks       uint32_t  要获取的最大 Block 数量.
-     * @usage 在 ThreadCache 未命中时调用，以摊薄同步开销.
+     * @calltime 在 ThreadCache 未命中时调用，以摊薄同步开销.
      * @return uint32_t  返回的 Block 数量.
      */
     [[nodiscard]] uint32_t fetchBatch(uint16_t  SizeClassIndex, void** OutBlocks, uint32_t MaxBlocks);
 
     /**
      * @brief 将一条链式 Block 批归还给某个中央 Size class.
-     * @param
-     *     - SizeClassIndex  uint16_t  目标 Size-class 索引.
-     *     - Head            void*     侵入式单链表头指针.
-     *     - Count           uint32_t  链中 Block 的数量.
-     * @usage
-     *     - 当本地 freelist 超过目标容量时由 ThreadCache 调用.
-     * @return
-     *     - void
+     * @param SizeClassIndex  uint16_t  目标 Size-class 索引.
+     * @param Head            void*     侵入式单链表头指针.
+     * @param Count           uint32_t  链中 Block 的数量.
+     * @calltime 当本地 freelist 超过目标容量时由 ThreadCache 调用.
      */
     void returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Count);
 
@@ -164,30 +160,22 @@ public:
     *       结果仅描述查询时的映射，不证明块仍外借，也不延长其生命周期.
      */
     struct BlockProbe {
-        bool          Valid          = false;
-        std::uint16_t SizeClassIndex = InvalidSizeClass;
-        std::uint32_t BlockSize      = 0;
-        std::byte*    RawPtr         = nullptr;
-        std::size_t   UserOffset     = 0;
+        bool       Valid          = false;
+        uint16_t   SizeClassIndex = InvalidSizeClass;
+        uint32_t   BlockSize      = 0;
+        std::byte* RawPtr         = nullptr;
+        size_t     UserOffset     = 0;
     };
 
     /**
      * @brief 通过页映射反查指针所属 span，返回真实 size class 与块地址.
-     * @usage
-     *     - 释放路径校验/纠正调用方传入的 size.
-     * @return
-     *     - BlockProbe  Valid=false 表示指针不属于任何存活小对象 span.
+     * @return BlockProbe  Valid=false 表示指针不属于任何存活小对象 span.
      */
     [[nodiscard]] BlockProbe probeBlock(const void* Ptr) const noexcept;
 
     /**
      * @brief 读取不可变的 Size-class 元数据.
-     * @param
-     *     - ClassIndex  uint16_t  Size-class 索引.
-     * @usage
-     *     - 由 ThreadCache 与分配器布局阶段使用.
-     * @return
-     *     - SizeClass  该类的元数据，或零初始化的回退值.
+     * @param ClassIndex  uint16_t  Size-class 索引.
      */
     [[nodiscard]] SizeClass getSizeClassInfo(const uint16_t ClassIndex) const noexcept {
         return ClassIndex < NumSizeClasses ? Classes[ClassIndex] : SizeClass{};

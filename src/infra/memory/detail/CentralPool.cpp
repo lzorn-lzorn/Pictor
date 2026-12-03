@@ -22,42 +22,42 @@ CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator)
 uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint32_t MaxBlocks) {
     INFRA_MEM_BENCH_SCOPE_SC(EMemoryBenchPoint::CentralPoolFetchBatch, SizeClassIndex);
 
-    if (SizeClassIndex >= NumSizeClasses || !OutBlocks || MaxBlocks == 0) {
+    if (SizeClassIndex >= NumSizeClasses || !OutBlocks || MaxBlocks == 0) [[unlikely]] {
         return 0;
     }
 
-    const size_t          shardIndex = getThreadShardIndex();
-    SizeClassBucketShard &Shard      = Buckets[SizeClassIndex].Shards[shardIndex];
+    const size_t shardIndex                                            = getThreadShardIndex();
+    auto &       [ShardLock, PartialSpans, EmptySpans, EmptySpanCount] = Buckets[SizeClassIndex].Shards[shardIndex];
 
     // -------- 快路径：本 shard 已有 partial/empty span, 锁内弹块（无 syscall） --------
-    MemSpan* SpanObj   = nullptr;
     uint32_t Allocated = 0;
     {
-        std::lock_guard Lock(Shard.Lock);
+        MemSpan*        SpanObj   = nullptr;
+        std::lock_guard Lock(ShardLock);
 
-        SpanObj = Shard.PartialSpans;
+        SpanObj = PartialSpans;
         if (!SpanObj) {
-            SpanObj = Shard.EmptySpans;
+            SpanObj = EmptySpans;
         }
 
         if (SpanObj) {
             if (SpanObj->isInEmptyList()) {
-                removeSpan(Shard.EmptySpans, SpanObj);
+                removeSpan(EmptySpans, SpanObj);
                 SpanObj->setEmpty(false);
-                if (Shard.EmptySpanCount > 0) {
-                    --Shard.EmptySpanCount;
+                if (EmptySpanCount > 0) {
+                    --EmptySpanCount;
                 }
             }
 
             if (!SpanObj->isInPartialList()) {
-                insertSpan(Shard.PartialSpans, SpanObj);
+                insertSpan(PartialSpans, SpanObj);
                 SpanObj->setPartial(true);
             }
 
             Allocated = popBlocksFromSpan(*SpanObj, OutBlocks, MaxBlocks);
 
             if (SpanObj->isFull() && SpanObj->isInPartialList()) {
-                removeSpan(Shard.PartialSpans, SpanObj);
+                removeSpan(PartialSpans, SpanObj);
                 SpanObj->setPartial(false);
             }
         }
@@ -76,19 +76,19 @@ uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint
     // -------- 慢路径 2：锁外创建新 span（页获取/提交/元数据/页映射注册均为慢操作,
     // 不得持有 class shard 自旋锁） --------
     MemSpan* NewSpan = createSpanForClass(SizeClassIndex, static_cast<uint16_t>(shardIndex));
-    if (!NewSpan) {
+    if (!NewSpan) [[unlikely]] {
         return 0;
     }
 
     {
-        std::lock_guard Lock(Shard.Lock);
-        insertSpan(Shard.PartialSpans, NewSpan);
+        std::lock_guard Lock(ShardLock);
+        insertSpan(PartialSpans, NewSpan);
         NewSpan->setPartial(true);
 
         Allocated = popBlocksFromSpan(*NewSpan, OutBlocks, MaxBlocks);
 
         if (NewSpan->isFull() && NewSpan->isInPartialList()) {
-            removeSpan(Shard.PartialSpans, NewSpan);
+            removeSpan(PartialSpans, NewSpan);
             NewSpan->setPartial(false);
         }
     }
@@ -113,10 +113,10 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
         uint16_t ShardIndex = 0;
     };
 
-    std::array<SpanBatch, MaxReturnBatchGroups> Batches{};
+    std::array<SpanBatch, MaxReturnBatchGroups> Batches    = {};
     size_t                                      BatchCount = 0;
 
-    auto FindBatch = [&](MemSpan* SpanObj) -> SpanBatch * {
+    auto FindBatch = [&](MemSpan const* SpanObj) -> SpanBatch * {
         for (size_t i = 0; i < BatchCount; ++i) {
             if (Batches[i].SpanObj == SpanObj) {
                 return &Batches[i];
@@ -133,8 +133,8 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
             return;
         }
 
-        SizeClassBucketShard &    Shard = Bucket.Shards[normalizeShardIndex(SpanObj->getBucketShardIndex())];
-        std::lock_guard<SpinLock> Lock(Shard.Lock);
+        SizeClassBucketShard &Shard = Bucket.Shards[normalizeShardIndex(SpanObj->getBucketShardIndex())];
+        std::lock_guard       Lock(Shard.Lock);
         applyReturnedBatchLocked(Shard, *SpanObj, Block, Block, 1);
         DeferredReleased = trimEmptySpansLocked(Shard, SpanObj->getBytes(), DeferredReleased);
     };
@@ -171,20 +171,19 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
             Batch->Tail = Current;
         }
         ++Batch->Count;
-
         Current = Next;
     }
 
     for (size_t i = 0; i < BatchCount; ++i) {
-        SpanBatch &Batch = Batches[i];
-        if (!Batch.SpanObj || Batch.Count == 0) {
+        auto const&[SpanObj, _, Tail, _, ShardIndex] = Batches[i];
+        if (!SpanObj || Count == 0) {
             continue;
         }
 
-        SizeClassBucketShard &    Shard = Bucket.Shards[normalizeShardIndex(Batch.ShardIndex)];
-        std::lock_guard<SpinLock> Lock(Shard.Lock);
-        applyReturnedBatchLocked(Shard, *Batch.SpanObj, Batch.Head, Batch.Tail, Batch.Count);
-        DeferredReleased = trimEmptySpansLocked(Shard, Batch.SpanObj->getBytes(), DeferredReleased);
+        SizeClassBucketShard &    Shard = Bucket.Shards[normalizeShardIndex(ShardIndex)];
+        std::lock_guard Lock(Shard.Lock);
+        applyReturnedBatchLocked(Shard, *SpanObj, Head, Tail, Count);
+        DeferredReleased = trimEmptySpansLocked(Shard, SpanObj->getBytes(), DeferredReleased);
     }
 
     // 锁外完成空 span 的页映射反注册与页归还（syscall 不进自旋锁）
@@ -272,7 +271,7 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
 
         size_t Existing = 0;
         {
-            std::lock_guard<SpinLock> Lock(Shard.Lock);
+            std::lock_guard Lock(Shard.Lock);
             for (MemSpan *It = Shard.PartialSpans; It; It = It->Next) {
                 ++Existing;
             }
@@ -294,7 +293,7 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
             }
 
             {
-                std::lock_guard<SpinLock> Lock(Shard.Lock);
+                std::lock_guard Lock(Shard.Lock);
                 insertSpan(Shard.PartialSpans, SpanObj);
                 SpanObj->setPartial(true);
             }
@@ -309,17 +308,15 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
     return Created;
 }
 
-MemSpan *CentralPool::createSpanForClass(
-    uint16_t ClassIndex,
-    uint16_t ShardIndex) {
+MemSpan *CentralPool::createSpanForClass(uint16_t ClassIndex, uint16_t ShardIndex) {
     const SizeClass Info     = Classes[ClassIndex];
     PageSpan        PageSpan = PageAllocator->acquireSpan(Info.PagesPerSpan);
-    if (!PageSpan.isValid()) {
+    if (!PageSpan.isValid()) [[unlikely]] {
         return nullptr;
     }
 
     MemSpan* SpanRawPtr = acquireSpanObject(ClassIndex);
-    if (!SpanRawPtr) {
+    if (!SpanRawPtr) [[unlikely]] {
         PageAllocator->releaseSpan(PageSpan);
         return nullptr;
     }

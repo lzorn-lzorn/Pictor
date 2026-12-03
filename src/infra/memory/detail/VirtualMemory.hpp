@@ -28,22 +28,20 @@ namespace infra::mem
  */
 struct VirtualRegion
 {
-    std::byte *Base      = nullptr; // 区间起始地址
-    size_t ReservedSize  = 0;       // 已 reserve 的总大小
-    // @note 等于 ReservedSize 表示已知整块可访问；否则未知，不是物理用量。
-    //       不相交区间可并发操作；重叠区间及 release 必须由调用方同步。
-    std::atomic<size_t> CommittedSize{0};
-    size_t PageSize      = 0;       // 该区间使用的页大小
-    int32_t NumaNode     = -1;      // NUMA 偏好
-    bool HugePage        = false;   // 是否使用大页
+    std::byte*          Base          = nullptr; // 区间起始地址
+    size_t              ReservedSize  = 0;       // 已 reserve 的总大小
+    size_t              PageSize      = 0;     // 该区间使用的页大小
+    std::atomic<size_t> CommittedSize = 0;
+    int32_t             NumaNode      = -1;    // NUMA 偏好
+    bool                HugePage      = false; // 是否使用大页
 
     VirtualRegion() = default;
 
-    VirtualRegion(const VirtualRegion &Other) noexcept {
+    VirtualRegion(VirtualRegion const &Other) noexcept {
         copyFrom(Other);
     }
 
-    VirtualRegion &operator=(const VirtualRegion &Other) noexcept {
+    VirtualRegion &operator=(VirtualRegion const &Other) noexcept {
         if (this != &Other) {
             copyFrom(Other);
         }
@@ -73,11 +71,11 @@ private:
  */
 struct PageSpan
 {
-    std::byte *Base             = nullptr;
-    size_t PageCount            = 0;
-    size_t PageSize             = 0;
-    void *OwnerRegion           = nullptr;
-    std::uint64_t OwnerRegionId = 0;
+    std::byte* Base          = nullptr;
+    size_t     PageCount     = 0;
+    size_t     PageSize      = 0;
+    void*      OwnerRegion   = nullptr;
+    uint64_t   OwnerRegionId = 0;
 
     [[nodiscard]] bool isValid() const noexcept {
         return Base != nullptr && PageCount > 0 && PageSize > 0;
@@ -109,8 +107,6 @@ public:
     /**
     * @brief 非空参数开启有界事件采集；不保留总线指针，不同步调用观察者。
     * @note 消费方在分配器锁外拉取事件；队列满或竞争时丢弃并计数。
-     * @return
-     *     - void
      */
     static void bindEventBus(const MemoryEventBus *Bus) noexcept;
 

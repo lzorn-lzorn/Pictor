@@ -10,39 +10,43 @@
 namespace infra::mem{
 /**
  * @brief 页分配器：从 VirtualMemory 切出连续的 PageSpan，并按线程哈希分片。
- * @note 每个 shard 独立维护 Region 链表、RegionIndex 与 FreeSpanCache，降低页级竞争。
+ * @note 每个 shard 独立维护 Region 链表, RegionIndex 与 FreeSpanCache，降低页级竞争。
  */
 class PageAllocator {
-    static constexpr size_t        MaxShardCount      = PageAllocatorMaxShardCount;
-    static constexpr std::uint32_t DecommitSampleMask = PageAllocatorDecommitSampleMask;
+    static constexpr size_t   MaxShardCount      = PageAllocatorMaxShardCount;
+    static constexpr uint32_t DecommitSampleMask = PageAllocatorDecommitSampleMask;
 
+    /**
+     * @notice: 一个 VirtualRegion 的分配控制块(control block), 其负责将这块地址空间怎么按页切
+     * 的全部可变状态(bump 游标 + 空闲页集合), 身份, 外借计数器和元数据预算句柄打包成一个对象
+     */
     struct RegionCursor {
-        VirtualRegion Region;
-        uint64_t      RegionId      = 0;
-        size_t        ReservedPages = 0;
-        size_t        NextPage      = 0;
-        // 该 region 内空闲 span 集合, 按偏移升序; 释放时与相邻空闲 span 合并
-        // (coalesce), 获取时对更大 span 做头部拆分 (split)。
+        VirtualRegion       Region;
+        uint64_t            RegionId         = 0;
+        size_t              ReservedPages    = 0;
+        size_t              NextPage         = 0;
+        RegionCursor*       Next             = nullptr;
+        std::atomic<size_t> OutstandingSpans = 0; // 当前外借的 span 数
+        MetadataChunk       CursorMemory     = {};
+        // 该 region 内空闲 span 集合, 按偏移升序; 释放时与相邻空闲 span 合并(coalesce). 获取时对更大 span 做头部拆分 (split)
         std::vector<PageSpan, MetadataAllocator<PageSpan, EMetadataCategory::RegionCursor>> FreeSpans;
-        RegionCursor*                                        Next = nullptr;
-        // P4: 当前外借的 span 数(0 且 FreeSpans 覆盖整 region 时可整块回收);
-        //     与独占 region 句柄(整块回收时归还元数据预算).
-        std::atomic<size_t> OutstandingSpans{0};
-        MetadataChunk       CursorMemory{};
     };
 
     // RadixTreeMap 配置：L0=8,L1=8,L2=8 -> 24 位键空间(1600w)
-    // 池容量：每 shard 最多 ~16 个 L1 节点、32 个 L2 节点
+    // 池容量：每 shard 最多 ~16 个 L1 节点, 32 个 L2 节点
     using RegionIndexType = RadixTreeMap<std::uint64_t, RegionCursor *, 0, 8, 8, 8, 16, 32>;
 
+    /**
+     * @notice: Shard 是 PageAllocator 全局状态的一份独立副本, 即将 同一个逻辑分配器的可竞争状态
+     * (例如: region 链, 空闲 span, 索引, bump 缓存, 采样计数器) 按线程哈希切成 N 份,每份自带一
+     * 把锁,线程各用各的, 从而把页级分配/释放的锁竞争降到约 1/N
+     */
     struct Shard {
         SpinLock        Mutex;
         RegionCursor*   RegionsHead = nullptr;
         RegionIndexType RegionIndex;
         uint64_t        NextRegionId    = 1;
-        std::uint32_t   DecommitCounter = 0;
-        // 上次成功 bump 的 cursor 缓存: 多 region shard 上避免每次分配
-        // 都线性扫描 Region 链表(仅在锁内读写).
+        uint32_t        DecommitCounter = 0;
         RegionCursor*   LastBumpCursor = nullptr;
     };
 
@@ -94,7 +98,7 @@ public:
      *       decommit + 放弃合并, 绝不穿透分配器 noexcept 释放链.
      * @return void
      */
-    void releaseSpan(const PageSpan &Span) noexcept;
+    void releaseSpan(PageSpan const& Span) noexcept;
 
 private:
     [[nodiscard]] static double toUsageRatio(size_t Used, size_t Capacity) noexcept;
@@ -129,7 +133,7 @@ private:
     size_t          PageSize         = 0;
     size_t          ActiveShardCount = 0;
     Shard*          Shards           = nullptr;
-    MetadataChunk   ShardsMemory{};  // Shard[] 数组的元数据预算句柄(析构时归还)
+    MetadataChunk   ShardsMemory     = {};  // Shard[] 数组的元数据预算句柄(析构时归还)
 };
 };
 
