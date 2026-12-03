@@ -6,19 +6,26 @@ namespace infra::mem {
 namespace {
 constexpr auto Relaxed = std::memory_order_relaxed;
 struct AtomicTotals {
-    std::atomic<uint64_t> Count{0}, Bytes{0};
+    std::atomic<uint64_t> Count = 0;
+    std::atomic<uint64_t> Bytes = 0;
     VirtualMemory::OperationTotals snapshot() const noexcept {
-        return {Count.load(Relaxed), Bytes.load(Relaxed)};
+        return {
+            .Count = Count.load(Relaxed),
+            .Bytes = Bytes.load(Relaxed)
+        };
     }
 };
-AtomicTotals Reserves, Commits, Decommits, Releases;
-std::atomic<uint64_t> LiveReserved{0}, Dropped{0};
-std::atomic<bool> CollectEvents{false};
-std::atomic_flag QueueLock = ATOMIC_FLAG_INIT;
-constexpr size_t Capacity = 1024;
+AtomicTotals          Reserves, Commits, Decommits, Releases;
+std::atomic<uint64_t> LiveReserved  = 0;
+std::atomic<uint64_t> Dropped       = 0;
+std::atomic<bool>     CollectEvents = false;
+std::atomic_flag      QueueLock     = ATOMIC_FLAG_INIT;
+constexpr size_t      Capacity      = 1024;
+
 struct EventQueue {
-    MemoryEvent Events[Capacity]{};
-    size_t Head = 0, Size = 0;
+    MemoryEvent Events[Capacity] = {};
+    size_t      Head             = 0;
+    size_t      Size             = 0;
 };
 EventQueue& queue() noexcept {
     static EventQueue Queue;
@@ -26,14 +33,18 @@ EventQueue& queue() noexcept {
 }
 
 size_t rounded(size_t Bytes, size_t Page) noexcept {
-    if (!Bytes || !Page) return 0;
+    if (!Bytes || !Page) [[unlikely]] {
+        return 0;
+    }
     const size_t Padding = (Page - Bytes % Page) % Page;
     return Bytes > std::numeric_limits<size_t>::max() - Padding ? 0 : Bytes + Padding;
 }
 
 size_t rangeSize(const VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept {
     if (!Region.isValid() || !Region.PageSize || Offset % Region.PageSize ||
-        Offset >= Region.ReservedSize || Bytes > Region.ReservedSize - Offset) return 0;
+        Offset >= Region.ReservedSize || Bytes > Region.ReservedSize - Offset) [[unlikely]] {
+        return 0;
+    }
     const size_t Length = rounded(Bytes, Region.PageSize);
     return Length <= Region.ReservedSize - Offset ? Length : 0;
 }
@@ -68,8 +79,14 @@ size_t VirtualMemory::getHugePageSize() noexcept {
 }
 
 VirtualMemory::Statistics VirtualMemory::getStatistics() noexcept {
-    return {Reserves.snapshot(), Commits.snapshot(), Decommits.snapshot(), Releases.snapshot(),
-            LiveReserved.load(Relaxed), Dropped.load(Relaxed)};
+    return {
+        .Reserve           = Reserves.snapshot(),
+        .Commit            = Commits.snapshot(),
+        .Decommit          = Decommits.snapshot(),
+        .Release           = Releases.snapshot(),
+        .LiveReservedBytes = LiveReserved.load(Relaxed),
+        .DroppedEvents     = Dropped.load(Relaxed)
+    };
 }
 
 void VirtualMemory::bindEventBus(const MemoryEventBus* Bus) noexcept {
@@ -77,13 +94,15 @@ void VirtualMemory::bindEventBus(const MemoryEventBus* Bus) noexcept {
 }
 
 bool VirtualMemory::tryPopBackendEvent(MemoryEvent& Event) noexcept {
-    if (QueueLock.test_and_set(std::memory_order_acquire)) return false;
-    auto& Queue = queue();
-    const bool Found = Queue.Size != 0;
+    if (QueueLock.test_and_set(std::memory_order_acquire)) {
+        return false;
+    }
+    auto& [Events, Head, Size] = queue();
+    const bool Found = Size != 0;
     if (Found) {
-        Event = Queue.Events[Queue.Head];
-        Queue.Head = (Queue.Head + 1) % Capacity;
-        --Queue.Size;
+        Event = Events[Head];
+        Head = (Head + 1) % Capacity;
+        --Size;
     }
     QueueLock.clear(std::memory_order_release);
     return Found;
@@ -105,9 +124,8 @@ void VirtualMemory::emitBackendEvent(MemoryEventType Type, void* Base, size_t By
         Dropped.fetch_add(1, Relaxed);
         return;
     }
-    auto& Queue = queue();
-    if (Queue.Size < Capacity) {
-        auto& Event = Queue.Events[(Queue.Head + Queue.Size++) % Capacity];
+    if (auto&[Events, Head, Size] = queue(); Size < Capacity) {
+        auto& Event = Events[(Head + Size++) % Capacity];
         Event.Type = Type;
         Event.UserPtr = Base;
         Event.Size = Bytes;
@@ -123,7 +141,9 @@ void VirtualMemory::emitBackendEvent(MemoryEventType Type, void* Base, size_t By
 VirtualRegion VirtualMemory::map(size_t Bytes, bool Committed, bool Huge, int32_t Node) noexcept {
     const size_t Page = Huge ? getHugePageSize() : getSystemPageSize();
     const size_t Length = rounded(Bytes, Page);
-    if (!Length) return {};
+    if (!Length)[[unlikely]] {
+        return {};
+    }
 #if defined(_WIN32)
     const DWORD Flags = MEM_RESERVE | (Committed ? MEM_COMMIT : 0) | (Huge ? MEM_LARGE_PAGES : 0);
     void* Base = allocateWindows(nullptr, Length, Flags, PAGE_READWRITE, Node);
@@ -148,7 +168,9 @@ VirtualRegion VirtualMemory::map(size_t Bytes, bool Committed, bool Huge, int32_
 #endif
     Region.CommittedSize.store(Committed ? Length : 0, Relaxed);
     emitBackendEvent(MemoryEventType::Reserve, Base, Length);
-    if (Committed) emitBackendEvent(MemoryEventType::Commit, Base, Length);
+    if (Committed) {
+        emitBackendEvent(MemoryEventType::Commit, Base, Length);
+    }
     return Region;
 }
 
@@ -166,23 +188,35 @@ VirtualRegion VirtualMemory::reserveAndCommit(size_t Bytes, bool Huge, int32_t N
 
 bool VirtualMemory::commit(VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept {
     const size_t Length = rangeSize(Region, Offset, Bytes);
-    if (!Length) return false;
-    const bool Whole = Offset == 0 && Length == Region.ReservedSize;
-    if (Region.HugePage) return Whole;
+    if (!Length) [[unlikely]] {
+        return false;
+    }
+    const bool IsWhole = Offset == 0 && Length == Region.ReservedSize;
+    if (Region.HugePage) {
+        return IsWhole;
+    }
     auto* Start = Region.Base + Offset;
 #if defined(_WIN32)
-    if (!::VirtualAlloc(Start, Length, MEM_COMMIT, PAGE_READWRITE)) return false;
+    if (!::VirtualAlloc(Start, Length, MEM_COMMIT, PAGE_READWRITE)) {
+        return false;
+    }
 #else
-    if (::mprotect(Start, Length, PROT_READ | PROT_WRITE) != 0) return false;
+    if (::mprotect(Start, Length, PROT_READ | PROT_WRITE) != 0) {
+        return false;
+    }
 #endif
-    if (Whole) Region.CommittedSize.store(Length, Relaxed);
+    if (IsWhole) {
+        Region.CommittedSize.store(Length, Relaxed);
+    }
     emitBackendEvent(MemoryEventType::Commit, Start, Length);
     return true;
 }
 
 bool VirtualMemory::decommit(VirtualRegion& Region, size_t Offset, size_t Bytes) noexcept {
     const size_t Length = rangeSize(Region, Offset, Bytes);
-    if (!Length || Region.HugePage) return false;
+    if (!Length || Region.HugePage) [[unlikely]] {
+        return false;
+    }
     auto* Start = Region.Base + Offset;
 #if defined(_WIN32)
     if (!::VirtualFree(Start, Length, MEM_DECOMMIT)) return false;
@@ -200,25 +234,30 @@ bool VirtualMemory::decommit(VirtualRegion& Region, size_t Offset, size_t Bytes)
 }
 
 void VirtualMemory::release(VirtualRegion& Region) noexcept {
-    if (!Region.isValid()) return;
+    if (!Region.isValid()) [[unlikely]] {
+        return;
+    }
 #if defined(_WIN32)
-    if (!::VirtualFree(Region.Base, 0, MEM_RELEASE)) return;
+    if (!::VirtualFree(Region.Base, 0, MEM_RELEASE)) {
+        return;
+    }
 #else
-    if (::munmap(Region.Base, Region.ReservedSize) != 0) return;
+    if (::munmap(Region.Base, Region.ReservedSize) != 0) {
+        return;
+    }
 #endif
     emitBackendEvent(MemoryEventType::Release, Region.Base, Region.ReservedSize);
     Region.reset();
 }
 
 #if defined(_WIN32)
-void* VirtualMemory::allocateWindows(void* Hint, size_t Size, DWORD AllocType,
-                                     DWORD Protect, int32_t NumaNode) noexcept {
+void* VirtualMemory::allocateWindows(void* Hint, size_t Size, DWORD AllocType, DWORD Protect, int32_t NumaNode) noexcept {
     if (NumaNode >= 0) {
         using NumaFn = PVOID(WINAPI*)(HANDLE, PVOID, SIZE_T, DWORD, DWORD, DWORD);
-        static const auto AllocateNuma = reinterpret_cast<NumaFn>(
-            ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "VirtualAllocExNuma"));
-        if (AllocateNuma) return AllocateNuma(::GetCurrentProcess(), Hint, Size, AllocType,
-                                              Protect, static_cast<DWORD>(NumaNode));
+        static const auto AllocateNuma = reinterpret_cast<NumaFn>(::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "VirtualAllocExNuma"));
+        if (AllocateNuma) {
+            return AllocateNuma(::GetCurrentProcess(), Hint, Size, AllocType, Protect, static_cast<DWORD>(NumaNode));
+        }
     }
     return ::VirtualAlloc(Hint, Size, AllocType, Protect);
 }

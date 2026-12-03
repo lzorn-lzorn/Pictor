@@ -31,93 +31,82 @@ void MemSpan::setup(
     uint16_t        InSizeClassIndex,
     uint16_t        InBucketShardIndex,
     std::byte *     InSpanBase,
-    const PageSpan &InBackingSpan) noexcept
-{
+    const PageSpan &InBackingSpan) noexcept {
     BlockSize        = InBlockSize;
     TotalBlocks      = InTotalBlocks;
     FreeBlocks       = InTotalBlocks;
     SizeClassIndex   = InSizeClassIndex;
     BucketShardIndex = InBucketShardIndex;
-    SpanBase    = InSpanBase;
-    BackingSpan = InBackingSpan;
-    StateFlags = 0;
+    SpanBase         = InSpanBase;
+    BackingSpan      = InBackingSpan;
+    StateFlags       = 0;
     setReleased(false);
 
-    if (InTotalBlocks == 0) [[unlikely]]
-    {
+    if (InTotalBlocks == 0) [[unlikely]] {
         FreeList = nullptr;
         return;
     }
 
     std::byte* Block     = InSpanBase;
     std::byte* NextBlock = Block + InBlockSize;
-    for (std::uint16_t I = 1; I < InTotalBlocks; ++I)
-    {
-        *reinterpret_cast<void**>(Block) = NextBlock;
+    for (std::uint16_t I = 1; I < InTotalBlocks; ++I) {
+        *reinterpret_cast<void **>(Block) = NextBlock;
         prefetchWrite(NextBlock);
         Block     = NextBlock;
         NextBlock = Block + InBlockSize;
     }
-    *reinterpret_cast<void**>(Block) = nullptr;
-    FreeList                         = InSpanBase;
+    *reinterpret_cast<void **>(Block) = nullptr;
+    FreeList                          = InSpanBase;
 }
 
-void *MemSpan::popBlock() noexcept
-{
-    if (!FreeList) [[unlikely]]
-    {
+void *MemSpan::popBlock() noexcept {
+    if (!FreeList) [[unlikely]] {
         return nullptr;
     }
 
     void* Block     = FreeList;
-    void* NextBlock = *reinterpret_cast<void**>(Block);
+    void* NextBlock = *reinterpret_cast<void **>(Block);
     FreeList        = NextBlock;
     --FreeBlocks;
 
-    if (NextBlock) [[likely]]
-    {
-        const void* NextNext = *reinterpret_cast<const void* const*>(NextBlock);
+    if (NextBlock) [[likely]] {
+        const void* NextNext = *reinterpret_cast<const void * const*>(NextBlock);
         prefetchRead(NextNext);
     }
     return Block;
 }
 
-void* MemSpan::popBatch(std::uint16_t MaxCount, void*& Tail) noexcept
-{
+void *MemSpan::popBatch(std::uint16_t MaxCount, void*&Tail) noexcept {
     Tail = nullptr;
-    if (!FreeList || MaxCount == 0) [[unlikely]]
-    {
+    if (!FreeList || MaxCount == 0) [[unlikely]] {
         return nullptr;
     }
 
     void*         BatchHead = FreeList;
     void*         PrevTmp   = BatchHead;
-    void*         Current   = *reinterpret_cast<void**>(BatchHead);
+    void*         Current   = *reinterpret_cast<void **>(BatchHead);
     std::uint16_t Popped    = 1;
 
     // 带预取的批量遍历
-    while (Current && Popped < MaxCount)
-    {
-        const void* NextNext = *reinterpret_cast<const void* const*>(Current);
+    while (Current && Popped < MaxCount) {
+        const void* NextNext = *reinterpret_cast<const void * const*>(Current);
         prefetchRead(NextNext);
 
         PrevTmp = Current;
-        Current = const_cast<void*>(NextNext);
+        Current = const_cast<void *>(NextNext);
         ++Popped;
     }
 
-    *reinterpret_cast<void**>(PrevTmp) = nullptr;
-    Tail                               = PrevTmp;
-    FreeList                           = Current;
-    FreeBlocks                         = static_cast<std::uint16_t>(FreeBlocks - Popped);
+    *reinterpret_cast<void **>(PrevTmp) = nullptr;
+    Tail                                = PrevTmp;
+    FreeList                            = Current;
+    FreeBlocks                          = static_cast<std::uint16_t>(FreeBlocks - Popped);
     return BatchHead;
 }
 
 
-void MemSpan::pushBlock(void *Block) noexcept
-{
-    if (!Block) [[unlikely]]
-    {
+void MemSpan::pushBlock(void* Block) noexcept {
+    if (!Block) [[unlikely]] {
         return;
     }
 
@@ -125,8 +114,8 @@ void MemSpan::pushBlock(void *Block) noexcept
     // 违反即双重释放/越界归还, 快速失败(Release 构建下饱和加法吸收).
     assert(FreeBlocks < TotalBlocks && "MemSpan::pushBlock: double free or foreign block");
 
-    *reinterpret_cast<void**>(Block) = FreeList;
-    FreeList                         = Block;
+    *reinterpret_cast<void **>(Block) = FreeList;
+    FreeList                          = Block;
 
     // 饱和加法：FreeBlocks + (FreeBlocks < TotalBlocks ? 1 : 0)
     // 编译为 cmp + setb + add，无分支
@@ -134,10 +123,8 @@ void MemSpan::pushBlock(void *Block) noexcept
     FreeBlocks     = static_cast<uint16_t>(FreeBlocks + Inc);
 }
 
-void MemSpan::pushBatch(void *BatchHead, void *BatchTail, uint32_t BatchCount) noexcept
-{
-    if (!BatchHead || !BatchTail || BatchCount == 0)
-    {
+void MemSpan::pushBatch(void* BatchHead, void* BatchTail, uint32_t BatchCount) noexcept {
+    if (!BatchHead || !BatchTail || BatchCount == 0) {
         return;
     }
 
@@ -151,18 +138,15 @@ void MemSpan::pushBatch(void *BatchHead, void *BatchTail, uint32_t BatchCount) n
     FreeBlocks                            = static_cast<uint16_t>(Sum < TotalBlocks ? Sum : TotalBlocks);
 }
 
-void MemSpan::setPartial(bool Value) noexcept
-{
+void MemSpan::setPartial(bool Value) noexcept {
     StateFlags = Value ? static_cast<std::uint8_t>(StateFlags | StatePartial)
                      : static_cast<std::uint8_t>(StateFlags & ~StatePartial);
 }
-void MemSpan::setEmpty(bool Value) noexcept
-{
+void MemSpan::setEmpty(bool Value) noexcept {
     StateFlags = Value ? static_cast<std::uint8_t>(StateFlags | StateEmpty)
                      : static_cast<std::uint8_t>(StateFlags & ~StateEmpty);
 }
-void MemSpan::setReleased(bool Value) noexcept
-{
+void MemSpan::setReleased(bool Value) noexcept {
     Released.store(Value, std::memory_order_release);
 }
 }
