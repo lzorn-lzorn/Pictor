@@ -77,8 +77,9 @@ public:
         const size_t   Alignment    = alignof(std::max_align_t),
         const uint32_t ResourceId   = 0,
         const bool     IsZeroMemory = false,
-        const bool     IsNoThrow    = false) {
-        return allocateWithLifetime<AllocationLifetime::Default>(Size, Alignment, ResourceId, IsZeroMemory, IsNoThrow);
+        const bool     IsNoThrow    = false,
+        const uint32_t Flags        = 0) {
+        return allocateWithLifetime<AllocationLifetime::Default>(Size, Alignment, ResourceId, IsZeroMemory, IsNoThrow, Flags);
     }
 
     /**
@@ -88,6 +89,7 @@ public:
      * @param ResourceId  uint32_t 可选的资源分组 id.
      * @param IsZeroMemory  bool    用户数据是否应被零填充.
      * @param IsNoThrow   bool      失败时返回 nullptr 而非抛出异常.
+     * @param Flags       uint32_t 可选标志(AllocationFlagGuardPage 等, 见 MemoryCommon).
      */
     template<AllocationLifetime Lifetime>
     [[nodiscard]] static void *allocateWithLifetime(
@@ -95,13 +97,15 @@ public:
         const size_t   Alignment    = alignof(std::max_align_t),
         const uint32_t ResourceId   = 0,
         const bool     IsZeroMemory = false,
-        const bool     IsNoThrow    = false) {
+        const bool     IsNoThrow    = false,
+        const uint32_t Flags        = 0) {
         AllocationDescriptor Descriptor;
         Descriptor.Size         = Size;
         Descriptor.Alignment    = Alignment;
         Descriptor.IsZeroMemory = IsZeroMemory;
         Descriptor.IsNoThrow    = IsNoThrow;
         Descriptor.ResourceId   = ResourceId;
+        Descriptor.Flags        = Flags;
 
         void* Ptr = mem::MemoryAllocatorEngine::self().allocateWithLifetime<Lifetime>(Descriptor);
         if (!Ptr && !Descriptor.IsNoThrow) {
@@ -109,6 +113,31 @@ public:
         }
 
         return Ptr;
+    }
+
+    /**
+     * @brief H2: 分配带页级 guard page 的内存(需编译开关 PICTOR_MEM_GUARD_PAGES).
+     * @note 已提交用户区两侧各有一整页 PROT_NONE: 任何越界访问在发生瞬间
+     *       SIGSEGV. 仅对显式声明生效(小对象升级为 dedicated 路径), 空间代价
+     *       大(每分配 ≥2 页), 只应用于点名保护的关键缓冲.
+     * @return void*  用户指针; 编译开关/运行模式未开启时退化为普通分配.
+     */
+    [[nodiscard]] static void *allocateGuarded(
+        const size_t   Size,
+        const size_t   Alignment  = alignof(std::max_align_t),
+        const uint32_t ResourceId = 0,
+        const bool     IsNoThrow  = false) {
+        return allocate(Size, Alignment, ResourceId, false, IsNoThrow, AllocationFlagGuardPage);
+    }
+
+    /**
+     * @brief H2: 堆一致性校验(离线, 必须在 quiescent 点调用).
+     * @param Mode HeapCheckMode  Structure=结构一致性; Full=结构 + 在用块内容.
+     * @return HeapIntegrityReport  Healthy=true 表示堆结构一致(有界, 最多 64 条).
+     */
+    [[nodiscard]] static HeapIntegrityReport checkHeapIntegrity(
+        const HeapCheckMode Mode = HeapCheckMode::Full) {
+        return mem::MemoryAllocatorEngine::self().checkHeapIntegrity(Mode);
     }
 
     /**
@@ -691,10 +720,7 @@ public:
 };
 
 /**
- * @brief STL 容器分配器适配器: 把 std::vector/unordered_map 等路由到
- *        AllocatorFacade.
- * @usage
- *     - std::vector<int, EngineAllocator<int> > Values;
+ * @brief STL 容器分配器适配器: 把 std::vector/unordered_map 等路由到AllocatorFacade.
  */
 template<typename Ty>
 class EngineAllocator {
@@ -714,7 +740,6 @@ public:
     }
 
     [[nodiscard]] Ty *allocate(size_t const count) {
-        // 溢出防护: count * sizeof(Ty) 回绕会导致少分配 + 越界写.
         if (count > std::numeric_limits<size_t>::max() / sizeof(Ty)) [[unlikely]] {
             throwBadAllocException();
         }
@@ -725,8 +750,7 @@ public:
     }
 
     /**
-     * @brief C++23 扩展: 一次分配并报告实际可用容量, 供 std::vector 等容器
-     *        在增长时省下多轮 realloc + 拷贝.
+     * @brief C++23 扩展: 一次分配并报告实际可用容量, 供 std::vector 等容器在增长时省下多轮 realloc + 拷贝.
      * @param Count size_t  请求元素数.
      * @usage
      *     - MSVC/libstdc++ 在 C++23 模式下经 allocator_traits 优先调用本
@@ -745,8 +769,7 @@ public:
         const size_t Request     = (Count == 0 ? 1 : Count) * sizeof(Ty);
         void*        Ptr         = AllocatorFacade::allocate(Request, alignof(Ty));
         const size_t UsableBytes = AllocatorFacade::getAllocationUsableSize(Ptr);
-        const size_t UsableCount =
-            UsableBytes >= sizeof(Ty) ? UsableBytes / sizeof(Ty) : (Count == 0 ? 1 : Count);
+        const size_t UsableCount = UsableBytes >= sizeof(Ty) ? UsableBytes / sizeof(Ty) : (Count == 0 ? 1 : Count);
         return {static_cast<Ty *>(Ptr), UsableCount};
     }
 

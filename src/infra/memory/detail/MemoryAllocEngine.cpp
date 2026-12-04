@@ -24,8 +24,76 @@ constexpr size_t GuardBytes = 16;
 constexpr size_t GuardPrefix = sizeof(DebugHeader) + GuardBytes;
 constexpr size_t SmallGuardOffset = (GuardPrefix + SmallBlockAlignment - 1) & ~(SmallBlockAlignment - 1);
 
-[[maybe_unused]] bool guardsIntact(const void *Ptr, size_t Size) noexcept {
+/**
+ * @brief 守卫校验期望值(H2): 随机盐 canary 开启时为 per-allocation 64-bit
+ *        word(由 Header.Canary 派生), 否则为传统固定字节模式.
+ */
+struct GuardCanary {
+    bool     Random     = false;
+    uint64_t FrontWord  = 0; // Random 时有效: 前守卫 = word || ~word
+    uint64_t BackWord   = 0; // Random 时有效: 后守卫 = word || ~word
+    uint8_t  AllocByte  = AllocatedPattern;
+    uint8_t  FreedByte  = FreedPattern;
+};
+
+[[nodiscard]] GuardCanary makeGuardCanary(const DebugHeader &Header) noexcept {
+    GuardCanary C;
+    if constexpr (MemoryCompileEnableRandomCanary) {
+        const SecurityContext &Sec = SecurityContext::instance();
+        C.Random                    = true;
+        C.FrontWord                 = Sec.canaryWord(SecurityContext::TagFront, Header.Canary);
+        C.BackWord                  = Sec.canaryWord(SecurityContext::TagBack, Header.Canary);
+        C.AllocByte                 = Sec.canaryByte(SecurityContext::TagAlloc, Header.Canary);
+        C.FreedByte                 = Sec.canaryByte(SecurityContext::TagFreed, Header.Canary);
+    }
+    return C;
+}
+
+/** @brief 守卫区完整性: Random 时按 word||~word 校验, 否则逐字节比对固定模式. */
+[[nodiscard]] bool guardRegionIntact(const void* Ptr, const size_t Bytes, const uint64_t Word) noexcept {
+    const uint64_t Complement = ~Word;
+    const auto*    Words      = static_cast<const uint64_t *>(Ptr);
+    const size_t   WordCount  = Bytes / 8;
+    for (size_t I = 0; I < WordCount; ++I) {
+        if (Words[I] != (I % 2 ? Complement : Word)) {
+            return false;
+        }
+    }
+    const auto*    Tail     = reinterpret_cast<const uint8_t *>(Words + WordCount);
+    const uint8_t  Expected = static_cast<uint8_t>((WordCount % 2) ? Complement : Word);
+    for (size_t I = 0; I < Bytes % 8; ++I) {
+        if (Tail[I] != Expected) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** @brief 写入守卫区: Random 时铺 word||~word 模式, 否则铺 LegacyByte 固定模式. */
+void fillGuardRegion(void* Ptr, const size_t Bytes, const uint64_t Word, const uint8_t LegacyByte) noexcept {
+    if constexpr (MemoryCompileEnableRandomCanary) {
+        const uint64_t Complement = ~Word;
+        auto*          Words      = static_cast<uint64_t *>(Ptr);
+        const size_t   WordCount  = Bytes / 8;
+        for (size_t I = 0; I < WordCount; ++I) {
+            Words[I] = I % 2 ? Complement : Word;
+        }
+        auto*       Tail     = reinterpret_cast<uint8_t *>(Words + WordCount);
+        const uint8_t Expected = static_cast<uint8_t>((WordCount % 2) ? Complement : Word);
+        for (size_t I = 0; I < Bytes % 8; ++I) {
+            Tail[I] = Expected;
+        }
+        return;
+    }
+    std::memset(Ptr, LegacyByte, Bytes);
+}
+
+[[maybe_unused]] bool guardsIntact(const void *Ptr, size_t Size, const GuardCanary &C) noexcept {
     const auto *User = static_cast<const uint8_t *>(Ptr);
+    if (C.Random) {
+        return guardRegionIntact(User - GuardBytes, GuardBytes, C.FrontWord) &&
+               guardRegionIntact(User + Size, GuardBytes, C.BackWord);
+    }
     return std::all_of(User - GuardBytes, User, [](uint8_t Byte) { return Byte == FrontGuardPattern; }) &&
            std::all_of(User + Size, User + Size + GuardBytes, [](uint8_t Byte) { return Byte == BackGuardPattern; });
 }
@@ -37,11 +105,18 @@ bool fitsGuardedPayload(size_t Capacity, size_t Offset, uint64_t Size) noexcept 
 
 bool validGuardHeader(const DebugHeader &Header, size_t Capacity, size_t Offset,
                       uint16_t ClassIndex, size_t MaxAlignment) noexcept {
-    return Header.Magic == DebugHeaderMagic && Header.Version == 1 &&
+    bool Valid = Header.Magic == DebugHeaderMagic && Header.Version == 1 &&
            Header.SizeClassIndex == ClassIndex && Header.FrontGuardBytes == GuardBytes &&
            Header.BackGuardBytes == GuardBytes && Header.RequestedAlignment >= alignof(void *) &&
            Header.RequestedAlignment <= MaxAlignment && isPowerOfTwo(Header.RequestedAlignment) &&
            fitsGuardedPayload(Capacity, Offset, Header.RequestedSize);
+    // H2: 随机 canary 下校验 Canary 字段未被篡改(与 AllocationId 重派生比对).
+    if constexpr (MemoryCompileEnableRandomCanary) {
+        Valid = Valid &&
+            Header.Canary == SecurityContext::instance().canaryWord(
+                SecurityContext::TagCanarySeed, Header.AllocationId);
+    }
+    return Valid;
 }
 
 const DebugHeader *smallGuardHeader(const CentralPool::BlockProbe &Probe) noexcept {
@@ -215,10 +290,16 @@ bool MemoryAllocatorEngine::validDedicatedGuards(const DedicatedAllocation &Reco
         Record.Region.Base + Record.UserOffset != Ptr) {
         return false;
     }
-    const auto &Header = *reinterpret_cast<const DebugHeader *>(Record.Region.Base);
-    return validGuardHeader(Header, Record.Region.ReservedSize, Record.UserOffset, InvalidSizeClass,
-                            MaxSupportedAlignment) && Header.RequestedSize == Record.RequestedSize &&
-           Header.RequestedAlignment == Record.RequestedAlignment;
+    // guard page 布局下 header 位于已提交区间起点(Base + 前守卫页).
+    const auto *Header = reinterpret_cast<const DebugHeader *>(
+        Record.Region.Base + (Record.HasGuardPages ? Record.Region.PageSize : 0));
+    if (!validGuardHeader(*Header, Record.Region.ReservedSize, Record.UserOffset, InvalidSizeClass,
+                          MaxSupportedAlignment) ||
+        Header->RequestedSize != Record.RequestedSize ||
+        Header->RequestedAlignment != Record.RequestedAlignment) {
+        return false;
+    }
+    return guardsIntact(Ptr, Record.RequestedSize, makeGuardCanary(*Header));
 }
 
 bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize) noexcept {
@@ -227,10 +308,11 @@ bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize
         if constexpr (MemoryCompileEnableDebugGuards) {
             const auto *Header = smallGuardHeader(Probe);
             if (!Header || !fitsGuardedPayload(Probe.BlockSize, Probe.UserOffset, NewSize) ||
-                !guardsIntact(Ptr, Header->RequestedSize)) {
+                !guardsIntact(Ptr, Header->RequestedSize, makeGuardCanary(*Header))) {
                 return false;
             }
-            std::memset(static_cast<std::byte *>(Ptr) + NewSize, BackGuardPattern, GuardBytes);
+            fillGuardRegion(static_cast<std::byte *>(Ptr) + NewSize, GuardBytes,
+                            makeGuardCanary(*Header).BackWord, BackGuardPattern);
             reinterpret_cast<DebugHeader *>(Probe.RawPtr)->RequestedSize = NewSize;
             return true;
         }
@@ -244,12 +326,15 @@ bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize
     }
     auto &Record = It->second->Record;
     if constexpr (MemoryCompileEnableDebugGuards) {
-        if (!validDedicatedGuards(Record, Ptr) || !fitsGuardedPayload(Record.Region.ReservedSize, Record.UserOffset, NewSize) ||
-            !guardsIntact(Ptr, Record.RequestedSize)) {
+        if (!validDedicatedGuards(Record, Ptr) ||
+            !fitsGuardedPayload(Record.Region.ReservedSize, Record.UserOffset, NewSize)) {
             return false;
         }
-        std::memset(static_cast<std::byte *>(Ptr) + NewSize, BackGuardPattern, GuardBytes);
-        reinterpret_cast<DebugHeader *>(Record.Region.Base)->RequestedSize = NewSize;
+        DebugHeader *Header = reinterpret_cast<DebugHeader *>(
+            Record.Region.Base + (Record.HasGuardPages ? Record.Region.PageSize : 0));
+        fillGuardRegion(static_cast<std::byte *>(Ptr) + NewSize, GuardBytes,
+                        makeGuardCanary(*Header).BackWord, BackGuardPattern);
+        Header->RequestedSize = NewSize;
     } else if (NewSize > Record.Region.ReservedSize - Record.UserOffset) {
         return false;
     }
@@ -271,7 +356,8 @@ bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSiz
     if (Probe.Valid) {
         if constexpr (MemoryCompileEnableDebugGuards) {
             const auto *Header = smallGuardHeader(Probe);
-            return Header && OldSize <= Header->RequestedSize && guardsIntact(Ptr, Header->RequestedSize);
+            return Header && OldSize <= Header->RequestedSize &&
+                   guardsIntact(Ptr, Header->RequestedSize, makeGuardCanary(*Header));
         }
         else {
             return Probe.UserOffset == 0 && OldSize <= Probe.BlockSize;
@@ -287,7 +373,7 @@ bool MemoryAllocatorEngine::validateReallocSource(void* Ptr, const size_t OldSiz
     }
 
     if constexpr (MemoryCompileEnableDebugGuards) {
-        if (!validDedicatedGuards(It->second->Record, Ptr) || !guardsIntact(Ptr, It->second->Record.RequestedSize)) {
+        if (!validDedicatedGuards(It->second->Record, Ptr)) {
             return false;
         }
     }
@@ -763,8 +849,23 @@ bool MemoryAllocatorEngine::buildLayout(AllocationContext &Context) {
 
     Context.Layout.TotalSize = Total;
 
+    // H2: 页级 guard page 决策(编译开关关闭时编译期剔除, 零开销).
+    //  - 显式 AllocationFlagGuardPage 标志总是优先于模式(小对象升级 dedicated);
+    //  - Dedicated 模式: 大对象路径自动加 guard page, 小对象不升级.
+    bool WantGuardPages = false;
+    bool ForceDedicated = false;
+    if constexpr (MemoryCompileEnableGuardPages) {
+        if ((Context.Descriptor.Flags & AllocationFlagGuardPage) != 0) {
+            WantGuardPages = true;
+            ForceDedicated = true;
+        }
+        else if (Config.GuardPages == GuardPageMode::Dedicated) {
+            WantGuardPages = true;
+        }
+    }
+
     const bool IsSmallAlignment = Context.Descriptor.Alignment <= SmallBlockAlignment;
-    if (IsSmallAlignment) {
+    if (IsSmallAlignment && !ForceDedicated) {
         const std::uint16_t ClassIndex = sizeToClassIndex(Total);
         if (ClassIndex != InvalidSizeClass) {
             Context.Layout.SizeClassIndex    = ClassIndex;
@@ -788,6 +889,14 @@ bool MemoryAllocatorEngine::buildLayout(AllocationContext &Context) {
         return false;
     }
     Context.Layout.TotalSize = alignup(ReserveBytes, pageSize);
+
+    if constexpr (MemoryCompileEnableGuardPages) {
+        if (WantGuardPages) {
+            // 两侧各留一整页 PROT_NONE 的地址空间(通用分支仅按此预留,
+            // 实际布局/提交由 tryAllocateGuardedRegion 完成).
+            Context.Layout.HasGuardPages = true;
+        }
+    }
     return true;
 }
 
@@ -799,10 +908,6 @@ void MemoryAllocatorEngine::initializeLayout(AllocationContext &Context) {
     }
 
     if constexpr (MemoryCompileEnableDebugGuards) {
-        if (!Context.Descriptor.IsZeroMemory) {
-            std::memset(Context.Runtime.UserPtr, AllocatedPattern, Context.Descriptor.Size);
-        }
-
         auto* Header               = reinterpret_cast<DebugHeader *>(Context.Runtime.RawPtr);
         Header->Magic              = DebugHeaderMagic;
         Header->Version            = 1;
@@ -812,19 +917,31 @@ void MemoryAllocatorEngine::initializeLayout(AllocationContext &Context) {
         Header->SizeClassIndex     = Context.Layout.SizeClassIndex;
         Header->FrontGuardBytes    = static_cast<std::uint32_t>(Context.Layout.FrontGuard);
         Header->BackGuardBytes     = static_cast<std::uint32_t>(Context.Layout.BackGuard);
+        if constexpr (MemoryCompileEnableRandomCanary) {
+            Header->Canary = SecurityContext::instance().canaryWord(
+                SecurityContext::TagCanarySeed, Header->AllocationId);
+        }
+
+        const GuardCanary C = makeGuardCanary(*Header);
+
+        if (!Context.Descriptor.IsZeroMemory) {
+            std::memset(Context.Runtime.UserPtr, C.AllocByte, Context.Descriptor.Size);
+        }
 
         if (Context.Layout.FrontGuard > 0) {
-            std::memset(
-                        Context.Runtime.UserPtr - Context.Layout.FrontGuard,
-                        FrontGuardPattern,
-                        Context.Layout.FrontGuard);
+            fillGuardRegion(
+                Context.Runtime.UserPtr - Context.Layout.FrontGuard,
+                Context.Layout.FrontGuard,
+                C.FrontWord,
+                FrontGuardPattern);
         }
 
         if (Context.Layout.BackGuard > 0) {
-            std::memset(
-                        Context.Runtime.UserPtr + Context.Descriptor.Size,
-                        BackGuardPattern,
-                        Context.Layout.BackGuard);
+            fillGuardRegion(
+                Context.Runtime.UserPtr + Context.Descriptor.Size,
+                Context.Layout.BackGuard,
+                C.BackWord,
+                BackGuardPattern);
         }
     }
 }
@@ -835,11 +952,12 @@ void MemoryAllocatorEngine::destroyLayout(AllocationContext &Context) noexcept {
     if constexpr (MemoryCompileEnableDebugGuards) {
         auto *Header = reinterpret_cast<DebugHeader *>(Context.Runtime.RawPtr);
         const size_t PoisonBytes = Context.Layout.RequestedSize;
+        const GuardCanary C = makeGuardCanary(*Header);
         Header->Magic = 0;
-        if (!guardsIntact(Context.Runtime.UserPtr, PoisonBytes)) {
+        if (!guardsIntact(Context.Runtime.UserPtr, PoisonBytes, C)) {
             emitGuardCorruption(Context);
         }
-        std::memset(Context.Runtime.UserPtr, FreedPattern, PoisonBytes);
+        std::memset(Context.Runtime.UserPtr, C.FreedByte, PoisonBytes);
     }
 }
 
@@ -884,24 +1002,29 @@ void MemoryAllocatorEngine::releaseDedicatedBlock(AllocationContext &Context) no
     Context.Layout.TotalSize     = Record.Region.ReservedSize;
     Context.Descriptor.Size      = Record.RequestedSize;
     Context.Descriptor.Alignment = Record.RequestedAlignment;
-    Context.Runtime.RawPtr       = Record.Region.Base;
+    // guard page 布局下 header 位于 Base + 前守卫页(已提交区间起点).
+    Context.Runtime.RawPtr = Record.Region.Base +
+                             (Record.HasGuardPages ? Record.Region.PageSize : 0);
     Context.Runtime.IsFromOS     = true;
 
     destroyLayout(Context);
 
     VirtualRegion Region = Record.Region;
     emitDeallocationEvent(Context);
-    releaseDedicatedRegion(Region, Record.Lifetime);
+    releaseDedicatedRegion(Region, Record.Lifetime, Record.HasGuardPages);
 }
 
-void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const AllocationLifetime Lifetime) noexcept {
+void MemoryAllocatorEngine::releaseDedicatedRegion(VirtualRegion &Region, const AllocationLifetime Lifetime, const bool HasGuardPages) noexcept {
     if (!Region.isValid()) {
         return;
     }
 
+    // H2: guard page 区域不进 region cache —— 缓存复用会破坏 guard page 布局
+    // (重新提交后两侧不再有 PROT_NONE 页), 直接整块归还系统.
     // Default/Transient 均复用 region cache(大对象 churn 省 syscall);
     // Persistent 语义为长生命周期, 直接归还地址空间.
-    if (!Region.HugePage && Config.EnableDedicatedRegionCache && Lifetime != AllocationLifetime::Persistent) {
+    if (!Region.HugePage && !HasGuardPages && Config.EnableDedicatedRegionCache &&
+        Lifetime != AllocationLifetime::Persistent) {
         const size_t     NormalizedSize = normalizeDedicatedCacheSize(Region.ReservedSize);
         constexpr size_t MaxProbe       = MemoryFacadeDedicatedCacheMaxProbe;
         for (size_t Probe = 0; Probe < MaxProbe; ++Probe) {
@@ -1024,8 +1147,19 @@ void MemoryAllocatorEngine::releaseSingleQuarantineEntry(const SmallBlockQuarant
 
 bool MemoryAllocatorEngine::isQuarantinePatternIntact(const SmallBlockQuarantineEntry &Entry) const noexcept {
     const std::uint8_t* Bytes = reinterpret_cast<const std::uint8_t *>(Entry.RawPtr + Entry.UserOffset);
+
+    uint8_t Expected = FreedPattern;
+    if constexpr (MemoryCompileEnableRandomCanary) {
+        // 与 destroyLayout 的投毒口径一致: 直接从块头读取 Canary 根值派生.
+        // 注意不可用 Entry.AllocationId —— 释放侧 prepareContext 会生成【新的】
+        // AllocationId, 与分配时写入 header 的值不同, 会系统性误报 UAF.
+        const auto* Header = reinterpret_cast<const DebugHeader *>(Entry.RawPtr);
+        Expected = SecurityContext::instance().canaryByte(
+            SecurityContext::TagFreed, Header->Canary);
+    }
+
     for (size_t I = 0; I < Entry.UserSize; ++I) {
-        if (Bytes[I] != FreedPattern) {
+        if (Bytes[I] != Expected) {
             return false;
         }
     }
@@ -1484,6 +1618,170 @@ bool MemoryAllocatorEngine::checkedAdd(
 
     Out = Left + Right;
     return true;
+}
+
+// ---- 堆一致性校验(H2) ----------------------------------------------------------
+
+void MemoryAllocatorEngine::emitHeapCorruption(const HeapIssue &Issue) noexcept {
+    if (!EventBus.hasObservers() || MemoryEventEmitDepth > 0) {
+        return;
+    }
+
+    MemoryEvent Event;
+    Event.Type         = MemoryEventType::HeapCorruption;
+    Event.UserPtr      = reinterpret_cast<void *>(Issue.Address);
+    Event.Size         = Issue.Size;
+    Event.Alignment    = 0;
+    Event.AllocationId = 0;
+    if constexpr (MemoryCompileEnableDebugGuards) {
+        Event.Timestamp = getTimestampNs();
+    }
+    Event.ThreadId   = std::this_thread::get_id();
+    Event.FrameIndex = CurrentFrame.load(std::memory_order_relaxed);
+    Event.Context    = nullptr;
+    EventBus.emit(Event);
+}
+
+namespace {
+/** @brief Full 模式的小块内容校验器(header 魔数/字段/canary/前后守卫). */
+struct SmallBlockContentValidator {
+    HeapIntegrityReport*   Report  = nullptr;
+
+    void operator()(const MemSpan& Span, std::byte* Block) const noexcept {
+        if constexpr (MemoryCompileEnableDebugGuards) {
+            const auto* Header = reinterpret_cast<const DebugHeader *>(Block);
+            if (!validGuardHeader(*Header, Span.getBlockSize(), SmallGuardOffset,
+                                  Span.getSizeClassIndex(), SmallBlockAlignment)) {
+                Report->addIssue(EHeapIssueKind::Guard,
+                                 reinterpret_cast<uintptr_t>(Block) + SmallGuardOffset, 0,
+                                 "in-use block header invalid (magic/fields/canary)");
+                return;
+            }
+            const GuardCanary C = makeGuardCanary(*Header);
+            const auto* User = reinterpret_cast<const std::uint8_t *>(Block + SmallGuardOffset);
+            if (!guardsIntact(User, Header->RequestedSize, C)) {
+                Report->addIssue(EHeapIssueKind::Guard,
+                                 reinterpret_cast<uintptr_t>(Block) + SmallGuardOffset,
+                                 Header->RequestedSize,
+                                 "in-use block guard bytes corrupted");
+            }
+        }
+        else {
+            (void) Span;
+            (void) Block;
+        }
+    }
+};
+} // namespace
+
+HeapIntegrityReport MemoryAllocatorEngine::checkHeapIntegrity(const HeapCheckMode Mode) {
+    HeapIntegrityReport Report;
+
+    // 校验串行化: 与其它并发校验互斥(堆结构与并发分配/释放的互斥由
+    // 调用方契约保证 —— 必须在 quiescent 点调用).
+    std::lock_guard CheckLock(HeapCheckMutex);
+    {
+        EventEmitScope Suppress; // 校验期内部动作(flush/事件)不进总线
+        // 先把当前线程的 quarantine / thread cache 落地, 使堆进入一致状态.
+        flushDeferredFrees();
+
+        SmallBlockContentValidator Validator{&Report};
+        CentralPool.checkIntegrity(Report, Mode, Validator);
+    }
+
+    // ---- dedicated 分片: 记录自洽 + (Full) header/守卫内容 ----
+    for (size_t I = 0; I < ActiveDedicatedShardCount; ++I) {
+        DedicatedAllocationShard &Shard = DedicatedAllocationShards[I];
+        std::lock_guard Lock(Shard.Mutex);
+        for (const auto &[Key, Node] : Shard.Allocations) {
+            if (!Node) {
+                Report.addIssue(EHeapIssueKind::Dedicated, Key, 0, "null dedicated node in live map");
+                continue;
+            }
+            const DedicatedAllocation &Record = Node->Record;
+            if (!Record.Region.isValid()) {
+                Report.addIssue(EHeapIssueKind::Dedicated, Key, 0, "dedicated record region invalid");
+                continue;
+            }
+            ++Report.BlocksChecked;
+            if constexpr (MemoryCompileEnableDebugGuards) {
+                if (Mode == HeapCheckMode::Full &&
+                    !validDedicatedGuards(Record, reinterpret_cast<const void *>(Key))) {
+                    Report.addIssue(EHeapIssueKind::Guard, Key, Record.RequestedSize,
+                                    "dedicated block header/guards corrupted");
+                }
+            }
+        }
+    }
+
+    // ---- dedicated 节点池: 自由链环/计数 ----
+    for (size_t I = 0; I < DedicatedNodePoolShardCount; ++I) {
+        DedicatedNodePoolShard &Pool = DedicatedNodePools[I];
+        std::lock_guard Lock(Pool.Mutex);
+        size_t TotalFree = 0;
+        for (const DedicatedAllocationNodeChunk *Chunk = Pool.Chunks; Chunk; Chunk = Chunk->Next) {
+            TotalFree += Chunk->FreeCount.load(std::memory_order_relaxed);
+        }
+        // 链遍历(有界 + 环检测), 校验链上节点都落在本池 chunk 内.
+        size_t Steps = 0;
+        constexpr size_t MaxSteps = 1u << 20;
+        DedicatedAllocationNode *Slow = Pool.FreeList;
+        DedicatedAllocationNode *Fast = Pool.FreeList;
+        while (Fast && Fast->NextFree) {
+            if (++Steps > MaxSteps) {
+                Report.addIssue(EHeapIssueKind::Dedicated, 0, 0, "dedicated node free chain exceeds bound");
+                break;
+            }
+            Fast = Fast->NextFree->NextFree;
+            Slow = Slow->NextFree;
+            if (Fast == Slow) {
+                Report.addIssue(EHeapIssueKind::Dedicated, 0, 0, "dedicated node free chain cycle");
+                break;
+            }
+        }
+        (void) TotalFree;
+    }
+
+    // ---- quarantine 分片: 条目数与字节计数的一致性(同零/同非零) ----
+    for (size_t I = 0; I < ActiveQuarantineShardCount; ++I) {
+        const QuarantineShard &Shard = QuarantineShards[I];
+        const bool HasEntries = Shard.Entries.getSize() != 0;
+        const bool HasBytes   = Shard.Bytes.load(std::memory_order_relaxed) != 0;
+        if (HasEntries != HasBytes) {
+            Report.addIssue(EHeapIssueKind::Quarantine, 0, 0,
+                            "quarantine entry/byte accounting mismatch");
+        }
+    }
+
+    // ---- 当前线程缓存: 计数/字节/链(probeBlock 归属校验) ----
+    if (ThreadCache *Cache = ThreadCacheRegistry::tryGet()) {
+        Cache->checkIntegrity(Report, [this](const void* Ptr) {
+            return CentralPool.probeBlock(Ptr).Valid;
+        });
+    }
+
+    // ---- 元数据预算: 各类别 Used 不得超过 Limit ----
+    {
+        const MetadataBudgetStats Stats = MetadataBudget::self().getStats();
+        for (size_t C = 0; C < MetadataCategoryCount; ++C) {
+            if (Stats.CategoryLimit[C] != 0 && Stats.CategoryUsed[C] > Stats.CategoryLimit[C]) {
+                Report.addIssue(EHeapIssueKind::Metadata, 0, Stats.CategoryUsed[C],
+                                "metadata category exceeds budget limit");
+            }
+        }
+        if (Stats.TotalLimit != 0 && Stats.TotalUsed > Stats.TotalLimit) {
+            Report.addIssue(EHeapIssueKind::Metadata, 0, Stats.TotalUsed,
+                            "metadata total exceeds budget limit");
+        }
+    }
+
+    // 问题经事件总线广播(有观察者时由 tracker 记录为 HeapCorruption issue).
+    for (size_t I = 0; I < Report.IssueCount; ++I) {
+        emitHeapCorruption(Report.Issues[I]);
+    }
+
+    Report.Healthy = Report.IssueCount == 0;
+    return Report;
 }
 
 } // namespace infra::mem

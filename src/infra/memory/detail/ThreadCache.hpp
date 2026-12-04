@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <unordered_set>
 
 #include <infra/memory/detail/CentralPool.hpp>
 #include <infra/memory/detail/FreeList.hpp>
@@ -79,6 +80,110 @@ public:
 
     [[nodiscard]] size_t getDeferredBytes() const noexcept {
         return DeferredBytes;
+    }
+
+    /**
+     * @brief H2 堆一致性校验: 逐 size class 校验 freelist/deferred 链(环/重复/
+     *        悬挂)与字节计数闭合(CurrentBytes/DeferredBytes == Σ块尺寸).
+     * @param ProbeFn bool(const void*)  指针归属校验(引擎提供 probeBlock 语义,
+     *        校验期间不产生引擎堆分配).
+     * @note 只在 quiescent 点调用(单线程/已冲刷); 链上每步先 Probe 再解引用.
+     */
+    template<typename ProbeFn>
+    void checkIntegrity(HeapIntegrityReport &Report, ProbeFn &&Probe) const {
+        using SeenSet = std::unordered_set<
+            void *, std::hash<void *>, std::equal_to<void *>,
+            ObserverAllocator<void *, EMetadataCategory::TrackerActive>>;
+
+        SeenSet Seen;
+        constexpr size_t MaxDeferredSteps = 1u << 20;
+
+        // ---- FreeLists: 链长 == Count, 每块归属合法且无重复 ----
+        for (uint16_t I = 0; I < NumSizeClasses; ++I) {
+            const FreeList &List       = FreeLists[I];
+            const size_t    BlockSize  = classIndexToSize(I);
+            void*           Node       = List.getHead();
+            size_t          Steps      = 0;
+            bool            Broken     = false;
+
+            Seen.clear();
+            while (Node) {
+                if (++Steps > static_cast<size_t>(List.getMaxCount()) + 1) {
+                    Report.addIssue(EHeapIssueKind::ThreadCache,
+                                    reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                    "thread cache freelist exceeds capacity (cycle?)");
+                    Broken = true;
+                    break;
+                }
+                if (!Probe(Node)) {
+                    Report.addIssue(EHeapIssueKind::ThreadCache,
+                                    reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                    "thread cache freelist link escapes heap");
+                    Broken = true;
+                    break;
+                }
+                if (!Seen.insert(Node).second) {
+                    Report.addIssue(EHeapIssueKind::ThreadCache,
+                                    reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                    "thread cache freelist duplicate block");
+                    Broken = true;
+                    break;
+                }
+                Node = obfuscateBlockLink(Node, *reinterpret_cast<void *const *>(Node));
+            }
+            if (!Broken && Steps != List.getCount()) {
+                Report.addIssue(EHeapIssueKind::ThreadCache,
+                                reinterpret_cast<uintptr_t>(List.getHead()), BlockSize,
+                                "thread cache freelist count mismatch");
+            }
+        }
+
+        // ---- DeferredLists: 链合法 + 字节求和 ----
+        size_t DeferredSum = 0;
+        for (uint16_t I = 0; I < NumSizeClasses; ++I) {
+            const IntrusiveBlockStack &List      = DeferredLists[I];
+            const size_t               BlockSize = classIndexToSize(I);
+            void*                      Node      = List.getHead();
+            size_t                     Steps     = 0;
+
+            Seen.clear();
+            while (Node) {
+                if (++Steps > MaxDeferredSteps) {
+                    Report.addIssue(EHeapIssueKind::ThreadCache,
+                                    reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                    "thread cache deferred chain exceeds bound (cycle?)");
+                    break;
+                }
+                if (!Probe(Node)) {
+                    Report.addIssue(EHeapIssueKind::ThreadCache,
+                                    reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                    "thread cache deferred link escapes heap");
+                    break;
+                }
+                if (!Seen.insert(Node).second) {
+                    Report.addIssue(EHeapIssueKind::ThreadCache,
+                                    reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                    "thread cache deferred duplicate block");
+                    break;
+                }
+                DeferredSum += BlockSize;
+                Node = obfuscateBlockLink(Node, *reinterpret_cast<void *const *>(Node));
+            }
+        }
+        if (DeferredSum != DeferredBytes) {
+            Report.addIssue(EHeapIssueKind::ThreadCache, 0, DeferredSum,
+                            "thread cache deferred byte accounting mismatch");
+        }
+
+        // ---- CurrentBytes: Σ(链长 × 块尺寸) ----
+        size_t CurrentSum = 0;
+        for (uint16_t I = 0; I < NumSizeClasses; ++I) {
+            CurrentSum += FreeLists[I].getCount() * classIndexToSize(I);
+        }
+        if (CurrentSum != CurrentBytes) {
+            Report.addIssue(EHeapIssueKind::ThreadCache, 0, CurrentSum,
+                            "thread cache current byte accounting mismatch");
+        }
     }
 
     // 回收链表指针：线程退出后缓存对象由 ThreadCacheRegistry 串成

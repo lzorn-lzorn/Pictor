@@ -14,9 +14,13 @@
 #include <vector>
 #include <memory>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <limits>
+#include <random>
 #include <system_error>
 #include <infra/common/Basic.hpp>
 #include <infra/common/Exception.hpp>
@@ -72,6 +76,25 @@
 #define INFRA_MEM_QUARANTINE_RELEASE_ONLY_ON_FLUSH 0
 #endif
 
+// ---- 内存安全加固开关(H1/H2) ----
+// 页级 guard page: 在 dedicated 分配的已提交区间两侧各放一整页 PROT_NONE,
+// 越界访问在发生瞬间由 MMU 引爆(SIGSEGV), 而非 free 时字节比对.
+#ifndef INFRA_MEM_ENABLE_GUARD_PAGES
+#define INFRA_MEM_ENABLE_GUARD_PAGES 0
+#endif
+
+// 随机盐 canary: 守卫字节/投毒字节由每进程随机盐 + 每分配 AllocationId
+// 派生(64-bit 派生), 取代固定常量模式, 消除"已知模式回放/伪造"类绕过.
+#ifndef INFRA_MEM_ENABLE_RANDOM_CANARY
+#define INFRA_MEM_ENABLE_RANDOM_CANARY 0
+#endif
+
+// 指针编码(内部元数据档): 空闲块内嵌 next 指针按(盐 ^ 块地址)混淆,
+// freelist 被写坏时 pop 解码出非法地址, 由校验/断言立即截获.
+#ifndef INFRA_MEM_ENABLE_POINTER_ENCODING
+#define INFRA_MEM_ENABLE_POINTER_ENCODING 0
+#endif
+
 
 inline constexpr bool MemoryCompileEnableDebugGuards            = INFRA_MEM_ENABLE_DEBUG_GUARDS != 0;
 inline constexpr bool MemoryCompileEnableUseAfterFreeDetection  = INFRA_MEM_ENABLE_UAF_DETECTION != 0;
@@ -79,6 +102,9 @@ inline constexpr bool MemoryCompileCaptureStack                 = INFRA_MEM_CAPT
 inline constexpr bool MemoryCompileQuarantineReleaseOnlyOnFlush = INFRA_MEM_QUARANTINE_RELEASE_ONLY_ON_FLUSH != 0;
 inline constexpr bool MemoryCompileLazyCommit                   = INFRA_MEM_ENABLE_LAZY_COMMIT != 0;
 inline constexpr bool MemoryCompileEnableInternalBenchTiming    = INFRA_MEM_ENABLE_INTERNAL_BENCH_TIMING != 0;
+inline constexpr bool MemoryCompileEnableGuardPages             = INFRA_MEM_ENABLE_GUARD_PAGES != 0;
+inline constexpr bool MemoryCompileEnableRandomCanary           = INFRA_MEM_ENABLE_RANDOM_CANARY != 0;
+inline constexpr bool MemoryCompileEnablePointerEncoding        = INFRA_MEM_ENABLE_POINTER_ENCODING != 0;
 
 inline constexpr uint8_t  AllocatedPattern  = 0xCD;
 inline constexpr uint8_t  FreedPattern      = 0xDD;
@@ -102,6 +128,21 @@ inline constexpr size_t   PageAllocatorDecommitMinBytes      = 256u * 1024u; // 
 inline constexpr size_t   PageAllocatorDecommitRegionDivisor = 128; // decommit 动态阈值分母：SmallRegionReserveBytes / 128.
 inline constexpr size_t   PageAllocatorDecommitMinPages      = 64; // decommit 的最小页数阈值.
 
+/**
+ * @brief 页级 guard page 模式(需编译开关 INFRA_MEM_ENABLE_GUARD_PAGES).
+ * @note 显式 AllocationFlagGuardPage 标志总是优先于模式(小对象声明后升级为
+ *       dedicated 路径); 模式仅控制自动应用: Dedicated = 全部大对象自动加
+ *       guard page, Off/PerAllocation = 不自动. 关闭编译开关时恒为 Off.
+ */
+enum class GuardPageMode : uint8_t {
+    Off,           // 关闭: 不使用 guard page(默认)
+    Dedicated,     // 全部 dedicated(大对象)分配自动加 guard page
+    PerAllocation, // 仅显式声明 AllocationFlagGuardPage 的分配
+};
+
+/** @brief 分配请求标志位(AllocationDescriptor::Flags). */
+inline constexpr uint32_t AllocationFlagGuardPage = 1u << 0; // 请求页级 guard page
+
 struct AllocatorConfig {
     size_t   ThreadCacheMaxBytes                   = 16u * 1024u * 1024u;
     uint16_t ThreadCacheMaxPerClass                = 1024;
@@ -115,6 +156,11 @@ struct AllocatorConfig {
     size_t   UseAfterFreeQuarantineBytes           = 512u * 1024u;
     size_t   UseAfterFreeQuarantineMaxEntries      = 8192;
     int32_t  PreferredNumaNode                     = -1;
+    // ---- 内存安全加固(H2) ----
+    // 页级 guard page 模式(需编译开关; 运行时模式见 GuardPageMode).
+    GuardPageMode GuardPages         = GuardPageMode::Off;
+    // 随机盐 canary 运行时开关(编译开关关闭时恒无效).
+    bool          EnableRandomCanary = true;
     // ---- 元数据预算(P5 接线; 经引擎 configure 传播到 MetadataBudget) ----
     // 核心/监控元数据硬预算; 监控侧软上限(存活映射 count-only 阈值、
     // 问题上限)由 MemoryTracker 以原子配置项维护(见 MemoryVisibility.hpp).
@@ -329,6 +375,7 @@ enum class MemoryEventType : uint8_t {
     UseAfterFree,
     DoubleFree,
     ValidationError,
+    HeapCorruption,
 };
 
 enum class AllocationLifetime : uint8_t {
@@ -344,6 +391,7 @@ struct AllocationDescriptor {
     bool     IsNoThrow    = false;
     uint32_t FrameIndex   = 0;
     uint32_t ResourceId   = 0;
+    uint32_t Flags        = 0; // AllocationFlagGuardPage 等
 };
 
 struct MemoryPrewarmRequest {
@@ -397,6 +445,8 @@ struct AllocationLayout {
     size_t   BlockSize         = 0;
     uint16_t SizeClassIndex    = InvalidSizeClass;
     bool     IsSmallAllocation = false;
+    // 页级 guard page: 已提交区间两侧各有一整页 PROT_NONE(仅 dedicated 路径).
+    bool HasGuardPages = false;
     // 释放路径经页映射反查后与调用方传入 size 不符（已按真实 class 纠正）.
     // 失配时绕过 quarantine：块未被 poinson, 扫描会产生假 UAF 事件.
     bool LayoutWasCorrected = false;
@@ -454,6 +504,66 @@ struct DebugHeader {
     uint16_t      Reserved           = 0;
     uint32_t      FrontGuardBytes    = 0;
     uint32_t      BackGuardBytes     = 0;
+    // H2: 每分配随机 canary 根值 = derive(Salt, AllocationId), 前后守卫字节与
+    //     投毒字节均由此派生; 校验侧重派生并与该字段比对可检测 AllocationId
+    //     被篡改(随机 canary 编译开启时有效, 否则恒 0).
+    std::uint64_t Canary             = 0;
+};
+
+// ---- 随机盐安全上下文(H2) ----
+// 每进程一份 64-bit 随机盐: 守卫 canary / 投毒字节 / 空闲块 next 指针编码
+// 全部由盐派生. 惰性初始化(首次使用时), 不依赖引擎构造顺序.
+struct SecurityContext {
+    uint64_t Salt = 0;
+
+    [[nodiscard]] static SecurityContext &instance() noexcept {
+        static SecurityContext Ctx{generateSalt()};
+        return Ctx;
+    }
+
+    // 固定用途标签, 使不同用途(前守卫/后守卫/投毒/编码)的派生互不相关.
+    static constexpr uint64_t TagCanarySeed = 0x50494343545200A1ull; // "PICCTR.."
+    static constexpr uint64_t TagFront      = 0x50494343545200A2ull;
+    static constexpr uint64_t TagBack       = 0x50494343545200A3ull;
+    static constexpr uint64_t TagFreed      = 0x50494343545200A4ull;
+    static constexpr uint64_t TagAlloc      = 0x50494343545200A5ull;
+
+    /** @brief 盐 + 用途标签 + 分配 id 派生 64-bit word(splitmix64 终混). */
+    [[nodiscard]] uint64_t canaryWord(const uint64_t Tag, const uint64_t Nonce) const noexcept {
+        uint64_t X = Salt ^ Tag ^ (Nonce * 0x9E3779B97F4A7C15ull);
+        X ^= X >> 30;
+        X *= 0xBF58476D1CE4E5B9ull;
+        X ^= X >> 27;
+        X *= 0x94D049BB133111EBull;
+        return X ^ (X >> 31);
+    }
+
+    /** @brief 派生单字节(投毒/未初始化填充). */
+    [[nodiscard]] uint8_t canaryByte(const uint64_t Tag, const uint64_t Nonce) const noexcept {
+        return static_cast<uint8_t>(canaryWord(Tag, Nonce) >> 32);
+    }
+
+    /** @brief 空闲块内嵌 next 指针的混淆键(与块地址绑定). */
+    [[nodiscard]] uint64_t linkMix(const void* Slot) const noexcept {
+        return Salt ^ ((reinterpret_cast<uintptr_t>(Slot) >> 3) * 0x9E3779B97F4A7C15ull);
+    }
+
+private:
+    [[nodiscard]] static uint64_t generateSalt() noexcept {
+        uint64_t Seed = 0x504943435452D15Aull; // 固定基值: random_device 退化时仍非零
+        try {
+            std::random_device Rd;
+            Seed ^= (static_cast<uint64_t>(Rd()) << 32) ^ static_cast<uint64_t>(Rd());
+        }
+        catch (...) {
+            // 熵源不可用: 保留基值, 后续与进程地址/时钟混合
+        }
+        // 与进程地址空间随机化(ASLR)与时钟混合, 使同构进程间盐也互不相同.
+        Seed ^= reinterpret_cast<uintptr_t>(&Seed) * 0x9E3779B97F4A7C15ull;
+        Seed ^= static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        return Seed | 1u; // 防零盐
+    }
 };
 
 template<typename Stage>
@@ -507,6 +617,55 @@ struct AllocatorRuntimeStatsSnapshot {
 
     // P5: 元数据预算统计(与游戏内存严格分账).
     mem::MetadataBudgetStats MetadataBudget{};
+};
+
+// ---- 堆一致性校验(H2) ---------------------------------------------------------
+// 离线能力: 在 quiescent 点(无并发分配/释放)显式调用, 遍历内部结构
+// (span/freelist/bucket/dedicated/quarantine/元数据预算)逐项校验一致性.
+
+enum class HeapCheckMode : uint8_t {
+    Structure, // L1: 结构一致性(链表/计数/归属/元数据预算)
+    Full,      // L2: 结构 + 在用块内容(header/canary/前后守卫)
+};
+
+enum class EHeapIssueKind : uint8_t {
+    Structure,   // 链表断裂/环/计数失配/归属越界
+    Guard,       // 在用块 header/守卫损坏(仅 Full 模式)
+    Dedicated,   // dedicated 记录/节点池不一致
+    Quarantine,  // quarantine 计数/字节不一致
+    Metadata,    // 元数据预算超限
+    ThreadCache, // 线程缓存计数/链不一致
+};
+
+struct HeapIssue {
+    EHeapIssueKind Kind    = EHeapIssueKind::Structure;
+    std::uintptr_t Address = 0; // 关联地址(块/span/记录), 可为 0
+    size_t         Size    = 0;
+    char           Message[160] = {}; // 固定缓冲: 校验期间不分配引擎堆内存
+};
+
+struct HeapIntegrityReport {
+    static constexpr size_t MaxIssues = 64;
+    std::array<HeapIssue, MaxIssues> Issues   = {};
+    size_t                           IssueCount = 0;
+    size_t                           BlocksChecked = 0;
+    bool                             Healthy = true;
+
+    /** @brief 追加一条问题记录; 满容量时丢弃后续(有界). */
+    void addIssue(const EHeapIssueKind Kind,
+                  const std::uintptr_t Address,
+                  const size_t Size,
+                  const char* Message) noexcept {
+        if (IssueCount >= MaxIssues || !Message) {
+            return;
+        }
+        HeapIssue &Issue = Issues[IssueCount++];
+        Issue.Kind       = Kind;
+        Issue.Address    = Address;
+        Issue.Size       = Size;
+        std::snprintf(Issue.Message, sizeof(Issue.Message), "%s", Message);
+        Healthy = false;
+    }
 };
 
 template<typename Ty>

@@ -1,6 +1,8 @@
 
 #include <infra/memory/detail/MemSpan.hpp>
 
+#include <infra/memory/detail/FreeList.hpp>
+
 #include <cassert>
 
 namespace infra::mem
@@ -50,12 +52,12 @@ void MemSpan::setup(
     std::byte* Block     = InSpanBase;
     std::byte* NextBlock = Block + InBlockSize;
     for (std::uint16_t I = 1; I < InTotalBlocks; ++I) {
-        *reinterpret_cast<void **>(Block) = NextBlock;
+        *reinterpret_cast<void **>(Block) = obfuscateBlockLink(Block, NextBlock);
         prefetchWrite(NextBlock);
         Block     = NextBlock;
         NextBlock = Block + InBlockSize;
     }
-    *reinterpret_cast<void **>(Block) = nullptr;
+    *reinterpret_cast<void **>(Block) = obfuscateBlockLink(Block, nullptr);
     FreeList                          = InSpanBase;
 }
 
@@ -65,12 +67,13 @@ void *MemSpan::popBlock() noexcept {
     }
 
     void* Block     = FreeList;
-    void* NextBlock = *reinterpret_cast<void **>(Block);
+    void* NextBlock = obfuscateBlockLink(Block, *reinterpret_cast<void **>(Block));
     FreeList        = NextBlock;
     --FreeBlocks;
 
     if (NextBlock) [[likely]] {
-        const void* NextNext = *reinterpret_cast<const void * const*>(NextBlock);
+        const void* NextNext = obfuscateBlockLink(
+            NextBlock, *reinterpret_cast<const void * const*>(NextBlock));
         prefetchRead(NextNext);
     }
     return Block;
@@ -84,12 +87,13 @@ void *MemSpan::popBatch(std::uint16_t MaxCount, void*&Tail) noexcept {
 
     void*         BatchHead = FreeList;
     void*         PrevTmp   = BatchHead;
-    void*         Current   = *reinterpret_cast<void **>(BatchHead);
+    void*         Current   = obfuscateBlockLink(BatchHead, *reinterpret_cast<void **>(BatchHead));
     std::uint16_t Popped    = 1;
 
     // 带预取的批量遍历
     while (Current && Popped < MaxCount) {
-        const void* NextNext = *reinterpret_cast<const void * const*>(Current);
+        const void* NextNext = obfuscateBlockLink(
+            Current, *reinterpret_cast<const void * const*>(Current));
         prefetchRead(NextNext);
 
         PrevTmp = Current;
@@ -97,7 +101,7 @@ void *MemSpan::popBatch(std::uint16_t MaxCount, void*&Tail) noexcept {
         ++Popped;
     }
 
-    *reinterpret_cast<void **>(PrevTmp) = nullptr;
+    *reinterpret_cast<void **>(PrevTmp) = obfuscateBlockLink(PrevTmp, nullptr);
     Tail                                = PrevTmp;
     FreeList                            = Current;
     FreeBlocks                          = static_cast<std::uint16_t>(FreeBlocks - Popped);
@@ -114,7 +118,7 @@ void MemSpan::pushBlock(void* Block) noexcept {
     // 违反即双重释放/越界归还, 快速失败(Release 构建下饱和加法吸收).
     assert(FreeBlocks < TotalBlocks && "MemSpan::pushBlock: double free or foreign block");
 
-    *reinterpret_cast<void **>(Block) = FreeList;
+    *reinterpret_cast<void **>(Block) = obfuscateBlockLink(Block, FreeList);
     FreeList                          = Block;
 
     // 饱和加法：FreeBlocks + (FreeBlocks < TotalBlocks ? 1 : 0)
@@ -132,7 +136,7 @@ void MemSpan::pushBatch(void* BatchHead, void* BatchTail, uint32_t BatchCount) n
     assert(BatchCount <= static_cast<uint32_t>(TotalBlocks - FreeBlocks) &&
            "MemSpan::pushBatch: double free or foreign block");
 
-    *reinterpret_cast<void **>(BatchTail) = FreeList;
+    *reinterpret_cast<void **>(BatchTail) = obfuscateBlockLink(BatchTail, FreeList);
     FreeList                              = BatchHead;
     const uint32_t Sum                    = static_cast<uint32_t>(FreeBlocks) + BatchCount;
     FreeBlocks                            = static_cast<uint16_t>(Sum < TotalBlocks ? Sum : TotalBlocks);

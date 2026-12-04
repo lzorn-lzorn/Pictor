@@ -185,6 +185,7 @@ struct MemoryStatisticsSnapshot {
     uint64_t GuardCorruptionCount = 0;
     uint64_t UseAfterFreeCount    = 0;
     uint64_t DoubleFreeCount      = 0;
+    uint64_t HeapCorruptionCount  = 0;
     size_t   CurrentBytes         = 0;
     size_t   PeakBytes            = 0;
 };
@@ -293,6 +294,10 @@ public:
                 Counts[CounterDoubleFree][Bucket].fetch_add(1, std::memory_order_relaxed);
                 break;
 
+            case MemoryEventType::HeapCorruption:
+                Counts[CounterHeapCorruption][Bucket].fetch_add(1, std::memory_order_relaxed);
+                break;
+
             default:
                 break;
         }
@@ -319,6 +324,7 @@ public:
         Value.GuardCorruptionCount = getSumCounter(CounterGuardCorruption);
         Value.UseAfterFreeCount    = getSumCounter(CounterUseAfterFree);
         Value.DoubleFreeCount      = getSumCounter(CounterDoubleFree);
+        Value.HeapCorruptionCount  = getSumCounter(CounterHeapCorruption);
         Value.CurrentBytes         = CurrentBytes.load(std::memory_order_relaxed);
         Value.PeakBytes            = PeakBytes.load(std::memory_order_relaxed);
         return Value;
@@ -360,6 +366,7 @@ private:
         CounterGuardCorruption,
         CounterUseAfterFree,
         CounterDoubleFree,
+        CounterHeapCorruption,
         CounterCount
     };
 
@@ -467,6 +474,7 @@ enum class EMemoryIssueType : uint8_t {
     GuardCorruption,
     UseAfterFree,
     ValidationError,
+    HeapCorruption,
     AllocationFailure,
     ReallocFailure,
 };
@@ -536,6 +544,7 @@ struct MemoryTrackerStatistics {
     uint64_t GuardCorruptionCount = 0;
     uint64_t UseAfterFreeCount    = 0;
     uint64_t ValidationErrorCount = 0;
+    uint64_t HeapCorruptionCount  = 0;
 
     uint64_t HookAllocationCount        = 0;
     uint64_t HookFreeCount              = 0;
@@ -652,6 +661,8 @@ private:
                 return "use_after_free";
             case EMemoryIssueType::ValidationError:
                 return "validation_error";
+            case EMemoryIssueType::HeapCorruption:
+                return "heap_corruption";
             case EMemoryIssueType::AllocationFailure:
                 return "allocation_failure";
             case EMemoryIssueType::ReallocFailure:
@@ -691,6 +702,8 @@ private:
         Writer.writeUInt(Stats.UseAfterFreeCount);
         Writer.writeKey("validationErrorCount");
         Writer.writeUInt(Stats.ValidationErrorCount);
+        Writer.writeKey("heapCorruptionCount");
+        Writer.writeUInt(Stats.HeapCorruptionCount);
         Writer.writeKey("hookAllocationCount");
         Writer.writeUInt(Stats.HookAllocationCount);
         Writer.writeKey("hookFreeCount");
@@ -1403,6 +1416,8 @@ private:
                 return "PageFree";
             case MemoryEventType::Reallocate:
                 return "Reallocate";
+            case MemoryEventType::HeapCorruption:
+                return "HeapCorruption";
             default:
                 return "Unknown";
         }
@@ -1435,6 +1450,7 @@ private:
         Dst.GuardCorruptionCount += Src.GuardCorruptionCount;
         Dst.UseAfterFreeCount    += Src.UseAfterFreeCount;
         Dst.ValidationErrorCount += Src.ValidationErrorCount;
+        Dst.HeapCorruptionCount  += Src.HeapCorruptionCount;
 
         Dst.HookAllocationCount        += Src.HookAllocationCount;
         Dst.HookFreeCount              += Src.HookFreeCount;
@@ -1800,6 +1816,21 @@ private:
                                    Event.Size,
                                    Event.Alignment,
                                    "Double free detected: block was released again after its header was invalidated.",
+                                   {},
+                                   Event.Timestamp,
+                                   threadIdFrom(Event.ThreadId));
+                    break;
+
+                case MemoryEventType::HeapCorruption:
+                    ++Shard.Statistics.HeapCorruptionCount;
+                    addIssueLocked(
+                                   Shard,
+                                   EMemoryIssueType::HeapCorruption,
+                                   EHookAllocationOp::Unknown,
+                                   reinterpret_cast<std::uintptr_t>(Event.UserPtr),
+                                   Event.Size,
+                                   Event.Alignment,
+                                   "Heap consistency check detected structure/content corruption.",
                                    {},
                                    Event.Timestamp,
                                    threadIdFrom(Event.ThreadId));

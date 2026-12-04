@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include <infra/memory/detail/FreeList.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
 
 namespace infra::mem{
@@ -149,7 +150,7 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
             (Address - reinterpret_cast<uintptr_t>(SpanObj->getSpanBase())) % SpanObj->getBlockSize() != 0) {
             break;
         }
-        void* Next = *reinterpret_cast<void **>(Current);
+        void* Next = obfuscateBlockLink(Current, *reinterpret_cast<void **>(Current));
 
         SpanBatch* Batch = FindBatch(SpanObj);
         if (!Batch) {
@@ -165,7 +166,7 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
             }
         }
 
-        *reinterpret_cast<void **>(Current) = Batch->Head;
+        *reinterpret_cast<void **>(Current) = obfuscateBlockLink(Current, Batch->Head);
         Batch->Head                         = Current;
         if (!Batch->Tail) {
             Batch->Tail = Current;
@@ -807,5 +808,91 @@ double CentralPool::toUsageRatio(size_t Used, size_t Capacity) noexcept {
     }
 
     return static_cast<double>(Used) / static_cast<double>(Capacity);
+}
+
+bool CentralPool::isPoolSpanObject(const MemSpan* Ptr) const {
+    if (!Ptr) {
+        return true; // 链尾视为合法
+    }
+
+    const uintptr_t Address = reinterpret_cast<uintptr_t>(Ptr);
+    for (const SpanPoolChunkRecord &Chunk : SpanPoolChunks) {
+        const uintptr_t Begin = reinterpret_cast<uintptr_t>(Chunk.Base);
+        const uintptr_t End   = Begin + Chunk.SpanCount * sizeof(MemSpan);
+        if (Address >= Begin && Address < End) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CentralPool::checkSpanList(
+    HeapIntegrityReport &Report,
+    const MemSpan*       Head,
+    const uint16_t       ExpectedClass,
+    const bool           ExpectEmpty,
+    const size_t         ExpectedEmptyCount) const {
+    if (!Head) {
+        return;
+    }
+
+    const MemSpan* Node  = Head;
+    const MemSpan* Prev  = nullptr;
+    size_t         Steps = 0;
+    size_t         Empty = 0;
+    constexpr size_t MaxSteps = 1u << 20;
+
+    while (Node) {
+        // 先做对象池范围校验, 再解引用任何字段(损坏的 Next 不会引发野指针读).
+        if (!isPoolSpanObject(Node)) {
+            Report.addIssue(EHeapIssueKind::Structure,
+                            reinterpret_cast<uintptr_t>(Node), 0,
+                            "span list link escapes span pool");
+            return;
+        }
+        if (++Steps > MaxSteps) {
+            Report.addIssue(EHeapIssueKind::Structure,
+                            reinterpret_cast<uintptr_t>(Node), 0,
+                            "span list exceeds bound (cycle suspected)");
+            return;
+        }
+        if (Node->Prev != Prev) {
+            Report.addIssue(EHeapIssueKind::Structure,
+                            reinterpret_cast<uintptr_t>(Node), 0,
+                            "span list back-link mismatch");
+            return;
+        }
+        if (Node->getSizeClassIndex() != ExpectedClass) {
+            Report.addIssue(EHeapIssueKind::Structure,
+                            reinterpret_cast<uintptr_t>(Node), 0,
+                            "span class mismatch in bucket list");
+            return;
+        }
+        // 状态约束: empty 列表只装空 span; partial 列表允许 empty(stealBlocks
+        // 把兄弟分片 span 偷空后其仍在 partial 列表, 属合法瞬时态)但不得是 full.
+        if (ExpectEmpty ? !Node->isEmpty() : Node->isFull()) {
+            Report.addIssue(EHeapIssueKind::Structure,
+                            reinterpret_cast<uintptr_t>(Node), 0,
+                            "span state mismatch in bucket list");
+            return;
+        }
+        if (Node->isReleased()) {
+            Report.addIssue(EHeapIssueKind::Structure,
+                            reinterpret_cast<uintptr_t>(Node), 0,
+                            "released span still linked in bucket list");
+            return;
+        }
+        if (ExpectEmpty) {
+            ++Empty;
+        }
+        Prev = Node;
+        Node = Node->Next;
+    }
+
+    if (ExpectEmpty && Empty != ExpectedEmptyCount) {
+        Report.addIssue(EHeapIssueKind::Structure,
+                        reinterpret_cast<uintptr_t>(Head), 0,
+                        "empty span list count mismatch");
+    }
 }
 }

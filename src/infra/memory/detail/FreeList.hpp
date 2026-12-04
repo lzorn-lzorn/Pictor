@@ -13,6 +13,21 @@
 namespace infra::mem{
 
 /**
+ * @brief 空闲块内嵌 next 指针的混淆(H2, 编译开关 INFRA_MEM_ENABLE_POINTER_ENCODING).
+ * @note 编码 = Value ^ (Salt ^ mix(Slot 地址)), XOR 对合: 同一函数即编码即解码.
+ *       使 freelist 元数据不再是明文指针; 块被越界写/use-after-free 写坏后,
+ *       pop 侧解码出非法地址, 由归属校验(probeBlock)/断言立即截获, 而非把
+ *       freelist 导向任意地址. 关闭开关时为恒等(零开销).
+ */
+[[nodiscard]] inline void* obfuscateBlockLink(const void* Slot, const void* Value) noexcept {
+    if constexpr (MemoryCompileEnablePointerEncoding) {
+        return reinterpret_cast<void*>(
+            reinterpret_cast<uintptr_t>(Value) ^ SecurityContext::instance().linkMix(Slot));
+    }
+    return const_cast<void*>(static_cast<const void*>(Value));
+}
+
+/**
  * @brief 无计数的侵入式单链表(栈)。只负责 next 指针的链接与弹出，
  *        不维护元素个数；计数/预算策略由派生类(FreeList)或使用方(DeferredFreeList)负责。
  * @note 节点指针复用块首 8 字节，无额外内存开销；所有操作均为栈式 O(1)/O(MaxCount)。

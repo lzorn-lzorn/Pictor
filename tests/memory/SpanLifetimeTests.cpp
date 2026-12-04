@@ -1,5 +1,6 @@
 #include "TestFramework.h"
 #include <infra/memory/detail/CentralPool.hpp>
+#include <infra/memory/detail/FreeList.hpp>
 
 #include <array>
 #include <atomic>
@@ -31,7 +32,9 @@ PICTOR_TEST_CASE(MemorySpanLifetimeMixedReturnAndConcurrentProbe)
         uint32_t count = 0;
         for (size_t block = 0; block < info.BlocksPerSpan; ++block) {
             for (size_t span = firstSpan; span < spanCount; ++span) {
-                *static_cast<void**>(spans[span][block]) = head;
+                // H2: 内嵌 next 指针经混淆写入(与分配器编码口径一致).
+                *static_cast<void**>(spans[span][block]) =
+                    obfuscateBlockLink(spans[span][block], head);
                 head = spans[span][block];
                 ++count;
             }
@@ -62,7 +65,7 @@ PICTOR_TEST_CASE(MemorySpanLifetimeMixedReturnAndConcurrentProbe)
     started.wait();
     for (size_t round = 0; round < 20; ++round) {
         auto& sibling = spans.front().back();
-        *static_cast<void**>(sibling) = nullptr;
+        *static_cast<void**>(sibling) = obfuscateBlockLink(sibling, nullptr);
         pool->returnBatch(sizeClass, sibling, 1);
         const auto fetched = pool->fetchBatch(sizeClass, &sibling, 1);
         PICTOR_CHECK_EQ(fetched, 1u);

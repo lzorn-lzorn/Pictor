@@ -213,6 +213,20 @@
 
 `allocate` 路由：`Size ≤ MaxBumpAllocation && Alignment ≤ 页大小` → bump（放不下则 `growSlab` 取新 slab）；否则 → 溢出（`allocateTransient` + 头插溢出链）。`reset`：非活跃缓冲的 slab 归还空闲池（超预算 `releasePages` 成"空壳"）+ 溢出块逐块 `deallocateTransient`。
 
+### 3.9b 内存安全加固（H2，全部 opt-in）
+
+文件: [detail/MemoryCommon.hpp](detail/MemoryCommon.hpp)（`SecurityContext`/`GuardPageMode`/`HeapIntegrityReport`）、[detail/FreeList.hpp](detail/FreeList.hpp)、[EncodedPtr.hpp](EncodedPtr.hpp)；编译开关见 §7。三项能力全部编译期门控、Release 默认零开销：
+
+| 能力 | 开关 | 原理 | 入口 |
+|---|---|---|---|
+| 随机盐 canary | `PICTOR_MEM_RANDOM_CANARY` | 每进程 64-bit 盐 + 每分配 AllocationId 派生守卫 word（`word‖~word`）与投毒字节；`DebugHeader.Canary` 存根值，校验侧重派生比对可检出 AllocationId 篡改 | 引擎 `initializeLayout/destroyLayout/guardsIntact/isQuarantinePatternIntact` |
+| 页级 guard page | `PICTOR_MEM_GUARD_PAGES` | 显式 `AllocationFlagGuardPage` 或 `GuardPageMode::Dedicated`：已提交用户区两侧各一页 `PROT_NONE`，越界在发生瞬间 SIGSEGV；区域不进 region cache | `AllocatorFacade::allocateGuarded`、引擎 `tryAllocateGuardedRegion` |
+| 内部指针编码 | `PICTOR_MEM_POINTER_ENCODING` | 空闲块内嵌 next 指针 = `value ^ (Salt ^ mix(块地址))`（XOR 对合），freelist 被写坏后 pop 解码出非法地址被归属校验截获 | `obfuscateBlockLink`（FreeList/MemSpan/CentralPool 全链路口径一致） |
+| 托管编码指针 | 同 `PICTOR_MEM_POINTER_ENCODING` | 句柄式 `EncodedPtr<T>`：用户持编码句柄，decode 才得真实地址；**不可接全局 operator new** | `makeEncoded/allocateEncoded/releaseEncoded` |
+| 堆一致性校验 | 无开关（离线 API） | quiescent 点调用：遍历 span 池/bucket 链表/freelist 链（环/重复/越界/计数）、dedicated 分片、quarantine、元数据预算；Full 模式加检在用块 header/守卫 | `AllocatorFacade::checkHeapIntegrity(HeapCheckMode)` |
+
+`checkHeapIntegrity` 约定：内部先 `flushDeferredFrees()`；**必须在无并发分配/释放的 quiescent 点调用**（多线程引擎应先让全部 worker 冲刷 TLS 缓存与 quarantine），报告有界（最多 64 条 issue，固定缓冲不经引擎堆分配）。
+
 ### 3.10 横切观测层
 
 文件: [detail/MemoryCommon.hpp](detail/MemoryCommon.hpp) / [detail/MemoryVisibility.hpp](detail/MemoryVisibility.hpp) / [detail/MemoryVisibility.cpp](detail/MemoryVisibility.cpp) / [detail/MemoryBench.hpp](detail/MemoryBench.hpp)
@@ -359,6 +373,9 @@ VM 慢路径事件(Reserve/Commit/Decommit/Release) 经有界队列在帧边界�
 | `PICTOR_MEM_CAPTURE_STACK` | OFF | 分配栈哈希 |
 | `PICTOR_MEM_DEBUG_INSTRUMENT_DEBUG_BUILDS` | ON | Debug 配置自动开启 guards+UAF |
 | `PICTOR_MEM_METADATA_TEST_HOOKS` | OFF | MetadataBudget OOM 注入测试钩子 |
+| `PICTOR_MEM_GUARD_PAGES` | OFF | 页级 guard page（H2）：守卫分配两侧各一页 PROT_NONE，越界瞬间 SIGSEGV |
+| `PICTOR_MEM_RANDOM_CANARY` | OFF | 随机盐 canary（H2，联动开启 guards）：守卫/投毒字节按每进程盐+AllocationId 派生 |
+| `PICTOR_MEM_POINTER_ENCODING` | OFF | 空闲块 next 指针混淆（H2）：freelist 元数据编码，写坏即非法地址 |
 
 `MemoryCommon.hpp` 内的编译期宏（`INFRA_MEM_ENABLE_LAZY_COMMIT` 等）按上述开关经 PUBLIC 定义传播，保证库与测试 ODR 一致。
 

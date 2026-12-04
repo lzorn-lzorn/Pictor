@@ -409,6 +409,15 @@ public:
     /** @brief 当前线程 ThreadCache deferred 保留字节数(无缓存时为 0, 不创建). */
     [[nodiscard]] size_t getCurrentThreadCacheDeferredBytes() noexcept;
 
+    /**
+     * @brief 堆一致性校验(H2, 离线): 遍历 span/freelist/bucket/dedicated/
+     *        quarantine/元数据预算逐项校验, Full 模式加检在用块内容.
+     * @note 必须在 quiescent 点调用(全部线程无并发分配/释放, 或已冲刷各自
+     *        TLS 缓存与 quarantine); 内部先执行 flushDeferredFrees().
+     * @return HeapIntegrityReport  Healthy=true 表示未发现问题(有界, 最多 64 条).
+     */
+    [[nodiscard]] HeapIntegrityReport checkHeapIntegrity(const HeapCheckMode Mode);
+
 private:
     struct DedicatedAllocation {
         VirtualRegion      Region;
@@ -416,6 +425,7 @@ private:
         size_t             RequestedSize      = 0;
         size_t             RequestedAlignment = 0;
         AllocationLifetime Lifetime           = AllocationLifetime::Default;
+        bool               HasGuardPages      = false; // H2: 两侧 PROT_NONE guard page
     };
 
     struct SmallBlockQuarantineEntry {
@@ -543,6 +553,13 @@ private:
             }
         }
 
+        // H2: 页级 guard page 布局走独立路径(两侧 PROT_NONE + 中部提交).
+        if constexpr (MemoryCompileEnableGuardPages) {
+            if (Context.Layout.HasGuardPages) {
+                return tryAllocateGuardedRegion<Lifetime>(Context);
+            }
+        }
+
         VirtualRegion Region = acquireDedicatedRegion<Lifetime>(Context.Layout.TotalSize);
 
         if (!Region.isValid()) {
@@ -634,6 +651,104 @@ private:
         return true;
     }
 
+    /**
+     * @brief H2: 页级 guard page 分配(仅 dedicated 路径, 编译开关门控).
+     * @note 布局: [PROT_NONE 一页][已提交: header+front+payload+back]
+     *       [PROT_NONE 一页]; 区域不进 region cache, 释放时整块归还系统.
+     */
+    template<AllocationLifetime Lifetime>
+    [[nodiscard]] bool tryAllocateGuardedRegion(AllocationContext &Context) {
+        const size_t PageSize = PageAllocator.getPageSize();
+
+        size_t Required = 0;
+        if (!checkedAdd(Context.Descriptor.Alignment, Context.Layout.HeaderSize, Required) ||
+            !checkedAdd(Required, Context.Layout.FrontGuard, Required) ||
+            !checkedAdd(Required, Context.Descriptor.Size, Required) ||
+            !checkedAdd(Required, Context.Layout.BackGuard, Required)) {
+            Context.Result.ErrorCode = std::make_error_code(std::errc::value_too_large);
+            return false;
+        }
+        if (Required > std::numeric_limits<size_t>::max() - (PageSize - 1) - 2 * PageSize) {
+            Context.Result.ErrorCode = std::make_error_code(std::errc::value_too_large);
+            return false;
+        }
+        const size_t CommitBytes  = alignup(Required, PageSize);
+        const size_t ReserveBytes = CommitBytes + 2 * PageSize;
+
+        // 保留 PROT_NONE 地址空间(guard page 必须用普通页, 禁用 huge page).
+        VirtualRegion Region = VirtualMemory::reserve(ReserveBytes, false, Config.PreferredNumaNode);
+        if (!Region.isValid()) {
+            Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
+            return false;
+        }
+
+        const uintptr_t RawAddress     = reinterpret_cast<uintptr_t>(Region.Base);
+        const uintptr_t MinUserAddress = RawAddress + PageSize + Context.Layout.HeaderSize + Context.Layout.FrontGuard;
+        const uintptr_t UserAddress    = alignup(MinUserAddress, Context.Descriptor.Alignment);
+        const size_t    UserOffset     = static_cast<size_t>(UserAddress - RawAddress);
+
+        size_t RequiredTail = 0;
+        if (!checkedAdd(UserOffset, Context.Descriptor.Size, RequiredTail) ||
+            !checkedAdd(RequiredTail, Context.Layout.BackGuard, RequiredTail)) {
+            VirtualMemory::release(Region);
+            Context.Result.ErrorCode = std::make_error_code(std::errc::value_too_large);
+            return false;
+        }
+        const size_t CommitEnd = alignup(RequiredTail, PageSize);
+        if (CommitEnd + PageSize > Region.ReservedSize) {
+            // 理论上不可达(ReserveBytes 已按 Required 上限预留), 失败关闭.
+            VirtualMemory::release(Region);
+            Context.Result.ErrorCode = std::make_error_code(std::errc::value_too_large);
+            return false;
+        }
+
+        // 只提交中部区间: 两侧各保留一整页 PROT_NONE(越界即 SIGSEGV).
+        if (!VirtualMemory::commit(Region, PageSize, CommitEnd - PageSize)) {
+            VirtualMemory::release(Region);
+            Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
+            return false;
+        }
+
+        Context.Layout.UserOffset = UserOffset;
+        Context.Layout.TotalSize  = Region.ReservedSize;
+        // 块首(header)位于已提交区间起点: Base + 前守卫页, 而非 Base.
+        Context.Runtime.RawPtr    = Region.Base + PageSize;
+        Context.Runtime.UserPtr   = reinterpret_cast<std::byte *>(UserAddress);
+        Context.Runtime.IsFromOS  = true;
+
+        DedicatedAllocation Record;
+        Record.Region             = Region;
+        Record.UserOffset         = UserOffset;
+        Record.RequestedSize      = Context.Descriptor.Size;
+        Record.RequestedAlignment = Context.Descriptor.Alignment;
+        Record.Lifetime           = Lifetime;
+        Record.HasGuardPages      = true;
+
+        DedicatedAllocationNode* Node = acquireDedicatedAllocationNode();
+        if (!Node) {
+            VirtualMemory::release(Region);
+            Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
+            return false;
+        }
+        Node->Record = Record;
+
+        {
+            DedicatedAllocationShard &Shard = getDedicatedAllocationShard(Context.Runtime.UserPtr);
+            std::lock_guard Lock(Shard.Mutex);
+            const uint64_t  Key            = dedicatedAllocationKey(Context.Runtime.UserPtr);
+            if (const auto [It, Inserted] = Shard.Allocations.emplace(Key, Node); !Inserted) {
+                releaseDedicatedAllocationNode(Node);
+                VirtualMemory::release(Region);
+                Context.Result.ErrorCode = std::make_error_code(std::errc::not_enough_memory);
+                return false;
+            }
+            Shard.ActiveCount.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        Context.Result.IsSuccess = true;
+        return true;
+    }
+
     void initializeLayout(AllocationContext &Context);
 
     void destroyLayout(AllocationContext &Context) noexcept;
@@ -681,7 +796,7 @@ private:
         }
 
         if constexpr (Lifetime == AllocationLifetime::Persistent) {
-            *reinterpret_cast<void **>(RawPtr) = nullptr;
+            *reinterpret_cast<void **>(RawPtr) = obfuscateBlockLink(RawPtr, nullptr);
             CentralPool.returnBatch(SizeClassIndex, RawPtr, 1);
             return;
         }
@@ -797,7 +912,7 @@ private:
         return VirtualMemory::reserveAndCommit(Bytes, Config.EnableHugePage, Config.PreferredNumaNode);
     }
 
-    void releaseDedicatedRegion(VirtualRegion &Region, const AllocationLifetime Lifetime) noexcept;
+    void releaseDedicatedRegion(VirtualRegion &Region, const AllocationLifetime Lifetime, const bool HasGuardPages) noexcept;
 
     void emitAllocationEvent(AllocationContext &Context);
 
@@ -811,6 +926,9 @@ private:
 
     /** @brief 广播 DoubleFree 事件(二次释放被拒绝时, 见 deallocateWithLifetime). */
     void emitDoubleFreeEvent(AllocationContext &Context) noexcept;
+
+    /** @brief 广播 HeapCorruption 事件(堆一致性校验发现问题时). */
+    void emitHeapCorruption(const HeapIssue &Issue) noexcept;
 
     [[nodiscard]] uint32_t captureStackId() const noexcept;
 
@@ -861,6 +979,9 @@ private:
 
     std::atomic<uint32_t> CurrentFrame              = 0;
     size_t                     ActiveDedicatedShardCount = MemoryFacadeMinShardCount;
+
+    // H2: 堆一致性校验串行化(校验器互斥; 与分配/释放的互斥由 quiescent 契约保证).
+    std::mutex HeapCheckMutex;
 
     std::array<DedicatedAllocationShard, MaxDedicatedShardCount> DedicatedAllocationShards = {};
 

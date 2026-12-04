@@ -13,6 +13,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include <infra/memory/detail/VirtualMemory.hpp>
 #include <infra/memory/detail/PageAllocator.hpp>
 #include <infra/memory/detail/MetadataBudget.hpp>
+#include <infra/memory/detail/FreeList.hpp>
 
 namespace infra::mem
 {
@@ -201,6 +203,71 @@ public:
      */
     bool shrinkSpanPool();
 
+    /**
+     * @brief 堆一致性校验(H2): 遍历 bucket 链表与 span 对象池 chunk, 校验
+     *        span 字段、freelist 链(环/重复/越界/计数闭合)与列表前后向链接;
+     *        Full 模式下对每个在用块回调 ValidateBlock 做内容校验.
+     * @param ValidateBlock void(const MemSpan&, std::byte*)  在用块内容校验器
+     *        (由引擎提供: header 魔数/canary/前后守卫).
+     * @note 必须在 quiescent 状态调用(无并发分配/释放); 校验期间不经引擎堆
+     *        分配(scratch 走元数据预算). 持有 SpanStorageMutex 全程串行.
+     */
+    template<typename BlockValidator>
+    void checkIntegrity(HeapIntegrityReport &Report, const HeapCheckMode Mode, BlockValidator &&ValidateBlock) {
+        std::lock_guard StorageLock(SpanStorageMutex);
+
+        // 0) 收集对象池自由链上的 span(字段未 reset, 直到下次 acquire 才清零;
+        //    其 BackingSpan 仍指向已归还页, 结构校验必须跳过它们).
+        std::unordered_set<
+            const MemSpan *, std::hash<const MemSpan *>, std::equal_to<const MemSpan *>,
+            ObserverAllocator<const MemSpan *, EMetadataCategory::TrackerActive>> FreeObjects;
+
+        const auto CollectFree = [&](std::atomic<MemSpan *> &Head) {
+            const MemSpan *Node  = Head.load(std::memory_order_relaxed);
+            size_t         Steps = 0;
+            while (Node) {
+                if (++Steps > (1u << 20)) {
+                    Report.addIssue(EHeapIssueKind::Structure, 0, 0,
+                                    "span pool free chain exceeds bound (cycle?)");
+                    return;
+                }
+                if (!isPoolSpanObject(Node)) {
+                    Report.addIssue(EHeapIssueKind::Structure,
+                                    reinterpret_cast<uintptr_t>(Node), 0,
+                                    "span pool free chain escapes span pool");
+                    return;
+                }
+                FreeObjects.insert(Node);
+                Node = Node->PoolNext;
+            }
+        };
+        CollectFree(SpanFreeList);
+        for (std::atomic<MemSpan *> &ClassHead : SpanClassFreeLists) {
+            CollectFree(ClassHead);
+        }
+
+        // 1) 各 size class 分片的 partial/empty span 链表: 前后向链接与状态一致.
+        for (uint16_t Class = 0; Class < NumSizeClasses; ++Class) {
+            const SizeClassBucket &Bucket = Buckets[Class];
+            for (size_t I = 0; I < ActiveBucketShardCount; ++I) {
+                const SizeClassBucketShard &Shard = Bucket.Shards[I];
+                checkSpanList(Report, Shard.PartialSpans, Class, false, 0);
+                checkSpanList(Report, Shard.EmptySpans, Class, true, Shard.EmptySpanCount);
+            }
+        }
+
+        // 2) 全部 chunk 中的存活 span: 结构字段 + freelist 链 + (Full) 在用块内容.
+        for (const SpanPoolChunkRecord &Chunk : SpanPoolChunks) {
+            for (size_t I = 0; I < Chunk.SpanCount; ++I) {
+                const MemSpan &Span = Chunk.Base[I];
+                if (FreeObjects.count(&Span) != 0 || !Span.getBackingSpan().isValid()) {
+                    continue; // 池中空闲对象(待复用, 字段为历史值)
+                }
+                checkSpanStructure(Report, Span, Mode, ValidateBlock);
+            }
+        }
+    }
+
 private:
     static constexpr size_t SpanPoolChunkSize = CentralPoolSpanPoolChunkSize;
 
@@ -274,6 +341,93 @@ private:
     bool shrinkSpanPoolLocked();
 
     void unregisterSpanPages(const MemSpan &InSpan);
+
+    // ---- 堆一致性校验(H2) ----------------------------------------------------
+    // 链表校验: 前后向链接一致、span 状态/class 匹配、无环、指针不逃出对象池.
+    void checkSpanList(
+        HeapIntegrityReport &Report,
+        const MemSpan*       Head,
+        uint16_t             ExpectedClass,
+        bool                 ExpectEmpty,
+        size_t               ExpectedEmptyCount) const;
+
+    // 单 span 校验: 字段自洽 + freelist 链(环/重复/越界/计数) + (Full) 内容回调.
+    template<typename BlockValidator>
+    void checkSpanStructure(
+        HeapIntegrityReport &Report,
+        const MemSpan &      Span,
+        const HeapCheckMode  Mode,
+        BlockValidator &     ValidateBlock) const {
+        const size_t     BlockSize   = Span.getBlockSize();
+        const uint16_t   TotalBlocks = Span.getTotalBlocks();
+        const uintptr_t  Base        = reinterpret_cast<uintptr_t>(Span.getSpanBase());
+
+        if (BlockSize == 0 || BlockSize % SmallBlockAlignment != 0) {
+            Report.addIssue(EHeapIssueKind::Structure, Base, BlockSize, "span block size invalid");
+            return;
+        }
+        if (Span.getSizeClassIndex() >= NumSizeClasses || TotalBlocks == 0) {
+            Report.addIssue(EHeapIssueKind::Structure, Base, BlockSize, "span class/blocks invalid");
+            return;
+        }
+        if (Span.getBackingSpan().Base != Span.getSpanBase() ||
+            static_cast<size_t>(TotalBlocks) * BlockSize > Span.getBackingSpan().getBytes()) {
+            Report.addIssue(EHeapIssueKind::Structure, Base, BlockSize, "span backing range mismatch");
+            return;
+        }
+        if (Span.isReleased()) {
+            Report.addIssue(EHeapIssueKind::Structure, Base, BlockSize, "released span still has live pages");
+            return;
+        }
+
+        // 空闲块位图: 标记 freelist 成员, 供链校验去重与 Full 模式定位在用块.
+        std::vector<uint64_t, ObserverAllocator<uint64_t, EMetadataCategory::TrackerActive>> Seen(
+            (static_cast<size_t>(TotalBlocks) + 63) / 64, 0);
+
+        void* Node    = Span.getFreeListHead();
+        size_t Steps  = 0;
+        bool   Broken = false;
+        while (Node) {
+            if (++Steps > TotalBlocks) {
+                Report.addIssue(EHeapIssueKind::Structure, reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                "freelist exceeds span capacity (cycle/overflow)");
+                Broken = true;
+                break;
+            }
+            if (!isBlockInSpan(Span, Node) ||
+                (reinterpret_cast<uintptr_t>(Node) - Base) % BlockSize != 0) {
+                Report.addIssue(EHeapIssueKind::Structure, reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                "freelist block out of span or unaligned");
+                Broken = true;
+                break;
+            }
+            const size_t Index = (reinterpret_cast<uintptr_t>(Node) - Base) / BlockSize;
+            if ((Seen[Index / 64] & (1ull << (Index % 64))) != 0) {
+                Report.addIssue(EHeapIssueKind::Structure, reinterpret_cast<uintptr_t>(Node), BlockSize,
+                                "freelist duplicate block");
+                Broken = true;
+                break;
+            }
+            Seen[Index / 64] |= 1ull << (Index % 64);
+            Node = obfuscateBlockLink(Node, *reinterpret_cast<void* const*>(Node));
+        }
+        if (!Broken && Steps != Span.getFreeBlocks()) {
+            Report.addIssue(EHeapIssueKind::Structure, Base, BlockSize, "freelist count mismatch");
+        }
+        Report.BlocksChecked += TotalBlocks;
+
+        if (Mode == HeapCheckMode::Full && !Broken) {
+            for (size_t Index = 0; Index < TotalBlocks; ++Index) {
+                if ((Seen[Index / 64] & (1ull << (Index % 64))) != 0) {
+                    continue; // 空闲块跳过
+                }
+                ValidateBlock(Span, Span.getSpanBase() + Index * BlockSize);
+            }
+        }
+    }
+
+    /** @brief 指针是否落在某个 span 池 chunk 的 MemSpan 数组范围内. */
+    [[nodiscard]] bool isPoolSpanObject(const MemSpan* Ptr) const;
 
     void applyReturnedBatchLocked(SizeClassBucketShard &Shard,
                                   MemSpan &             InSpan,

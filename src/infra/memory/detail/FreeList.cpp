@@ -7,7 +7,7 @@ void IntrusiveBlockStack::push(void* Block) noexcept {
         return;
     }
 
-    *reinterpret_cast<void **>(Block) = Head;
+    *reinterpret_cast<void **>(Block) = obfuscateBlockLink(Block, Head);
     Head                              = Block;
 }
 
@@ -22,7 +22,7 @@ void *IntrusiveBlockStack::pop() noexcept {
     // mov rdx, QWORD PTR [rax]   ; load 2: 读 *Block
     // 换句话说 load Head -> 得到 Block 地址 -> load *Block -> 得到 next
     void* Block = Head;
-    void* Next  = *reinterpret_cast<void **>(Block);
+    void* Next  = obfuscateBlockLink(Block, *reinterpret_cast<void **>(Block));
     Head        = Next; // load-load 依赖
 
     // 预取 Next 的 cache line，让下一次 pop 的 *Next load 命中
@@ -37,7 +37,7 @@ void IntrusiveBlockStack::pushBatch(void* BatchHead, void* BatchTail) noexcept {
         return;
     }
 
-    *reinterpret_cast<void **>(BatchTail) = Head;
+    *reinterpret_cast<void **>(BatchTail) = obfuscateBlockLink(BatchTail, Head);
     Head                                  = BatchHead;
 }
 
@@ -53,10 +53,10 @@ uint16_t IntrusiveBlockStack::popBatch(uint16_t MaxCount, void*& OutHead, void*&
     uint16_t Popped    = 0;
     while (Current && Popped < MaxCount) {
         OutTail = Current;
-        Current = *reinterpret_cast<void **>(Current);
+        Current = obfuscateBlockLink(Current, *reinterpret_cast<void **>(Current));
         ++Popped;
     }
-    *reinterpret_cast<void **>(OutTail) = nullptr;
+    *reinterpret_cast<void **>(OutTail) = obfuscateBlockLink(OutTail, nullptr);
     Head                                = Current;
     OutHead                             = BatchHead;
     return Popped;

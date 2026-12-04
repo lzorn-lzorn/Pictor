@@ -49,6 +49,10 @@ option(PICTOR_MEM_UAF_DETECTION "Enable quarantine-based use-after-free detectio
 option(PICTOR_MEM_INTERNAL_BENCH_TIMING "Enable allocator-internal bench timing" OFF)
 option(PICTOR_MEM_CAPTURE_STACK "Capture allocation stack ids" OFF)
 option(PICTOR_MEM_DEBUG_INSTRUMENT_DEBUG_BUILDS "Enable guards+UAF automatically for Debug configurations" ON)
+# ---- H2 内存安全加固 ----
+option(PICTOR_MEM_GUARD_PAGES "Enable page-level guard pages around guarded/dedicated allocations" OFF)
+option(PICTOR_MEM_RANDOM_CANARY "Enable per-process random-salt canary (forces guards)" OFF)
+option(PICTOR_MEM_POINTER_ENCODING "Enable free-block next-pointer obfuscation (freelist hardening)" OFF)
 # P1 验收: 元数据预算 OOM 注入测试钩子. 经 PUBLIC 定义同时传给库与测试,
 # 保证头文件内 #if 门控的 inline 成员在所有 TU 中 ODR 一致.
 option(PICTOR_MEM_METADATA_TEST_HOOKS "Enable MetadataBudget OOM-injection test hooks" OFF)
@@ -56,6 +60,11 @@ option(PICTOR_MEM_METADATA_TEST_HOOKS "Enable MetadataBudget OOM-injection test 
 if(PICTOR_MEM_UAF_DETECTION AND NOT PICTOR_MEM_DEBUG_GUARDS)
     set(PICTOR_MEM_DEBUG_GUARDS ON CACHE BOOL "Enabled by PICTOR_MEM_UAF_DETECTION" FORCE)
     message(STATUS "InfraMemory: PICTOR_MEM_UAF_DETECTION requires PICTOR_MEM_DEBUG_GUARDS; enabled it.")
+endif()
+
+if(PICTOR_MEM_RANDOM_CANARY AND NOT PICTOR_MEM_DEBUG_GUARDS)
+    set(PICTOR_MEM_DEBUG_GUARDS ON CACHE BOOL "Enabled by PICTOR_MEM_RANDOM_CANARY" FORCE)
+    message(STATUS "InfraMemory: PICTOR_MEM_RANDOM_CANARY requires PICTOR_MEM_DEBUG_GUARDS; enabled it.")
 endif()
 
 # $<CONFIG:Debug> 同时覆盖单配置生成器(Ninja/CMAKE_BUILD_TYPE=Debug)与多配置
@@ -66,6 +75,9 @@ target_compile_definitions(InfraMemory PUBLIC
     $<$<BOOL:${PICTOR_MEM_INTERNAL_BENCH_TIMING}>:INFRA_MEM_ENABLE_INTERNAL_BENCH_TIMING=1>
     $<$<BOOL:${PICTOR_MEM_CAPTURE_STACK}>:INFRA_MEM_CAPTURE_STACK=1>
     $<$<BOOL:${PICTOR_MEM_METADATA_TEST_HOOKS}>:INFRA_MEM_METADATA_BUDGET_TEST_HOOKS=1>
+    $<$<BOOL:${PICTOR_MEM_GUARD_PAGES}>:INFRA_MEM_ENABLE_GUARD_PAGES=1>
+    $<$<BOOL:${PICTOR_MEM_RANDOM_CANARY}>:INFRA_MEM_ENABLE_RANDOM_CANARY=1>
+    $<$<BOOL:${PICTOR_MEM_POINTER_ENCODING}>:INFRA_MEM_ENABLE_POINTER_ENCODING=1>
 )
 
 target_link_libraries(InfraMemory PUBLIC InfraCommon InfraContainers)
