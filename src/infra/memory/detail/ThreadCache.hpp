@@ -82,6 +82,10 @@ public:
         return DeferredBytes;
     }
 
+    [[nodiscard]] CentralPool *getCentralPool() const noexcept {
+        return CentralPool;
+    }
+
     /**
      * @brief H2 堆一致性校验: 逐 size class 校验 freelist/deferred 链(环/重复/
      *        悬挂)与字节计数闭合(CurrentBytes/DeferredBytes == Σ块尺寸).
@@ -249,11 +253,18 @@ public:
 
         // 优先复用线程退出时回收的缓存对象
         {
-            std::lock_guard Lock(RecycleLock);
+            std::lock_guard Lock(recycleLock());
             if (RecycleList) {
-                Slot.Cache              = RecycleList;
-                RecycleList             = RecycleList->RecycleNext;
-                Slot.Cache->RecycleNext = nullptr;
+                ThreadCache* Reused = RecycleList;
+                RecycleList        = Reused->RecycleNext;
+                Reused->RecycleNext = nullptr;
+                // F6 修复: 回收对象若绑定的是旧 CentralPool/Config(二次 bind 场景),
+                // 就地重建为当前绑定, 否则会继续操作已失效的旧中央池.
+                if (Reused->getCentralPool() != CentralPool) {
+                    Reused->~ThreadCache();
+                    new (Reused) ThreadCache(*CentralPool, *Config);
+                }
+                Slot.Cache = Reused;
             }
         }
 
@@ -308,7 +319,7 @@ private:
         }
 
         Slot.Cache->flushAll();
-        std::lock_guard Lock(RecycleLock);
+        std::lock_guard Lock(recycleLock());
         Slot.Cache->RecycleNext = RecycleList;
         RecycleList             = Slot.Cache;
         Slot.Cache              = nullptr;
@@ -322,17 +333,23 @@ private:
 
     static std::atomic<CentralPool *>           CentralPoolRef;
     static std::atomic<const AllocatorConfig *> ConfigRef;
-    static SpinLock                             RecycleLock;
     static ThreadCache*                         RecycleList;
-    // TLS 槽位: 带非平凡析构(线程退出时回收缓存), 定义位于 ThreadCache.cpp
-    // (inline thread_local 类成员在 macOS 链接器下会产生重复 TLS 包装符号).
+    // F2: 回收锁经"永不析构"的 placement-new 存储提供 —— detached 线程在静态
+    // 析构期退出时 TLS 析构器仍会触达它, 若为普通内联 static SpinLock 则可能
+    // 已析构(pthread_spin_destroy), 造成 UAF.
+    static SpinLock &recycleLock() noexcept;
     static thread_local ThreadLocalSlot         Slot;
 };
 
 inline std::atomic<CentralPool *>           ThreadCacheRegistry::CentralPoolRef = nullptr;
 inline std::atomic<const AllocatorConfig *> ThreadCacheRegistry::ConfigRef      = nullptr;
-inline SpinLock                             ThreadCacheRegistry::RecycleLock    = {};
 inline ThreadCache*                         ThreadCacheRegistry::RecycleList    = nullptr;
+
+inline SpinLock &ThreadCacheRegistry::recycleLock() noexcept {
+    alignas(SpinLock) static unsigned char Storage[sizeof(SpinLock)];
+    static SpinLock* Lock = new (Storage) SpinLock();
+    return *Lock;
+}
 } // namespace infra::mem
 
 

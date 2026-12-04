@@ -233,21 +233,22 @@ bool VirtualMemory::decommit(VirtualRegion& Region, size_t Offset, size_t Bytes)
     return true;
 }
 
-void VirtualMemory::release(VirtualRegion& Region) noexcept {
+bool VirtualMemory::release(VirtualRegion& Region) noexcept {
     if (!Region.isValid()) [[unlikely]] {
-        return;
+        return true;
     }
 #if defined(_WIN32)
     if (!::VirtualFree(Region.Base, 0, MEM_RELEASE)) {
-        return;
+        return false; // F7: 失败时保留 Region 句柄, 调用方可重试, 避免地址空间永久泄漏
     }
 #else
     if (::munmap(Region.Base, Region.ReservedSize) != 0) {
-        return;
+        return false;
     }
 #endif
     emitBackendEvent(MemoryEventType::Release, Region.Base, Region.ReservedSize);
     Region.reset();
+    return true;
 }
 
 #if defined(_WIN32)

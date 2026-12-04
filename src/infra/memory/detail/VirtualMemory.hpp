@@ -149,9 +149,10 @@ public:
 
     /**
      * @brief 释放虚拟地址空间,
-     * @param Region
+     * @return true 表示释放成功; false 表示 OS 释放失败(地址空间仍保留,
+     *         Region 未 reset, 调用方可保留句柄重试或延后处理, 避免永久泄漏).
      */
-    static void release(VirtualRegion& Region) noexcept;
+    static bool release(VirtualRegion& Region) noexcept;
 
 private:
     static VirtualRegion map(size_t Bytes, bool Committed, bool Huge, int32_t Node) noexcept;

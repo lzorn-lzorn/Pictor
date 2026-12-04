@@ -33,6 +33,7 @@ add_executable(InfraTests
     memory/MetadataBudgetTests.cpp
     memory/ScratchAllocatorTests.cpp
     memory/SecurityHardeningTests.cpp
+    memory/ReviewFindingsTests.cpp
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     benchmark/BenchmarkMain.cpp
@@ -44,6 +45,15 @@ add_executable(InfraTests
 target_link_libraries(InfraTests PRIVATE Infra)
 target_include_directories(InfraTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(InfraTests PRIVATE cxx_std_23)
+
+# AllocatorSweep — 独立 sweep 基准工具(AllocatorFacade vs malloc), 三维全面比较
+# (分配频率/吞吐、分配尺寸、线程数), 输出 allocator_sweep.csv.
+add_executable(AllocSweep
+    benchmark/AllocatorSweep.cpp
+)
+target_link_libraries(AllocSweep PRIVATE Infra)
+target_include_directories(AllocSweep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(AllocSweep PRIVATE cxx_std_23)
 target_compile_definitions(InfraTests PRIVATE
     TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     TEST_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}"

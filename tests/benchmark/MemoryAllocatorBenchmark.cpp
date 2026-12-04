@@ -170,19 +170,19 @@ namespace
 
     // ============================ 单线程 burst ============================
 
-    void bmAllocBurst64() { burstLoop(BurstCount, 64, [] { return AllocatorFacade::allocate(64, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 64, 16); }, [] { AllocatorFacade::flushCurrentThreadCache(); }); }
+    void bmAllocBurst64() { burstLoop(BurstCount, 64, [] { return AllocatorFacade::allocate(64, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 64, 16); }, [] { AllocatorFacade::setCurrentFrame(1); }); }
     void bmMallocBurst64() { burstLoop(BurstCount, 64, [] { return std::malloc(64); }, [](void* P) { std::free(P); }, [] {}); }
     void bmNewBurst64() { burstLoop(BurstCount, 64, [] { return ::operator new(64); }, [](void* P) { ::operator delete(P); }, [] {}); }
 
-    void bmAllocBurst1k() { burstLoop(Burst1k, 1024, [] { return AllocatorFacade::allocate(1024, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 1024, 16); }, [] { AllocatorFacade::flushCurrentThreadCache(); }); }
+    void bmAllocBurst1k() { burstLoop(Burst1k, 1024, [] { return AllocatorFacade::allocate(1024, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 1024, 16); }, [] { AllocatorFacade::setCurrentFrame(1); }); }
     void bmMallocBurst1k() { burstLoop(Burst1k, 1024, [] { return std::malloc(1024); }, [](void* P) { std::free(P); }, [] {}); }
     void bmNewBurst1k() { burstLoop(Burst1k, 1024, [] { return ::operator new(1024); }, [](void* P) { ::operator delete(P); }, [] {}); }
 
-    void bmAllocBurst4k() { burstLoop(Burst4k, 4096, [] { return AllocatorFacade::allocate(4096, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 4096, 16); }, [] { AllocatorFacade::flushCurrentThreadCache(); }); }
+    void bmAllocBurst4k() { burstLoop(Burst4k, 4096, [] { return AllocatorFacade::allocate(4096, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 4096, 16); }, [] { AllocatorFacade::setCurrentFrame(1); }); }
     void bmMallocBurst4k() { burstLoop(Burst4k, 4096, [] { return std::malloc(4096); }, [](void* P) { std::free(P); }, [] {}); }
     void bmNewBurst4k() { burstLoop(Burst4k, 4096, [] { return ::operator new(4096); }, [](void* P) { ::operator delete(P); }, [] {}); }
 
-    void bmAllocBurst64k() { burstLoop(Burst64k, 65536, [] { return AllocatorFacade::allocate(65536, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 65536, 16); }, [] { AllocatorFacade::flushCurrentThreadCache(); }); }
+    void bmAllocBurst64k() { burstLoop(Burst64k, 65536, [] { return AllocatorFacade::allocate(65536, 16); }, [](void* P) { AllocatorFacade::deallocate(P, 65536, 16); }, [] { AllocatorFacade::setCurrentFrame(1); }); }
     void bmMallocBurst64k() { burstLoop(Burst64k, 65536, [] { return std::malloc(65536); }, [](void* P) { std::free(P); }, [] {}); }
     void bmNewBurst64k() { burstLoop(Burst64k, 65536, [] { return ::operator new(65536); }, [](void* P) { ::operator delete(P); }, [] {}); }
 
@@ -194,7 +194,7 @@ namespace
 
     // ============================ 零填充 ==================================
 
-    void bmAllocZero64() { burstLoop(BurstCount, 64, [] { return AllocatorFacade::allocate(64, 16, 0, true); }, [](void* P) { AllocatorFacade::deallocate(P, 64, 16); }, [] { AllocatorFacade::flushCurrentThreadCache(); }); }
+    void bmAllocZero64() { burstLoop(BurstCount, 64, [] { return AllocatorFacade::allocate(64, 16, 0, true); }, [](void* P) { AllocatorFacade::deallocate(P, 64, 16); }, [] { AllocatorFacade::setCurrentFrame(1); }); }
     void bmCallocZero64() { burstLoop(BurstCount, 64, [] { return std::calloc(64, 1); }, [](void* P) { std::free(P); }, [] {}); }
 
     // ============================ 多线程 reuse ============================

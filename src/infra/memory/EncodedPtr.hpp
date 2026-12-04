@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -67,7 +68,10 @@ private:
     }
 
     [[nodiscard]] T *decode() const noexcept {
-        return reinterpret_cast<T *>(Encoded ^ key());
+        // 空句柄(Encoded==0)必须解码为 nullptr: 盐非零, 直接异或会把空句柄
+        // 解码成非空野指针, 使 get()/release() 与 operator bool() 语义分裂,
+        // 且 releaseEncoded 会对野地址执行析构.
+        return Encoded == 0 ? nullptr : reinterpret_cast<T *>(Encoded ^ key());
     }
 };
 
@@ -75,12 +79,21 @@ struct EncodedPtrFactory {
     template<typename T, typename... Params>
     [[nodiscard]] static EncodedPtr<T> make(Params &&...Args) {
         void *Raw = AllocatorFacade::allocate(sizeof(T), alignof(T), 0, false, false);
-        T *   Obj = new (Raw) T(std::forward<Params>(Args)...);
-        return EncodedPtr<T>(Obj);
+        // 构造抛异常时归还已分配内存, 否则泄漏(且不会被观测器计账为释放).
+        try {
+            T *Obj = new (Raw) T(std::forward<Params>(Args)...);
+            return EncodedPtr<T>(Obj);
+        } catch (...) {
+            AllocatorFacade::deallocate(Raw, sizeof(T), alignof(T));
+            throw;
+        }
     }
 
     template<typename T>
     [[nodiscard]] static EncodedPtr<T> allocateArray(const size_t Count) {
+        if (Count > std::numeric_limits<size_t>::max() / sizeof(T)) [[unlikely]] {
+            throwBadAllocException();
+        }
         const size_t Bytes = sizeof(T) * (Count ? Count : 1);
         void *       Raw   = AllocatorFacade::allocate(Bytes, alignof(T));
         return EncodedPtr<T>(static_cast<T *>(Raw));

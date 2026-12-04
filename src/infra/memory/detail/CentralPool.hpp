@@ -131,7 +131,7 @@ public:
         double SpanObjectPoolUsageRatio = 0.0;
     };
 
-    explicit CentralPool(PageAllocator &);
+    explicit CentralPool(PageAllocator &, size_t EmptySpanRetainBytes = CentralPoolEmptySpanRetainTargetBytes);
 
     CentralPool(const CentralPool &) = delete;
 
@@ -276,6 +276,9 @@ private:
         MemSpan* PartialSpans   = nullptr;
         MemSpan* EmptySpans     = nullptr;
         size_t   EmptySpanCount = 0;
+        // B: 本分片该类最近需求高水位(partial+empty span 总数的历史峰值),
+        //    供 trimEmptySpansLocked 自适应保留, 避免帧式突发反复重建 span.
+        size_t   SpanHighWater  = 0;
     };
 
     struct SizeClassBucket {
@@ -444,6 +447,7 @@ private:
     PageAllocator* PageAllocator          = nullptr;
     size_t         PageSize               = 0;
     size_t         ActiveBucketShardCount = 8;
+    size_t         EmptySpanRetainBytes   = CentralPoolEmptySpanRetainTargetBytes; // A: 可配置保留预算
 
     std::array<SizeClass, NumSizeClasses>       Classes = {};
     std::array<SizeClassBucket, NumSizeClasses> Buckets = {};

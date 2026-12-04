@@ -195,8 +195,7 @@ struct MetadataBudgetStats {
  *       绝不经过 operator new / 引擎管线 / 事件总线(自举隔离).
  *
  *       快路径(Enforced)为无锁 CAS bump, 慢路径(grow)持 GrowMutex;
- *       预算检查在 bump 前以"请求字节 + 最大 padding"预检, 成功后按请求
- *       字节精确记账.
+ *        预算按【请求字节】原子预留与记账(B2), padding 属内部碎片不进预算.
  */
 class MetadataBudget {
 public:
@@ -322,6 +321,13 @@ private:
      */
     [[nodiscard]] bool checkBudget(EMetadataCategory Cat, size_t Bytes) const noexcept;
 
+    /**
+     * @brief 原子预算预留(Enforced, B2): fetch_add 占用配额, 超限回滚.
+     * @note 成功后须在失败路径用 accountDeallocation 归还; 成功路径不再
+     *       调用 accountAllocation(峰值已在此更新).
+     */
+    [[nodiscard]] bool reserveBudget(EMetadataCategory Cat, size_t Bytes) noexcept;
+
     /** @brief 慢路径扩容: 直接 VirtualMemory::reserve/commit, 锁内执行. */
     [[nodiscard]] bool growLocked(EMetadataCategory Cat, size_t MinBytes) noexcept;
 
@@ -416,7 +422,12 @@ inline size_t MetadataBudget::getTotalPeak() const noexcept {
 }
 
 inline size_t MetadataBudget::getTotalLimit() const noexcept {
-    return Config.CoreBudgetBytes + Config.ObserverBudgetBytes;
+    // B4 修复: 两预算相加可能回绕为 0(超限拒绝一切), 饱和到 size_t 上限.
+    const size_t Core     = Config.CoreBudgetBytes;
+    const size_t Observer = Config.ObserverBudgetBytes;
+    return Core > std::numeric_limits<size_t>::max() - Observer
+               ? std::numeric_limits<size_t>::max()
+               : Core + Observer;
 }
 
 inline size_t MetadataBudget::getRejectedCount() const noexcept {
@@ -485,6 +496,37 @@ inline void MetadataBudget::accountDeallocation(const EMetadataCategory Cat, con
                                  TotalPrev - std::min(TotalPrev, Bytes),
                                  std::memory_order_relaxed)) {
     }
+}
+
+/**
+ * @brief B2 修复: 原子预算预留 —— 先 fetch_add 占用配额, 超限即回滚并拒绝.
+ * @note 替代原先"checkBudget(读) → accountAllocation(加)"的 check-then-act,
+ *       消除 N 个并发 acquire 同时通过预检共同超额的问题; 峰值同步更新.
+ * @return true 表示配额已预留成功(调用方成功后无需再 accountAllocation);
+ *         失败时配额已回滚.
+ */
+inline bool MetadataBudget::reserveBudget(const EMetadataCategory Cat, const size_t Bytes) noexcept {
+    CategoryCell &Cell = Cells[static_cast<size_t>(Cat)];
+    const size_t  CategoryLimit = getLimit(Cat);
+    const size_t  CatNow        = Cell.Used.fetch_add(Bytes, std::memory_order_relaxed);
+    if (Bytes > CategoryLimit || CatNow > CategoryLimit - Bytes) {
+        Cell.Used.fetch_sub(Bytes, std::memory_order_relaxed);
+        RejectedCount.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    const size_t TotalLimit = getTotalLimit();
+    const size_t TotalNow   = TotalUsed.fetch_add(Bytes, std::memory_order_relaxed);
+    if (Bytes > TotalLimit || TotalNow > TotalLimit - Bytes) {
+        TotalUsed.fetch_sub(Bytes, std::memory_order_relaxed);
+        Cell.Used.fetch_sub(Bytes, std::memory_order_relaxed);
+        RejectedCount.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+
+    updateMetadataPeak(Cell.Peak, CatNow + Bytes);
+    updateMetadataPeak(TotalPeak, TotalNow + Bytes);
+    return true;
 }
 
 // ---------------- STL 适配器 ----------------

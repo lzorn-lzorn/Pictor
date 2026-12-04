@@ -137,12 +137,25 @@ uint32_t ThreadCache::prefill(uint16_t SizeClassIndex, uint32_t Count) {
     // deallocate 会立刻 trim 掉预填块; 幂等(重复调用不会无限叠加).
     const uint32_t Target   = std::min<uint32_t>(Count, List.getMaxCount());
     const uint32_t Existing = static_cast<uint32_t>(std::min<size_t>(List.getCount(), Target));
-    const uint32_t Need     = Target - Existing;
+    uint32_t       Need     = Target - Existing;
     if (Need == 0) {
         return 0;
     }
 
     const size_t BlockSize = classIndexToSize(SizeClassIndex);
+
+    // F5 修复: 预填也受全局 MaxBytes 约束, 避免逐类预填后 CurrentBytes 远超
+    // ThreadCacheMaxBytes(旧实现只在引擎 warmupThreadCache 外层粗查, 本函数
+    // 被直接调用时完全无界).
+    if (MaxBytes != 0) {
+        const size_t Headroom = CurrentBytes < MaxBytes ? MaxBytes - CurrentBytes : 0;
+        const uint32_t Affordable = static_cast<uint32_t>(std::min<size_t>(Need, Headroom / BlockSize));
+        Need = Affordable;
+        if (Need == 0) {
+            return 0;
+        }
+    }
+
     void*        Batch[ThreadCacheDeferredDrainMaxBatch] = {};
     uint32_t     Filled = 0;
     while (Filled < Need) {

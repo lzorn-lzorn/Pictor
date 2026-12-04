@@ -64,9 +64,17 @@ bool MetadataBudget::checkBudget(const EMetadataCategory Cat, const size_t Bytes
     }
 
 #if INFRA_MEM_METADATA_BUDGET_TEST_HOOKS
+    // B5 修复: 用 CAS 原子扣减注入计数, 避免并发下 fetch_sub 从 0 回绕到
+    // UINT64_MAX 导致该类被永久拒绝.
     std::atomic<uint64_t> &Remaining = RejectionInjectionRemaining[static_cast<size_t>(Cat)];
-    if (Remaining.load(std::memory_order_relaxed) != 0) {
-        if (Remaining.fetch_sub(1, std::memory_order_relaxed) != 0) {
+    for (;;) {
+        uint64_t Cur = Remaining.load(std::memory_order_relaxed);
+        if (Cur == 0) {
+            break;
+        }
+        if (Remaining.compare_exchange_weak(Cur, Cur - 1,
+                                            std::memory_order_relaxed,
+                                            std::memory_order_relaxed)) {
             RejectedCount.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -163,6 +171,11 @@ void *MetadataBudget::acquire(const EMetadataCategory Cat, const size_t InSize, 
         return nullptr;
     }
 
+    // B2 修复: 原子预留预算(消除 check-then-act 竞态), 峰值同步更新.
+    if (!reserveBudget(Cat, Size)) {
+        return nullptr;
+    }
+
     void *Ptr = tryBumpCurrentChunk(Cat, Size, Alignment);
     if (!Ptr) [[unlikely]] {
         std::lock_guard Lock(GrowMutex);
@@ -170,16 +183,17 @@ void *MetadataBudget::acquire(const EMetadataCategory Cat, const size_t InSize, 
         Ptr = tryBumpCurrentChunk(Cat, Size, Alignment);
         if (!Ptr) {
             if (!growLocked(Cat, Size + (Alignment - 1))) {
+                accountDeallocation(Cat, Size); // 回滚预算预留
                 return nullptr;
             }
             Ptr = tryBumpCurrentChunk(Cat, Size, Alignment);
             if (!Ptr) {
+                accountDeallocation(Cat, Size); // 回滚预算预留
                 return nullptr;
             }
         }
     }
 
-    accountAllocation(Cat, Size);
     return Ptr;
 }
 
@@ -213,16 +227,26 @@ MetadataChunk MetadataBudget::acquireChunk(const EMetadataCategory Cat, const si
         return MetadataChunk{Ptr, Bytes};
     }
 
-    if (!checkBudget(Cat, Bytes)) {
+    // 记账/预检口径与返回句柄的 ReservedSize 严格一致: 实际向 OS 预留的是
+    // 页对齐后的字节数, 若按原始请求字节记账而 releaseChunk 按 ReservedSize
+    // 扣减, 非页对齐请求会"多扣少记", 最终把其他存活元数据的记账也抹掉.
+    const size_t Rounded = alignup(Bytes, PageSize);
+
+    if (!checkBudget(Cat, Rounded)) {
         return {};
     }
 
-    VirtualRegion Region = VirtualMemory::reserveAndCommit(alignup(Bytes, PageSize), false, -1);
+    // B2 修复: 原子预留(消除 check-then-act), 失败路径回滚.
+    if (!reserveBudget(Cat, Rounded)) {
+        return {};
+    }
+
+    VirtualRegion Region = VirtualMemory::reserveAndCommit(Rounded, false, -1);
     if (!Region.isValid()) {
+        accountDeallocation(Cat, Rounded); // 回滚预算预留
         return {};
     }
 
-    accountAllocation(Cat, Bytes);
     Cells[static_cast<size_t>(Cat)].BulkCount.fetch_add(1, std::memory_order_relaxed);
     return MetadataChunk{Region.Base, Region.ReservedSize};
 }

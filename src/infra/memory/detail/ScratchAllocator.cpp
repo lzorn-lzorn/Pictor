@@ -158,9 +158,16 @@ void scratchRetireSlab(ScratchThreadState &State, ScratchSlab *Slab) noexcept {
 
 bool scratchGrowSlab(ScratchThreadState &State, ScratchFrame &Frame,
                      const size_t Size, const size_t Alignment) {
+    // B9 修复: NeedBytes = Size + (Alignment-1) 溢出防护(对抗性 MaxBumpAllocation 配置).
+    if (Size > (std::numeric_limits<size_t>::max)() - (Alignment - 1)) {
+        return false;
+    }
     const size_t NeedBytes = Size + (Alignment - 1); // 最坏 padding
     const size_t SlabBytes = std::max(scratchGlobalConfig().SlabBytes, NeedBytes);
     const size_t PageSize  = scratchPageSize();
+    if (SlabBytes > (std::numeric_limits<size_t>::max)() - (PageSize - 1)) {
+        return false;
+    }
     const size_t PageCount = (SlabBytes + PageSize - 1) / PageSize;
 
     ScratchSlab *Slab = scratchPopFreeSlab(State);
@@ -322,29 +329,44 @@ void *ScratchAllocator::allocate(const size_t Size, const size_t Alignment) {
 
     // 大块 / 超页对齐 → 溢出到通用堆并打 tag
     if (Size > Config.MaxBumpAllocation || Alignment > scratchPageSize()) {
+        // B7 修复: 溢出路径也置 Dirty, 否则纯溢出帧被误报为"干净".
+        State.Dirty = true;
         return scratchAllocateOverflow(Frame, Size, Alignment);
     }
 
-    ScratchSlab *Cur = Frame.SlabsTail;
-    std::byte   *Ptr = nullptr;
+    // B8/B10 修复: 用整数地址运算对齐并校验容量, 避免 scratchAlignPtr 把指针
+    // 推到 slab 末尾之外(Ptr+Size 越界 UB); UsedBytes 按实际 bump 消耗(含 padding)
+    // 记账, 与 release(mark) 的 scratchRecomputeUsedBytes 口径一致.
+    ScratchSlab *Cur      = Frame.SlabsTail;
+    std::byte   *Aligned  = nullptr;
+    size_t       Consumed = 0;
     if (Cur) {
-        Ptr = scratchAlignPtr(Cur->Bump, Alignment);
+        const uintptr_t BumpAddr = reinterpret_cast<uintptr_t>(Cur->Bump);
+        const uintptr_t A        = alignup(BumpAddr, Alignment);
+        const uintptr_t EndAddr  = reinterpret_cast<uintptr_t>(Cur->End);
+        if (A >= BumpAddr && A <= EndAddr && Size <= EndAddr - A) {
+            Aligned  = reinterpret_cast<std::byte *>(A);
+            Consumed = static_cast<size_t>(A - BumpAddr) + Size;
+        }
     }
-    if (!Cur || Ptr + Size > Cur->End) {
+    if (!Aligned) {
         if (!scratchGrowSlab(State, Frame, Size, Alignment)) {
             throwBadAllocException();
         }
         Cur = Frame.SlabsTail;
-        Ptr = scratchAlignPtr(Cur->Bump, Alignment);
+        const uintptr_t BumpAddr = reinterpret_cast<uintptr_t>(Cur->Bump);
+        const uintptr_t A        = alignup(BumpAddr, Alignment);
+        Aligned  = reinterpret_cast<std::byte *>(A);
+        Consumed = static_cast<size_t>(A - BumpAddr) + Size;
     }
 
-    Cur->Bump = Ptr + Size;
-    Frame.UsedBytes += Size;
+    Cur->Bump = Aligned + Size;
+    Frame.UsedBytes += Consumed;
     if (Frame.UsedBytes > Frame.PeakBytes) {
         Frame.PeakBytes = Frame.UsedBytes;
     }
     State.Dirty = true;
-    return Ptr;
+    return Aligned;
 }
 
 void *ScratchAllocator::allocateZeroed(const size_t Size, const size_t Alignment) {

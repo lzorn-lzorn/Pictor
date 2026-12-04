@@ -41,6 +41,9 @@ enum class EState {
 使用特定的字母开头用于表示该值的特殊作用:
 - G- : 全局对象
 
+对于变量类型的修饰例如 `const`, 应该写在 类型右侧, 例如 `int32_t const&`. 不需要写 `std::size_t` 直接写 `size_t` 即可
+对于 `int` 应该写明具体是几位 int, 例如 `int32_t`, `uint16_t` 也均不需要写 `std::`
+
 ### 函数, 成员函数, lambda
 函数, 成员函数, lambda 使用小驼峰且动词, 介词, 动词短语开头, 表示动作.
 常见的情况:
@@ -52,36 +55,69 @@ api 完整注释格式:
 ```
 /**
  * @brief API 行为
- * @tparam 类型约束的输入
- *      \tparam1 类型参数1 含义;
- * @param 参数含义和有效输入范围
- *      \param1 参数1 含义; 有效输入范围
- *      \param2 参数2 含义; 有效输入范围
- *      ...
+ * @tparam 泛型类型参数, 含义;
+ * @param 参数1 含义; 有效输入范围
  * @return 返回值含义和有效返回范围
  * @note 注意事项
  */
 ```
-非完整格式(并非每一个 api 都需要严格注释可以有以下简化)
+如果返回值为 `void` 则无需写 `@return`, 参数也是同理. 
+
+### API 设计
+其总体原则为 **将运行时错误尽可能提升至编译期**. 同时要使用更解耦的方式. 对函数而言, 应该使用模板对 API 行为进行
+约束. 例如
 ```cpp
-// @brief API 行为
+template <typename ForwardIteratorType,
+    typename std::enable_if_t<std::is_base_of_v<std::forward_iterator, ForwardIteratorType>>* = nullptr, // 约束迭代器类型
+    typename std::enable_if_t<std::is_same_v<ForwardIteratorType::value_type, MuValueType>>* = nullptr // 约束迭代器值类型
+>
+void doForeach(ForwardIteratorType Begin, ForwardIteratorType End) noexcept
+{
+// ...
+}
 ```
 或者
 ```cpp
-// @note API 行为
+template <typename ContainerType,
+    typename ForwardIteratorType = ContainerType::const_iterator, // 约束访问权限
+    typename std::enable_if_t<std::is_base_of_v<std::forward_iterator, ContainerType::iterator>>* = nullptr, // 约束迭代器类型
+    typename std::enable_if_t<std::is_same_v<ContainerType::value_type, MuValueType>>* = nullptr // 约束迭代器值类型
+>
+void doForeach(ContainerType Container) noexcept
+{
+// 内部使用 Container.begin(), Container.end()
+}
 ```
-
+如果支持 C++20 则应该使用 `require` 子句已经 `ranges`
+```cpp
+template <typename ForwardIteratorType>
+    requires std::forward_iterator<ForwardIteratorType>
+          && std::same_as<std::iter_value_t<ForwardIteratorType>, MuValueType>
+void doForeach(ForwardIteratorType Begin, ForwardIteratorType End) noexcept
+{
+    // ...
+}
+```
+或者
+```cpp
+template <typename ContainerType,
+          typename ForwardIteratorType = typename ContainerType::const_iterator>
+    requires std::forward_iterator<typename ContainerType::iterator>
+          && std::same_as<typename ContainerType::value_type, MuValueType>
+void doForeach(ContainerType Container) noexcept
+{
+    // 内部使用 std::ranges::begin(Container), std::ranges::end(Container)
+}
+```
 ### 命名空间
 命名空间 (namespace) 应该使用 **一个小写单词** 表示. 虽然你不需要吝啬命名空间的使用, 但
 也应该确实其含义以免多级命名空间过长的情况, 大致控制在三级(不用非要用满三级):
 
 **主名称空间::系统名称空间::内部模块名称空间**
+
 ## 目录
 目录统一使用全小写的下划线来命名, 因为有的文件系统是不区别大小写的, 统一使用小写来防止不必
 要的问题
 
-infra 与其余目录统一基于 C++23 开发, 不做旧标准兼容: 直接使用原生
-`[[nodiscard]]` / `[[likely]]` 等属性与 `std::optional` / `std::expected` /
-`std::variant` / `std::string_view` 等标准库设施, 不使用兼容宏或垫片。
-(唯一例外: <infra/functions/Optional.hpp> 作为自包含的独立工具保留,
-infra 其余代码不引用它。)
+### intermediate
+intermediate 下存放所有中间文件, 包括个中 benchmark 的结果和 ai 输出的 reports

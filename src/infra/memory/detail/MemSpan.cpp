@@ -114,17 +114,17 @@ void MemSpan::pushBlock(void* Block) noexcept {
         return;
     }
 
-    // 调试构建下断言块数不越界: 合法归还必有 FreeBlocks < TotalBlocks;
-    // 违反即双重释放/越界归还, 快速失败(Release 构建下饱和加法吸收).
-    assert(FreeBlocks < TotalBlocks && "MemSpan::pushBlock: double free or foreign block");
+    // C6 修复: Release 下溢出(双重释放/外来块)直接丢弃, 保持 FreeBlocks 与
+    // 链表长度一致 —— 旧实现的饱和加法会让计数与链表失配, 后续 isFull/
+    // isEmpty 失真; Debug 构建由 assert 快速失败.
+    if (FreeBlocks >= TotalBlocks) {
+        assert(false && "MemSpan::pushBlock: double free or foreign block");
+        return;
+    }
 
     *reinterpret_cast<void **>(Block) = obfuscateBlockLink(Block, FreeList);
     FreeList                          = Block;
-
-    // 饱和加法：FreeBlocks + (FreeBlocks < TotalBlocks ? 1 : 0)
-    // 编译为 cmp + setb + add，无分支
-    const auto Inc = static_cast<uint16_t>(FreeBlocks < TotalBlocks);
-    FreeBlocks     = static_cast<uint16_t>(FreeBlocks + Inc);
+    ++FreeBlocks;
 }
 
 void MemSpan::pushBatch(void* BatchHead, void* BatchTail, uint32_t BatchCount) noexcept {
@@ -132,14 +132,16 @@ void MemSpan::pushBatch(void* BatchHead, void* BatchTail, uint32_t BatchCount) n
         return;
     }
 
-    // 调试构建下断言批量归还也不越界(双重释放/外来块快速失败).
-    assert(BatchCount <= static_cast<uint32_t>(TotalBlocks - FreeBlocks) &&
-           "MemSpan::pushBatch: double free or foreign block");
+    // C6 修复: 同 pushBlock, 批量归还越界时整批丢弃, 不污染 freelist.
+    if (BatchCount > static_cast<uint32_t>(TotalBlocks - FreeBlocks)) {
+        assert(BatchCount <= static_cast<uint32_t>(TotalBlocks - FreeBlocks) &&
+               "MemSpan::pushBatch: double free or foreign block");
+        return;
+    }
 
     *reinterpret_cast<void **>(BatchTail) = obfuscateBlockLink(BatchTail, FreeList);
     FreeList                              = BatchHead;
-    const uint32_t Sum                    = static_cast<uint32_t>(FreeBlocks) + BatchCount;
-    FreeBlocks                            = static_cast<uint16_t>(Sum < TotalBlocks ? Sum : TotalBlocks);
+    FreeBlocks                            = static_cast<uint16_t>(FreeBlocks + BatchCount);
 }
 
 void MemSpan::setPartial(bool Value) noexcept {

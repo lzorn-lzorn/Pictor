@@ -115,7 +115,9 @@ public:
     }
 
     [[nodiscard]] std::size_t getBytes() const noexcept {
-        return static_cast<std::size_t>(TotalBlocks) * static_cast<std::size_t>(BlockSize);
+        // C5 修复: 返回实际占用的页级字节(含尾部对齐松弛), 与页表注册范围一致;
+        // 块级有效范围仍由 isBlockInSpan 以 TotalBlocks*BlockSize 判定.
+        return BackingSpan.getBytes();
     }
 
 public:

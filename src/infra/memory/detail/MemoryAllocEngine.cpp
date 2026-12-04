@@ -139,7 +139,7 @@ std::mutex &getConfigMutex() noexcept {
 MemoryAllocatorEngine::MemoryAllocatorEngine(const AllocatorConfig &InConfig)
     : Config(InConfig),
       PageAllocator(Config),
-      CentralPool(PageAllocator),
+      CentralPool(PageAllocator, Config.EmptySpanRetainBytes),
       ActiveDedicatedShardCount(determineShardCount(MaxDedicatedShardCount)),
       ActiveQuarantineShardCount(determineShardCount(MaxQuarantineShardCount)) {
     ThreadCacheRegistry::bind(CentralPool, Config);

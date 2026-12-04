@@ -226,24 +226,6 @@ public:
             == DequeuePos.load(std::memory_order_relaxed);
     }
 
-    [[nodiscard]] std::vector<Ty> getSnapshot() const
-    {
-        std::vector<Ty> result;
-        size_t deq = DequeuePos.load(std::memory_order_acquire);
-        size_t enq = EnqueuePos.load(std::memory_order_acquire);
-        size_t count = enq >= deq ? enq - deq : 0;
-        result.reserve(count);
-        for (size_t i = 0; i < count; ++i)
-        {
-            size_t idx = (deq + i) & Mask;
-            // 注意：数据读取必须发生在序列号检查之后，这里简单取快照，
-            // 可能读到正在写入的数据，但这是“近似”快照，可接受. 
-            // 如果要求严格一致性，需加额外逻辑. 
-            result.push_back(Buffer[idx].Data);
-        }
-        return result;
-    }
-
     /** 
      * @brief getSize — 获取队列近似元素数量
      * @note 返回值可能在读取后立即过时, 仅用于调试/监控

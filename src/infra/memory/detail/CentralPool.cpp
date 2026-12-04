@@ -10,10 +10,11 @@
 #include <infra/memory/detail/MemoryBench.hpp>
 
 namespace infra::mem{
-CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator)
+CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator, const size_t InEmptySpanRetainBytes)
     : PageAllocator(&InPageAllocator),
       PageSize(InPageAllocator.getPageSize()),
       ActiveBucketShardCount(determineBucketShardCount()),
+      EmptySpanRetainBytes(std::max<size_t>(CentralPoolMaxRetainedEmptySpansPerClass, InEmptySpanRetainBytes)),
       PageTable(InPageAllocator.getPageSize()) {
     for (size_t i = 0; i < NumSizeClasses; ++i) {
         Classes[i] = buildSizeClass(InPageAllocator.getPageSize(), SizeClasses[i]);
@@ -28,7 +29,7 @@ uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint
     }
 
     const size_t shardIndex                                            = getThreadShardIndex();
-    auto &       [ShardLock, PartialSpans, EmptySpans, EmptySpanCount] = Buckets[SizeClassIndex].Shards[shardIndex];
+    auto &       [ShardLock, PartialSpans, EmptySpans, EmptySpanCount, SpanHighWater] = Buckets[SizeClassIndex].Shards[shardIndex];
 
     // -------- 快路径：本 shard 已有 partial/empty span, 锁内弹块（无 syscall） --------
     uint32_t Allocated = 0;
@@ -85,6 +86,13 @@ uint32_t CentralPool::fetchBatch(uint16_t SizeClassIndex, void** OutBlocks, uint
         std::lock_guard Lock(ShardLock);
         insertSpan(PartialSpans, NewSpan);
         NewSpan->setPartial(true);
+
+        // B: 更新高水位(partial+empty span 总数), 供 trim 自适应保留.
+        size_t Total = EmptySpanCount;
+        for (MemSpan* S = PartialSpans; S; S = S->Next) {
+            ++Total;
+        }
+        SpanHighWater = std::max(SpanHighWater, Total);
 
         Allocated = popBlocksFromSpan(*NewSpan, OutBlocks, MaxBlocks);
 
@@ -148,6 +156,9 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
         if (!SpanObj || SpanObj->isReleased() || SpanObj->getSizeClassIndex() != SizeClassIndex ||
             !isBlockInSpan(*SpanObj, Current) ||
             (Address - reinterpret_cast<uintptr_t>(SpanObj->getSpanBase())) % SpanObj->getBlockSize() != 0) {
+            // C2: 校验失败说明 freelist 已被写坏(跨类/已释放/越界块), 此时无法
+            // 信任链上后续节点的 next 指针, 安全选择是丢弃剩余块(泄漏而非堆破坏);
+            // 已分组的合法块仍在下方 flush 归还. 正常路径下不会到达此处.
             break;
         }
         void* Next = obfuscateBlockLink(Current, *reinterpret_cast<void **>(Current));
@@ -295,8 +306,20 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
 
             {
                 std::lock_guard Lock(Shard.Lock);
-                insertSpan(Shard.PartialSpans, SpanObj);
-                SpanObj->setPartial(true);
+                // C3 修复: 预热的全空闲 span 挂 EmptySpans(而非 PartialSpans),
+                // 使 EmptySpanCount/trimEmptySpansLocked 口径正确, 之后可被
+                // 正常 trim 回收; fetchBatch 同样能从 EmptySpans 供块.
+                if (!SpanObj->isInEmptyList()) {
+                    insertSpan(Shard.EmptySpans, SpanObj);
+                    SpanObj->setEmpty(true);
+                    ++Shard.EmptySpanCount;
+                }
+                // B: 更新高水位(预热期间的空 span 数).
+                size_t Total = Shard.EmptySpanCount;
+                for (MemSpan* S = Shard.PartialSpans; S; S = S->Next) {
+                    ++Total;
+                }
+                Shard.SpanHighWater = std::max(Shard.SpanHighWater, Total);
             }
 
             if (RemainingBudget != 0) {
@@ -341,13 +364,14 @@ MemSpan *CentralPool::createSpanForClass(uint16_t ClassIndex, uint16_t ShardInde
 }
 
 MemSpan *CentralPool::trimEmptySpansLocked(SizeClassBucketShard &Shard, const size_t SpanBytes, MemSpan* DeferredHead) {
-    // 空 span 按字节自适应保留: 每分片目标保留约 4MB 量级的空 span,
-    // 小 span 多留几个(摊销后续 span 创建), 大 span 至少保留下限数量,
-    // 避免空 span 保留内存失控.
-    const size_t RetainLimit = std::clamp<size_t>(
-        CentralPoolEmptySpanRetainTargetBytes / std::max<size_t>(1, SpanBytes),
+    // A: 按可配置字节预算折算保留上限(下限 2, 上限 8).
+    const size_t ByteLimit = std::clamp<size_t>(
+        EmptySpanRetainBytes / std::max<size_t>(1, SpanBytes),
         CentralPoolMaxRetainedEmptySpansPerClass,
         8);
+    // B: 自适应 —— 保留数不低于本分片该类最近需求高水位, 使帧式突发工作集
+    //    能跨帧复用空 span, 不再每帧"释放→重建"大 span(8KB/16KB 类尤其明显).
+    const size_t RetainLimit = std::max(ByteLimit, std::min<size_t>(Shard.SpanHighWater, 8));
 
     while (Shard.EmptySpanCount > RetainLimit) {
         MemSpan* SpanObj = Shard.EmptySpans;
@@ -770,21 +794,35 @@ CentralPool::BlockProbe CentralPool::probeBlock(const void* Ptr) const noexcept 
         return Probe;
     }
 
-    if (!isBlockInSpan(*SpanObj, Ptr)) {
+    // C1 修复: 热字段一次性读入局部(各自对齐读, 无撕裂), 并二次查页表以
+    // 检测 teardown 竞争 —— span 在两次 lookup 间被反注册/复用则返回无效,
+    // 避免对已 reset 的 span(BlockSize==0)做除零或野指针运算.
+    const uintptr_t SpanBase    = reinterpret_cast<uintptr_t>(SpanObj->getSpanBase());
+    const uint32_t  BlockSize   = SpanObj->getBlockSize();
+    const uint16_t  TotalBlocks = SpanObj->getTotalBlocks();
+    const uint16_t  ClassIndex  = SpanObj->getSizeClassIndex();
+
+    if (PageTable.lookup(reinterpret_cast<uintptr_t>(Ptr)) != SpanObj) {
+        return Probe;
+    }
+    if (SpanBase == 0 || BlockSize == 0 || TotalBlocks == 0) {
         return Probe;
     }
 
-    const auto       Address    = reinterpret_cast<std::uintptr_t>(Ptr);
-    const auto       SpanBase   = reinterpret_cast<std::uintptr_t>(SpanObj->getSpanBase());
-    const size_t     BlockSize  = SpanObj->getBlockSize();
-    const size_t     BlockIndex = (Address - SpanBase) / BlockSize;
-    std::byte* const RawPtr     = SpanObj->getSpanBase() + BlockIndex * BlockSize;
+    const size_t BlockRange = static_cast<size_t>(BlockSize) * TotalBlocks;
+    if (reinterpret_cast<uintptr_t>(Ptr) < SpanBase ||
+        reinterpret_cast<uintptr_t>(Ptr) - SpanBase >= BlockRange) {
+        return Probe;
+    }
+
+    const size_t     BlockIndex = (reinterpret_cast<uintptr_t>(Ptr) - SpanBase) / BlockSize;
+    std::byte* const RawPtr     = reinterpret_cast<std::byte *>(SpanBase) + BlockIndex * BlockSize;
 
     Probe.Valid          = true;
-    Probe.SizeClassIndex = SpanObj->getSizeClassIndex();
-    Probe.BlockSize      = static_cast<std::uint32_t>(BlockSize);
+    Probe.SizeClassIndex = ClassIndex;
+    Probe.BlockSize      = BlockSize;
     Probe.RawPtr         = RawPtr;
-    Probe.UserOffset     = static_cast<size_t>(Address - reinterpret_cast<std::uintptr_t>(RawPtr));
+    Probe.UserOffset     = reinterpret_cast<uintptr_t>(Ptr) - reinterpret_cast<uintptr_t>(RawPtr);
     return Probe;
 }
 

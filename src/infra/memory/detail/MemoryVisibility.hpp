@@ -117,13 +117,18 @@ public:
      * @return std::vector<std::pair<void*, LeakRecord>>  当前泄漏记录的副本.
      */
     [[nodiscard]] std::vector<std::pair<void *, LeakRecord> > getLeakSnapshot() const {
+        // 抑制事件发射: 快照 vector 自身经被替换的全局 new 分配时会广播
+        // Allocate 事件, 被本观测器记录为"存活分配"(幽灵泄漏), 污染报告.
+        EventEmitScope Suppress;
         std::vector<std::pair<void *, LeakRecord> > Leaks;
         for (;;) {
             std::unique_lock Lock(Mutex);
             const auto Required = LiveAllocations.size();
             if (Required <= Leaks.capacity()) {
                 for (const auto &[Ptr, Record] : LiveAllocations) {
-                    if (Ptr != Leaks.data()) Leaks.emplace_back(Ptr, Record);
+                    // L6 修复: 过滤条件本意是跳过空指针键, 而非与快照缓冲地址
+                    // (Leaks.data())比较(那个比较会误丢地址恰好重合的条目).
+                    if (Ptr != nullptr) Leaks.emplace_back(Ptr, Record);
                 }
                 return Leaks;
             }
@@ -139,6 +144,10 @@ public:
      * @return bool  存在泄漏并已打印时为 true.
      */
     [[nodiscard]] bool reportLeaks(std::ostream &Output) const {
+        // 报告路径整体抑制事件发射: getLeakSnapshot 的快照 vector 与
+        // 本函数向 Output 写入时触发的缓冲分配都不得被本观测器计账为
+        // "存活分配"(幽灵泄漏).
+        EventEmitScope Suppress;
         const auto Leaks = getLeakSnapshot();
         if (Leaks.empty()) {
             Output << "[MemoryLeakDetector] no live allocations.\n";
@@ -1674,18 +1683,21 @@ private:
                 case MemoryEventType::Allocate: {
                     ++Shard.Statistics.AllocateCount;
                     Shard.Statistics.TotalAllocatedBytes += Event.Size;
-                    Shard.Statistics.CurrentLiveBytes    += Event.Size;
-                    ++Shard.Statistics.CurrentLiveBlocks;
-                    updatePeak(Shard.Statistics.PeakLiveBytes, Shard.Statistics.CurrentLiveBytes);
-                    updatePeak(Shard.Statistics.PeakLiveBlocks, Shard.Statistics.CurrentLiveBlocks);
 
                     if (Event.FromOS) {
                         ++Shard.Statistics.OsAllocateCount;
                     }
 
+                    // L8 修复: 先判定"新分配 vs 原地重分配", 存活字节/块数只在新分配时
+                    // 累加(原地重分配按新旧尺寸增量调整), 避免同一存活指针第二次 Allocate
+                    // 造成 CurrentLiveBytes/CurrentLiveBlocks 重复计数.
+                    bool   IsInPlace = false;
+                    size_t OldSize   = 0;
                     if (Event.UserPtr && !Shard.CountOnlyActiveAllocations.load(std::memory_order_relaxed)) {
                         auto Existing = Shard.ActiveAllocations.find(Event.UserPtr);
                         if (Existing != Shard.ActiveAllocations.end() && Existing->second.FromEngineEvent) {
+                            IsInPlace                    = true;
+                            OldSize                      = Existing->second.Size;
                             Existing->second.Size            = Event.Size;
                             Existing->second.Alignment       = Event.Alignment;
                             Existing->second.AllocationId    = Event.AllocationId;
@@ -1697,26 +1709,40 @@ private:
                             Existing->second.FromCentralPool = Event.FromCentralPool;
                             Existing->second.FromOS          = Event.FromOS;
                             Shard.FreedAllocations.erase(Event.UserPtr);
-                            break;
                         }
-
-                        ActiveAllocation Allocation;
-                        Allocation.Operation             = EHookAllocationOp::Unknown;
-                        Allocation.Size                  = Event.Size;
-                        Allocation.Alignment             = Event.Alignment;
-                        Allocation.AllocationId          = Event.AllocationId;
-                        Allocation.TimestampNs           = Event.Timestamp;
-                        Allocation.ThreadId              = threadIdFrom(Event.ThreadId);
-                        Allocation.FrameIndex            = Event.FrameIndex;
-                        Allocation.ResourceId            = Event.ResourceId;
-                        Allocation.FromEngineEvent       = true;
-                        Allocation.FromThreadCache       = Event.FromThreadCache;
-                        Allocation.FromCentralPool       = Event.FromCentralPool;
-                        Allocation.FromOS                = Event.FromOS;
-                        Shard.ActiveAllocations[Event.UserPtr] = std::move(Allocation);
-                        Shard.FreedAllocations.erase(Event.UserPtr);
-                        maybeDowngradeToCountOnlyLocked(Shard);
+                        else {
+                            ActiveAllocation Allocation;
+                            Allocation.Operation             = EHookAllocationOp::Unknown;
+                            Allocation.Size                  = Event.Size;
+                            Allocation.Alignment             = Event.Alignment;
+                            Allocation.AllocationId          = Event.AllocationId;
+                            Allocation.TimestampNs           = Event.Timestamp;
+                            Allocation.ThreadId              = threadIdFrom(Event.ThreadId);
+                            Allocation.FrameIndex            = Event.FrameIndex;
+                            Allocation.ResourceId            = Event.ResourceId;
+                            Allocation.FromEngineEvent       = true;
+                            Allocation.FromThreadCache       = Event.FromThreadCache;
+                            Allocation.FromCentralPool       = Event.FromCentralPool;
+                            Allocation.FromOS                = Event.FromOS;
+                            Shard.ActiveAllocations[Event.UserPtr] = std::move(Allocation);
+                            Shard.FreedAllocations.erase(Event.UserPtr);
+                            maybeDowngradeToCountOnlyLocked(Shard);
+                        }
                     }
+
+                    if (IsInPlace) {
+                        Shard.Statistics.CurrentLiveBytes =
+                            Shard.Statistics.CurrentLiveBytes >= OldSize
+                                ? Shard.Statistics.CurrentLiveBytes - OldSize
+                                : 0;
+                        Shard.Statistics.CurrentLiveBytes += Event.Size;
+                    }
+                    else {
+                        Shard.Statistics.CurrentLiveBytes += Event.Size;
+                        ++Shard.Statistics.CurrentLiveBlocks;
+                    }
+                    updatePeak(Shard.Statistics.PeakLiveBytes, Shard.Statistics.CurrentLiveBytes);
+                    updatePeak(Shard.Statistics.PeakLiveBlocks, Shard.Statistics.CurrentLiveBlocks);
                     break;
                 }
 

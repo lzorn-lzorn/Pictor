@@ -148,6 +148,8 @@ struct AllocatorConfig {
     uint16_t ThreadCacheMaxPerClass                = 1024;
     uint16_t RefillBatchSize                       = 64;
     size_t   SmallRegionReserveBytes               = 64u * 1024u * 1024u;
+    // A: 每个中央池分片每类保留空 span 的字节目标(帧式突发工作集建议 >= 8*最大span字节).
+    size_t   EmptySpanRetainBytes                  = 16u * 1024u * 1024u;
     size_t   DedicatedRegionReserveBytes           = 2u * 1024u * 1024u;
     bool     EnableHugePage                        = false;
     bool     EnableDedicatedRegionCache            = true;
@@ -763,7 +765,13 @@ public:
         if (Snapshot) {
             for (const auto &Existing : *Snapshot) {
                 if (!Existing->Enabled && Existing->Active == 0) continue;
-                if (Existing->Object == &Observer) return;
+                if (Existing->Object == &Observer) {
+                    // L7 修复: 在途回调未排空时重绑同一 observer, 直接重新启用
+                    // 而非静默丢弃, 否则 observer 会永久处于禁用状态.
+                    Existing->Enabled = true;
+                    HasObservers.store(true, std::memory_order_relaxed);
+                    return;
+                }
                 Next->push_back(Existing);
             }
         }

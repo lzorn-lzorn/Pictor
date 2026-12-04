@@ -231,7 +231,12 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount) {
         const size_t Offset = static_cast<size_t>(PendingSpan.Base - CommitCursor->Region.Base);
 
         if (VirtualMemory::commit(CommitCursor->Region, Offset, PendingSpan.getBytes())) {
-            CommitCursor->OutstandingSpans.fetch_add(1, std::memory_order_relaxed);
+            // F4 修复: 外借计数在锁内维护, 与 releaseSpan 锁内 fetch_sub 配对,
+            // 消除"commit 成功后、计数尚未加 1"的跨锁窗口.
+            {
+                std::lock_guard Lock(ShardState.Mutex);
+                CommitCursor->OutstandingSpans.fetch_add(1, std::memory_order_relaxed);
+            }
             return PendingSpan;
         }
 
@@ -306,18 +311,33 @@ void PageAllocator::releaseSpan(const PageSpan &Span) noexcept {
     {
         std::lock_guard Lock(ShardState.Mutex);
 
-        // 属主 cursor 经 Span.OwnerRegion 直连(acquireSpan 写入): RegionIndex
-        // 容量耗尽时页分配仍可正常释放, 不再出现"有可用内存却分配失败".
-        Owner = static_cast<RegionCursor *>(Span.OwnerRegion);
-        if (!Owner || !Owner->Region.isValid()) {
-            return;
-        }
-
-        // 索引仍作防御性交叉校验(仅当索引中存在该 region 且与直连不一致时丢弃).
+        // F3 修复: 属主 cursor 优先经索引按 RegionId 反查; 索引未命中(region
+        // 已回收导致直连指针悬空, 或索引池耗尽)时, 直连指针必须落在当前活
+        // region 链中才可信, 否则拒绝 —— 杜绝对已析构 cursor 解引用(UAF).
         if (RegionCursor** OwnerSlot = ShardState.RegionIndex.find(Span.OwnerRegionId)) {
-            if (*OwnerSlot != Owner) {
+            Owner = *OwnerSlot;
+        }
+        else {
+            Owner = static_cast<RegionCursor *>(Span.OwnerRegion);
+            if (!Owner) {
                 return;
             }
+            bool Alive = false;
+            for (RegionCursor* C = ShardState.RegionsHead; C; C = C->Next) {
+                if (C == Owner) {
+                    Alive = true;
+                    break;
+                }
+            }
+            if (!Alive) {
+                return;
+            }
+        }
+
+        // 直连指针与索引不一致(被篡改/复用) → 拒绝.
+        if (Owner != static_cast<RegionCursor *>(Span.OwnerRegion) ||
+            !Owner->Region.isValid()) {
+            return;
         }
 
         // L3: 整数地址运算替代跨分配单元指针相减(后者形式上为 UB), 并以
@@ -384,10 +404,18 @@ void PageAllocator::releaseSpan(const PageSpan &Span) noexcept {
 
     // VM 释放与游标析构在锁外完成(整块 region 归还元数据预算).
     if (ReclaimCursor) {
-        VirtualMemory::release(ReclaimCursor->Region);
-        const MetadataChunk CursorMemory = ReclaimCursor->CursorMemory;
-        ReclaimCursor->~RegionCursor();
-        MetadataBudget::self().releaseChunk(EMetadataCategory::RegionCursor, CursorMemory);
+        if (VirtualMemory::release(ReclaimCursor->Region)) {
+            const MetadataChunk CursorMemory = ReclaimCursor->CursorMemory;
+            ReclaimCursor->~RegionCursor();
+            MetadataBudget::self().releaseChunk(EMetadataCategory::RegionCursor, CursorMemory);
+        }
+        else {
+            // F7: OS 释放失败(地址空间仍保留) —— 重新挂回 shard 列表, 下次
+            //      回收再试, 避免"游标已析构但地址空间仍占用"的永久泄漏.
+            std::lock_guard Lock(ShardState.Mutex);
+            ReclaimCursor->Next   = ShardState.RegionsHead;
+            ShardState.RegionsHead = ReclaimCursor;
+        }
     }
 }
 
