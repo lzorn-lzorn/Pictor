@@ -1,17 +1,17 @@
 #include <infra/memory/detail/FreeList.hpp>
 
 namespace infra::mem{
-void FreeList::push(void* Block) noexcept {
+
+void IntrusiveBlockStack::push(void* Block) noexcept {
     if (!Block) [[unlikely]] {
         return;
     }
 
     *reinterpret_cast<void **>(Block) = Head;
     Head                              = Block;
-    ++Count;
 }
 
-void *FreeList::pop() noexcept {
+void *IntrusiveBlockStack::pop() noexcept {
     if (!Head) [[unlikely]] {
         return nullptr;
     }
@@ -25,11 +25,56 @@ void *FreeList::pop() noexcept {
     void* Next  = *reinterpret_cast<void **>(Block);
     Head        = Next; // load-load 依赖
 
-    --Count;
-
     // 预取 Next 的 cache line，让下一次 pop 的 *Next load 命中
     if (Next) [[likely]] {
         prefetchRead(Next);
+    }
+    return Block;
+}
+
+void IntrusiveBlockStack::pushBatch(void* BatchHead, void* BatchTail) noexcept {
+    if (!BatchHead || !BatchTail) {
+        return;
+    }
+
+    *reinterpret_cast<void **>(BatchTail) = Head;
+    Head                                  = BatchHead;
+}
+
+uint16_t IntrusiveBlockStack::popBatch(uint16_t MaxCount, void*& OutHead, void*& OutTail) noexcept {
+    OutHead = nullptr;
+    OutTail = nullptr;
+    if (!Head || MaxCount == 0) [[unlikely]] {
+        return 0;
+    }
+
+    void*    BatchHead = Head;
+    void*    Current   = BatchHead;
+    uint16_t Popped    = 0;
+    while (Current && Popped < MaxCount) {
+        OutTail = Current;
+        Current = *reinterpret_cast<void **>(Current);
+        ++Popped;
+    }
+    *reinterpret_cast<void **>(OutTail) = nullptr;
+    Head                                = Current;
+    OutHead                             = BatchHead;
+    return Popped;
+}
+
+void FreeList::push(void* Block) noexcept {
+    if (!Block) [[unlikely]] {
+        return;
+    }
+
+    IntrusiveBlockStack::push(Block);
+    ++Count;
+}
+
+void *FreeList::pop() noexcept {
+    void* Block = IntrusiveBlockStack::pop();
+    if (Block) {
+        --Count;
     }
     return Block;
 }
@@ -39,33 +84,20 @@ void FreeList::pushBatch(void* BatchHead, void* BatchTail, uint16_t BatchCount) 
         return;
     }
 
-    *reinterpret_cast<void **>(BatchTail) = Head;
-    Head                                  = BatchHead;
-    Count                                += BatchCount;
+    IntrusiveBlockStack::pushBatch(BatchHead, BatchTail);
+    Count += BatchCount;
 }
 
-
-void *FreeList::popBatch(uint16_t InMaxCount, void*&Tail) noexcept {
-    if (!Head || InMaxCount == 0) [[unlikely]] {
-        Tail = nullptr;
-        return nullptr;
-    }
-    void*    BatchHead = Head;
-    void*    Current   = BatchHead;
-    uint16_t Popped    = 0;
-    while (Current && Popped < InMaxCount) {
-        Tail    = Current;
-        Current = *reinterpret_cast<void **>(Current);
-        ++Popped;
-    }
-    *reinterpret_cast<void **>(Tail) = nullptr;
-    Head                             = Current;
-    Count                            -= Popped;
+void *FreeList::popBatch(uint16_t MaxCount, void*&Tail) noexcept {
+    void*        BatchHead = nullptr;
+    const uint16_t Popped  = IntrusiveBlockStack::popBatch(MaxCount, BatchHead, Tail);
+    Count                 -= Popped;
     return BatchHead;
 }
 
 void FreeList::clear() noexcept {
-    Head     = nullptr;
-    Count    = 0;
+    IntrusiveBlockStack::clear();
+    Count = 0;
 }
+
 }

@@ -175,14 +175,14 @@ void CentralPool::returnBatch(uint16_t SizeClassIndex, void* Head, uint32_t Coun
     }
 
     for (size_t i = 0; i < BatchCount; ++i) {
-        auto const&[SpanObj, _, Tail, _, ShardIndex] = Batches[i];
-        if (!SpanObj || Count == 0) {
+        auto const&[SpanObj, BatchHead, Tail, BatchBlocks, ShardIndex] = Batches[i];
+        if (!SpanObj || BatchBlocks == 0) {
             continue;
         }
 
         SizeClassBucketShard &    Shard = Bucket.Shards[normalizeShardIndex(ShardIndex)];
         std::lock_guard Lock(Shard.Lock);
-        applyReturnedBatchLocked(Shard, *SpanObj, Head, Tail, Count);
+        applyReturnedBatchLocked(Shard, *SpanObj, BatchHead, Tail, BatchBlocks);
         DeferredReleased = trimEmptySpansLocked(Shard, SpanObj->getBytes(), DeferredReleased);
     }
 

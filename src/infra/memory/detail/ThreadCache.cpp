@@ -181,16 +181,15 @@ void ThreadCache::refillFromDeferred(uint16_t SizeClassIndex, size_t BlockSize) 
     }
 
     DeferredFreeList &Deferred = DeferredLists[SizeClassIndex];
-    if (!Deferred.Head) {
+    if (Deferred.isEmpty()) {
         return;
     }
 
     FreeList &     List   = FreeLists[SizeClassIndex];
     const uint32_t Target = std::min<uint32_t>(RefillBatch, List.getMaxCount() + 1u);
     uint16_t       Moved  = 0;
-    while (Moved < Target && Deferred.Head) {
-        void* Block   = Deferred.Head;
-        Deferred.Head = *reinterpret_cast<void **>(Block);
+    while (Moved < Target && !Deferred.isEmpty()) {
+        void* Block = Deferred.pop();
         DeferredBytes -= BlockSize;
         List.push(Block);
         CurrentBytes += BlockSize;
@@ -209,11 +208,10 @@ void ThreadCache::spillToDeferred(uint16_t SizeClassIndex, size_t BlockSize, uin
     DeferredFreeList &Deferred = DeferredLists[SizeClassIndex];
     uint16_t          Spilled  = 0;
     while (Spilled < RequestedCount && !List.isEmpty()) {
-        void* Block                       = List.pop();
-        CurrentBytes                      -= BlockSize;
-        *reinterpret_cast<void **>(Block) = Deferred.Head;
-        Deferred.Head                     = Block;
-        DeferredBytes                     += BlockSize;
+        void* Block  = List.pop();
+        CurrentBytes -= BlockSize;
+        Deferred.push(Block);
+        DeferredBytes += BlockSize;
         ++Spilled;
     }
 }
@@ -224,23 +222,21 @@ void ThreadCache::drainDeferredClassToCentral(uint16_t SizeClassIndex, size_t Bl
     }
 
     DeferredFreeList &Deferred = DeferredLists[SizeClassIndex];
-    if (!Deferred.Head) [[unlikely]] {
+    if (Deferred.isEmpty()) [[unlikely]] {
         return;
     }
 
-    void*    Chain   = nullptr;
-    uint32_t Drained = 0;
-    while (Drained < RequestedCount && Deferred.Head) {
-        void* Block                       = Deferred.Head;
-        Deferred.Head                     = *reinterpret_cast<void **>(Block);
-        *reinterpret_cast<void **>(Block) = Chain;
-        Chain                             = Block;
-        DeferredBytes                     -= BlockSize;
+    IntrusiveBlockStack Chain;
+    uint32_t            Drained = 0;
+    while (Drained < RequestedCount && !Deferred.isEmpty()) {
+        void* Block = Deferred.pop();
+        Chain.push(Block);
+        DeferredBytes -= BlockSize;
         ++Drained;
     }
 
-    if (Chain && Drained > 0) {
-        CentralPool->returnBatch(SizeClassIndex, Chain, Drained);
+    if (!Chain.isEmpty() && Drained > 0) {
+        CentralPool->returnBatch(SizeClassIndex, Chain.getHead(), Drained);
     }
 }
 
@@ -254,7 +250,7 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll) {
     if (ForceAll) {
         for (size_t I = 0; I < NumSizeClasses; ++I) {
             const size_t BlockSize = classIndexToSize(static_cast<uint16_t>(I));
-            while (DeferredLists[I].Head) {
+            while (!DeferredLists[I].isEmpty()) {
                 drainDeferredClassToCentral(static_cast<uint16_t>(I), BlockSize, ThreadCacheDeferredDrainMaxBatch);
             }
         }
@@ -273,7 +269,7 @@ void ThreadCache::drainDeferredToCentral(bool ForceAll) {
         bool Drained = false;
         for (size_t Offset = 0; Offset < NumSizeClasses; ++Offset) {
             const size_t Index = (LastDeferredDrainClass + Offset) % NumSizeClasses;
-            if (!DeferredLists[Index].Head) {
+            if (DeferredLists[Index].isEmpty()) {
                 continue;
             }
 
@@ -295,20 +291,19 @@ void ThreadCache::drainToCentral(uint16_t SizeClassIndex, size_t BlockSize, uint
         return;
     }
 
-    FreeList &List    = FreeLists[SizeClassIndex];
-    void*     Chain   = nullptr;
-    uint32_t  Drained = 0;
+    FreeList &List = FreeLists[SizeClassIndex];
+    IntrusiveBlockStack Chain;
+    uint32_t            Drained = 0;
 
     while (Drained < RequestedCount && !List.isEmpty()) {
-        void* Block                       = List.pop();
-        *reinterpret_cast<void **>(Block) = Chain;
-        Chain                             = Block;
-        CurrentBytes                      -= BlockSize;
+        void* Block  = List.pop();
+        Chain.push(Block);
+        CurrentBytes -= BlockSize;
         ++Drained;
     }
 
-    if (Chain && Drained > 0) {
-        CentralPool->returnBatch(SizeClassIndex, Chain, Drained);
+    if (!Chain.isEmpty() && Drained > 0) {
+        CentralPool->returnBatch(SizeClassIndex, Chain.getHead(), Drained);
     }
 }
 

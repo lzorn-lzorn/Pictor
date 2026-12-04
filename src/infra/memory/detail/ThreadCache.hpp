@@ -33,10 +33,8 @@ inline constexpr uint16_t ThreadCacheDeferredDrainHotPathMaxBatches = 8;
 inline constexpr uint16_t ThreadCacheTrimHotPathMaxBatches          = 4;
 
 // 线程私有的次级溢出缓冲：freelist 超预算时先 spill 到这里，
-// 避免每次溢出都直接打中央池锁.
-struct DeferredFreeList {
-    void*    Head     = nullptr;
-};
+// 避免每次溢出都直接打中央池锁. 类型即无计数的 IntrusiveBlockStack
+// (using DeferredFreeList = IntrusiveBlockStack, 见 detail/FreeList.hpp).
 
 struct ThreadCacheAllocation {
     void* Block       = nullptr;
@@ -120,13 +118,8 @@ class ThreadCacheRegistry {
 public:
     /**
      * @brief 绑定进程级中央组件，用于 TLS 缓存创建.
-     * @param
-     *     - CentralPool  CentralPool&           共享的中央池实例.
-     *     - Config       const AllocatorConfig&  运行时分配器配置.
-     * @usage
-     *     - 必须在线程上首次调用 get() 之前调用.
-     * @return
-     *     - void
+     * @param CentralPool  CentralPool&           共享的中央池实例.
+     * @param Config       const AllocatorConfig&  运行时分配器配置.
      */
     static void bind(CentralPool &CentralPool, const AllocatorConfig &Config) {
         CentralPoolRef.store(&CentralPool, std::memory_order_release);
@@ -135,12 +128,7 @@ public:
 
     /**
      * @brief 获取当前线程的线程本地缓存实例.
-     * @param
-     *     - none
-     * @usage
-     *     - 热分配路径应调用一次，然后保留本地引用.
-     * @return
-     *     - ThreadCache&  当前线程缓存引用.
+     * @usage 热分配路径应调用一次，然后保留本地引用.
      */
     [[nodiscard]] static ThreadCache &self() {
         // 热路径: 缓存已存在时仅一次 TLS 读, 零原子开销
@@ -156,7 +144,7 @@ public:
 
         // 优先复用线程退出时回收的缓存对象
         {
-            std::lock_guard<SpinLock> Lock(RecycleLock);
+            std::lock_guard Lock(RecycleLock);
             if (RecycleList) {
                 Slot.Cache              = RecycleList;
                 RecycleList             = RecycleList->RecycleNext;
@@ -168,8 +156,7 @@ public:
             // 自举安全: 缓存对象来自元数据预算(不走全局 operator new)。
             // 全局 new 被本模块覆盖后, 若仍用 new 创建缓存将形成
             // "创建线程缓存 → 分配器 → 创建线程缓存"的无限递归.
-            void* Mem = MetadataBudget::self().acquire(
-                EMetadataCategory::ThreadCache, sizeof(ThreadCache), alignof(ThreadCache));
+            void* Mem = MetadataBudget::self().acquire(EMetadataCategory::ThreadCache, sizeof(ThreadCache), alignof(ThreadCache));
             if (!Mem) {
                 assert(false && "MetadataBudget exhausted while creating ThreadCache");
                 std::abort();
@@ -182,10 +169,8 @@ public:
 
     /**
      * @brief 返回当前线程缓存(不创建), 供诊断/统计封装使用.
-     * @usage
-     *     - 统计路径零副作用地读取当前线程缓存的保留字节数.
-     * @return
-     *     - ThreadCache*  当前线程缓存; 尚未创建时为 nullptr.
+     * @usage 统计路径零副作用地读取当前线程缓存的保留字节数.
+     * @return ThreadCache*  当前线程缓存; 尚未创建时为 nullptr.
      */
     [[nodiscard]] static ThreadCache *tryGet() noexcept {
         return Slot.Cache;
@@ -193,10 +178,6 @@ public:
 
     /**
      * @brief 显式冲刷当前线程缓存并放入回收链表.
-     * @usage
-     *     - 在已知的工作线程关闭边界处调用.
-     * @return
-     *     - void
      */
     static void onThreadExit() {
         recycleCurrentCache();
@@ -222,7 +203,7 @@ private:
         }
 
         Slot.Cache->flushAll();
-        std::lock_guard<SpinLock> Lock(RecycleLock);
+        std::lock_guard Lock(RecycleLock);
         Slot.Cache->RecycleNext = RecycleList;
         RecycleList             = Slot.Cache;
         Slot.Cache              = nullptr;
@@ -230,10 +211,7 @@ private:
 
     struct ThreadLocalSlot {
         ThreadCache* Cache = nullptr;
-
-        // M2: 析构定义移至 ThreadCache.cpp —— 线程死亡时先排空本线程
-        // quarantine 分片(需要 MemoryAllocatorEngine 接口, 避免在头文件
-        // 中引入引擎依赖), 再回收缓存对象.
+        
         ~ThreadLocalSlot();
     };
 
@@ -246,10 +224,10 @@ private:
     static thread_local ThreadLocalSlot         Slot;
 };
 
-inline std::atomic<CentralPool *>                        ThreadCacheRegistry::CentralPoolRef = nullptr;
-inline std::atomic<const AllocatorConfig *>              ThreadCacheRegistry::ConfigRef      = nullptr;
-inline SpinLock                                          ThreadCacheRegistry::RecycleLock    = {};
-inline ThreadCache*                                      ThreadCacheRegistry::RecycleList    = nullptr;
+inline std::atomic<CentralPool *>           ThreadCacheRegistry::CentralPoolRef = nullptr;
+inline std::atomic<const AllocatorConfig *> ThreadCacheRegistry::ConfigRef      = nullptr;
+inline SpinLock                             ThreadCacheRegistry::RecycleLock    = {};
+inline ThreadCache*                         ThreadCacheRegistry::RecycleList    = nullptr;
 } // namespace infra::mem
 
 
