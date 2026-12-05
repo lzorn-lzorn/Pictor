@@ -36,7 +36,8 @@
  *   大小写(M6)  pictor::infra::unicode :: toUpper/toLower/toCasefold/toSwapCase/toTitle/
  *               toCapitalize(SpecialCasing 上下文规则, C+F 完整折叠)
  *   规范化(M6)  pictor::infra::unicode :: normalizeNfc/Nfd/Nfkc/Nfkd(UAX #15, Hangul 算法)
- *   哈希        pictor::infra::hash :: fnv1a64/foldCaseAscii/TransparentHash
+ *   哈希        pictor::infra::hash :: fnv1a64/foldCaseAscii/TransparentHash/xxHash64
+ *               (统一位于 infra/math/Hash.hpp)
  *               + std::hash<U8String/U8StringView/FixedString/InternedString> 特化
  *   数值        pictor::infra::parse :: parseInt/parseUInt/parseFloat/appendInt/appendFloat/
  *               toString(任意进制 2..36, 失败返回 std::optional 空值)
@@ -66,7 +67,7 @@
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/FixedString.hpp>
 #include <infra/string/detail/StringAlgo.hpp>
-#include <infra/string/detail/Hashing.hpp>
+#include <infra/math/Hash.hpp>
 #include <infra/string/detail/Transcode.hpp>
 #include <infra/string/detail/InternedString.hpp>
 #include <infra/string/detail/InternTable.hpp>

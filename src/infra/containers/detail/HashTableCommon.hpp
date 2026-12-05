@@ -14,6 +14,7 @@
 #include <limits>
 
 #include <infra/common/SIMDControlByte.hpp>
+#include <infra/math/Hash.hpp>
 #include <type_traits>
 #include <limits>
 #include <cstddef>
@@ -29,25 +30,10 @@ constexpr std::size_t GroupSize = SIMDControlByte::GroupSize;
 
 // --------------------------------------------------------------------------
 // 哈希终结器：扩散熵，使弱哈希（恒等、步进等）在 2 的幂桶数下仍能良好分布。
-// 经 if constexpr 按 sizeof(size_t) 选择 64/32 位变体。
+// 算法本体统一位于 infra/math/Hash.hpp（hash::mixHash → splitmix64 / fmix32）。
 // --------------------------------------------------------------------------
 constexpr inline size_t mixHash(size_t X) noexcept {
-    if constexpr (sizeof(size_t) == 8) {
-        // splitmix64
-        X += 0x9e3779b97f4a7c15ULL;
-        X = (X ^ (X >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        X = (X ^ (X >> 27)) * 0x94d049bb133111ebULL;
-        return X ^ (X >> 31);
-    }
-    else {
-        // murmur3 fmix32
-        X ^= X >> 16;
-        X *= 0x85ebca6bU;
-        X ^= X >> 13;
-        X *= 0xc2b2ae35U;
-        X ^= X >> 16;
-        return X;
-    }
+    return hash::mixHash(X);
 }
 
 // 取（混合后）哈希的高 7 位：0..127，永不为 0xFF 空标记。

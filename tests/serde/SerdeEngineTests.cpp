@@ -161,8 +161,8 @@ PICTOR_TEST_CASE(SerdeServerEndToEndWithIniBackend)
     Config.Window.Width = 1024;
     Config.Graphics.Extensions = { 2, 4 };
 
-    // 真实 Tag: 由路径段构造, get() 拼接为 "Saved.TestConfig"
-    const pictor::infra::Tag Key(std::vector<std::string>{ "Saved", "TestConfig" });
+    // Key 以点分路径字符串传入(磁盘布局需要名字); SerdeServer 内部以 Tag 承载其 8 字节身份
+    const std::string Key = "Saved.TestConfig";
 
     const std::expected<void, std::string> Saved = pictor::infra::SerdeServer::self().serialize(
         pictor::infra::toAdt(Config), Key, ESerdeBackend::Ini,

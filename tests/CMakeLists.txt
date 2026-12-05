@@ -36,6 +36,7 @@ add_executable(InfraTests
     memory/ReviewFindingsTests.cpp
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
+    event/EventBusTests.cpp
     benchmark/BenchmarkMain.cpp
     benchmark/HashTableBenchmark.cpp
     benchmark/RBTreeBenchmark.cpp

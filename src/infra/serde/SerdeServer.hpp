@@ -132,7 +132,7 @@ public:
     }
 
 public:
-    Tag Key; // 完整 Key, eg "Saved.Player.2026-12-8.ThisUnit"
+    Tag Key; // 逻辑 Key 的 8 字节身份(id = 名字哈希), eg "Saved.Player.2026-12-8.ThisUnit"
 private:
     std::filesystem::path Path;
     ESerdeBackend Backend{ESerdeBackend::None};
@@ -175,7 +175,7 @@ public:
     }
 
 public:
-    Tag Key; // 完整 Key, eg "Saved.Player.2026-12-8"
+    Tag Key; // 逻辑 Key 的 8 字节身份(id = 名字哈希), eg "Saved.Player.2026-12-8"
 private:
     std::filesystem::path Dir;
 };
@@ -203,14 +203,16 @@ public:
         return SerdeSpace(Root / Name);
     }
 
-    // 便捷：按 Tag（点分路径）序列化 / 反序列化
+    // 便捷：按 Key（点分路径）序列化 / 反序列化
+    // @notice Key 以字符串路径传入（磁盘布局需要名字）；Unit/Space 内部以
+    //         Tag(8 字节身份) 承载逻辑 Key, Tag 的序列化集成待后续接入。
     std::expected<void, std::string>
-    serialize(const SerdeADT &InAdt, const Tag &Key, ESerdeBackend InBackend, ESerdeMode InMode) {
+    serialize(const SerdeADT &InAdt, std::string_view Key, ESerdeBackend InBackend, ESerdeMode InMode) {
         return unitFor(Key, InBackend).save(InAdt, InMode);
     }
 
     std::expected<SerdeADT, std::string>
-    deserialize(const Tag &Key, ESerdeBackend InBackend) {
+    deserialize(std::string_view Key, ESerdeBackend InBackend) {
         return unitFor(Key, InBackend, /*bCreateDir=*/false).load();
     }
 
@@ -218,9 +220,9 @@ private:
     SerdeServer() : Root(WorkSpace) {
     }
 
-    // Tag -> Unit：父目录各段交给 SerdeSpace（真实目录），末段交给 SerdeUnit（真实文件）
-    [[nodiscard]] SerdeUnit unitFor(const Tag &Key, ESerdeBackend InBackend, bool bCreateDir = true) const {
-        const std::vector<std::string> Parts = split(Key.get(), '.');
+    // Key 路径 -> Unit：父目录各段交给 SerdeSpace（真实目录），末段交给 SerdeUnit（真实文件）
+    [[nodiscard]] SerdeUnit unitFor(std::string_view Key, ESerdeBackend InBackend, bool bCreateDir = true) const {
+        const std::vector<std::string> Parts = split(Key, '.');
         const std::string Name               = Parts.empty() ? std::string{} : Parts.back();
 
         std::filesystem::path Dir = Root;
@@ -228,10 +230,10 @@ private:
             Dir /= Part;
 
         SerdeSpace Space(Dir, bCreateDir);
-        Space.Key = Key;
+        Space.Key = Tag(Key);
 
         SerdeUnit Unit = Space.unit(Name, InBackend);
-        Unit.Key       = Key;
+        Unit.Key       = Tag(Key);
         return Unit;
     }
 

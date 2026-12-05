@@ -1,4 +1,4 @@
-﻿# string — string library:
+# string — string library:
 #   String.hpp is the single public entry (U8String/U16String/U32String aliases,
 #   literals, and the full API map); all implementation headers live in detail/.
 #   BasicString (24B tri-state owning string: SSO / unique heap / COW heap)
@@ -7,9 +7,9 @@
 #   FixedString (compile-time fixed capacity, constexpr friendly)
 #   InternTable / InternedString (global interning, index comparison)
 #   Unicode / Transcode (UTF-8/16/32 codecs, validation, detection)
-#   Hashing / Parse (FNV-1a, transparent hash, number parse/format)
+#   Parse (number parse/format); 哈希统一在 infra/math/Hash.hpp
 #   Classify / CaseMap / Normalize (Unicode heavy tables, M6)
-# depends on common.
+# depends on common + math.
 add_library(InfraString INTERFACE
         String.hpp
         detail/UtfEncoding.md
@@ -21,7 +21,6 @@ add_library(InfraString INTERFACE
         detail/BasicString.hpp
         detail/FixedString.hpp
         detail/StringAlgo.hpp
-        detail/Hashing.hpp
         detail/Transcode.hpp
         detail/InternedString.hpp
         detail/InternTable.hpp
@@ -41,7 +40,7 @@ add_library(InfraStringUnicode STATIC
 
 target_include_directories(InfraString INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 target_compile_features(InfraString INTERFACE cxx_std_23)
-target_link_libraries(InfraString INTERFACE InfraCommon)
+target_link_libraries(InfraString INTERFACE InfraCommon InfraMath)
 
 target_include_directories(InfraStringUnicode PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 target_compile_features(InfraStringUnicode PUBLIC cxx_std_23)
