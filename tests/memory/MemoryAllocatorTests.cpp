@@ -1,4 +1,4 @@
-// MemoryAllocatorTests.cpp — infra 内存分配器(AllocatorFacade)单元测试。
+// MemoryAllocatorTests.cpp — pictor::infra 内存分配器(AllocatorFacade)单元测试。
 //
 // 覆盖:
 //   * 基础分配/释放(全 size-class + dedicated 大对象)与对齐/零填充保证;
@@ -27,7 +27,7 @@
 #include <thread>
 #include <vector>
 
-using namespace infra;
+using namespace pictor::infra;
 
 namespace
 {
@@ -72,7 +72,7 @@ PICTOR_TEST_CASE(MemoryConfigureAndPageSizes)
 
 PICTOR_TEST_CASE(MemoryBootstrapMixedAlignment)
 {
-    auto& Arena = mem::BootstrapArena::self();
+    auto& Arena = impl::BootstrapArena::self();
     for (const size_t Alignment : {64u, 256u, 4096u}) {
         PICTOR_CHECK(Arena.allocate(3, 16) != nullptr);
         void* Block = Arena.allocate(17, Alignment);
@@ -444,7 +444,7 @@ PICTOR_TEST_CASE(MemoryThreadCacheWrappers)
 PICTOR_TEST_CASE(MemoryPageAllocatorWrappers)
 {
     const std::size_t PageSize = AllocatorFacade::getPageSize();
-    mem::PageSpan Span = AllocatorFacade::acquirePages(2);
+    impl::PageSpan Span = AllocatorFacade::acquirePages(2);
     PICTOR_CHECK(Span.isValid());
     if (Span.isValid())
     {
@@ -455,7 +455,7 @@ PICTOR_TEST_CASE(MemoryPageAllocatorWrappers)
     }
 
     // 页映射/span 池统计必须可读.
-    const mem::CentralPool::PageToSpanPoolStats Stats = AllocatorFacade::getCentralPoolStats();
+    const impl::CentralPool::PageToSpanPoolStats Stats = AllocatorFacade::getCentralPoolStats();
     PICTOR_CHECK(Stats.SpanObjectsAllocated >= 0);
 }
 
@@ -463,7 +463,7 @@ PICTOR_TEST_CASE(MemoryVirtualMemoryWrappers)
 {
     const std::size_t PageSize = AllocatorFacade::getSystemPageSize();
 
-    mem::VirtualRegion Region = AllocatorFacade::reserveVirtualRegion(64 * 1024, false, -1);
+    impl::VirtualRegion Region = AllocatorFacade::reserveVirtualRegion(64 * 1024, false, -1);
     PICTOR_CHECK(Region.isValid());
     if (!Region.isValid())
     {
@@ -882,7 +882,7 @@ PICTOR_TEST_CASE(MemoryMultithreadedWrongSizeChurnNoCorruption)
 
 PICTOR_TEST_CASE(MemoryPageAllocatorReleaseReacquireChurn)
 {
-    mem::PageSpan Spans[4];
+    impl::PageSpan Spans[4];
 
     for (std::size_t I = 0; I < 4; ++I)
     {
@@ -903,7 +903,7 @@ PICTOR_TEST_CASE(MemoryPageAllocatorReleaseReacquireChurn)
     // 再分配: 应能复用空闲 span(含合并路径).
     for (std::size_t I = 0; I < 4; ++I)
     {
-        mem::PageSpan Again = AllocatorFacade::acquirePages(1 + I);
+        impl::PageSpan Again = AllocatorFacade::acquirePages(1 + I);
         PICTOR_CHECK(Again.isValid());
         if (Again.isValid())
         {

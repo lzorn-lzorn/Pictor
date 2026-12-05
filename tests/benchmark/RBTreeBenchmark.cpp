@@ -25,6 +25,8 @@
 #include <set>
 #include <vector>
 
+using namespace pictor::infra;
+
 namespace
 {
     constexpr std::size_t N = 1u << 17; // 131072, 标签 "128k"

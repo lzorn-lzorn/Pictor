@@ -10,7 +10,7 @@
 #include <string_view>
 #include <string>
 
-namespace infra{
+namespace pictor::infra{
 inline std::atomic<uint64_t> GNextHandleId = { 0 };
 
 // GId: 128 位全局唯一标识符, 参考 UE FGuid 设计.
@@ -79,13 +79,13 @@ struct GId
     [[nodiscard]] constexpr uint32_t getHash() const noexcept { return A ^ B ^ C ^ D; }
 };
 
-} // namespace infra
+} // namespace pictor::infra
 
 namespace std{
 template <>
-struct hash<infra::GId>
+struct hash<pictor::infra::GId>
 {
-    std::size_t operator()(const infra::GId& Id) const noexcept
+    std::size_t operator()(const pictor::infra::GId& Id) const noexcept
     {
         return static_cast<std::size_t>(Id.getHash());
     }

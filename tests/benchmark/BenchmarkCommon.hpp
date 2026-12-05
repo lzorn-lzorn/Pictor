@@ -261,7 +261,7 @@ namespace PictorBench
             return false;
         }
 
-        Bm::Detail::JsonWriter Writer(true, 2);
+        Bm::impl::JsonWriter Writer(true, 2);
         Writer.beginObject();
 
         Writer.writeKey("environment");
@@ -321,7 +321,7 @@ namespace PictorBench
         return static_cast<bool>(Output);
     }
 
-    namespace Detail
+    namespace impl
     {
         // 实现显示名（Markdown 表头用）。
         inline std::string implDisplayName(const std::string& Impl)
@@ -371,7 +371,7 @@ namespace PictorBench
             Output << "| 场景 | 规模 |";
             for (const ImplResult& Impl : SuiteGroups.front()->Impls)
             {
-                Output << " " << Detail::implDisplayName(Impl.Impl) << " (ns/op) |";
+                Output << " " << impl::implDisplayName(Impl.Impl) << " (ns/op) |";
             }
             Output << " 相对基线 |\n";
 
@@ -418,14 +418,14 @@ namespace PictorBench
                         {
                             Ratios += " · ";
                         }
-                        Ratios += Detail::implDisplayName(Impl.Impl) + " " + Cell.str();
+                        Ratios += impl::implDisplayName(Impl.Impl) + " " + Cell.str();
                     }
                 }
                 Output << " " << Ratios << " |\n";
             }
             Output << "\n";
         }
-    } // namespace Detail
+    } // namespace impl
 
     /** @brief 对比结果 Markdown（bench_report.md）。 */
     inline bool writeMarkdownReport(const std::string& Path,
@@ -444,10 +444,10 @@ namespace PictorBench
         Output << "- 方法：每个场景自动校准到约 80 ms 总测量时长（批量场景固定迭代次数），"
                   "预热 1–2 次后取均值\n\n";
 
-        Detail::writeMarkdownSuite(Output, "哈希表：FlatHashTable / LinkedHashTable vs std::unordered_map",
+        impl::writeMarkdownSuite(Output, "哈希表：FlatHashTable / LinkedHashTable vs std::unordered_map",
                                    "hashtable", Groups);
-        Detail::writeMarkdownSuite(Output, "红黑树：IntrusiveRBTree vs std::set", "rbtree", Groups);
-        Detail::writeMarkdownSuite(Output,
+        impl::writeMarkdownSuite(Output, "红黑树：IntrusiveRBTree vs std::set", "rbtree", Groups);
+        impl::writeMarkdownSuite(Output,
                                    "内存分配器：AllocatorFacade vs malloc vs new（ns/op = 每对分配/释放）",
                                    "allocator", Groups);
 

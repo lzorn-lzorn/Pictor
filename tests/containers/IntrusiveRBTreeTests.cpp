@@ -27,6 +27,8 @@
 #include <type_traits>
 #include <vector>
 
+using namespace pictor::infra;
+
 namespace
 {
     // 以 int 为键的最小值类型。
@@ -944,8 +946,8 @@ PICTOR_TEST_CASE(IntrusiveRBTree_StringKeysViaKeyOfValue)
 
 PICTOR_TEST_CASE(IntrusiveRBTree_ConstantTimeSizeFalseFallsBackToLinearSize)
 {
-    using LinearTree = IntrusiveRBTree<Item, std::less<>, rbtree_detail::Identity, false>;
-    using FixedTree = IntrusiveRBTree<Item, std::less<>, rbtree_detail::Identity, true>;
+    using LinearTree = IntrusiveRBTree<Item, std::less<>, impl::Identity, false>;
+    using FixedTree = IntrusiveRBTree<Item, std::less<>, impl::Identity, true>;
 
     // size 成员被优化掉：对象更小。
     PICTOR_CHECK(sizeof(LinearTree) < sizeof(FixedTree));

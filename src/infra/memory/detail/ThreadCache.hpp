@@ -13,7 +13,7 @@
 #include <infra/memory/detail/FreeList.hpp>
 #include <infra/memory/detail/MetadataBudget.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 inline constexpr size_t   ThreadCacheMinBytesPerClass       = 256; // 每个 size-class 的最小预算字节数，避免小类被饿死.
 inline constexpr size_t   ThreadCacheMinObjectsPerClass     = 8;   // 每个 size-class 的最小对象数.
 inline constexpr uint16_t ThreadCacheSpillMinCount          = 2;   // spill 到 deferred 的最小批量.
@@ -350,7 +350,7 @@ inline SpinLock &ThreadCacheRegistry::recycleLock() noexcept {
     static SpinLock* Lock = new (Storage) SpinLock();
     return *Lock;
 }
-} // namespace infra::mem
+} // namespace pictor::infra::impl
 
 
 #endif //INFRA_THREADCACHE_H

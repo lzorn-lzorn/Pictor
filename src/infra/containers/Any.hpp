@@ -37,7 +37,8 @@
 #   define ANY_EXPORT
 #endif
 
-namespace any_detail{
+namespace pictor::infra{
+namespace impl{
 using TypeId_t = const void *;
 
 // std::byte: C++17 起的非整数字节类型。
@@ -187,7 +188,7 @@ struct Ops {
                             const std::type_info* QueryTypeInfo
 #endif
         ) noexcept {
-        if (Id == any_detail::getTypeId<T>()) {
+        if (Id == impl::getTypeId<T>()) {
             return getPtr(Storage);
         }
 #if HAS_RTTI
@@ -199,7 +200,7 @@ struct Ops {
     }
 
     static TypeId_t getTypeId() noexcept {
-        return any_detail::getTypeId<T>();
+        return impl::getTypeId<T>();
     }
 
 #if HAS_RTTI
@@ -224,12 +225,12 @@ struct VTableFor {
 #endif
     };
 };
-} // namespace any_detail
+} // namespace impl
 
 class Any {
-    using Storage_t = any_detail::Storage_t;
-    using VTable_t  = any_detail::VTable_t;
-    using TypeId_t  = any_detail::TypeId_t;
+    using Storage_t = impl::Storage_t;
+    using VTable_t  = impl::VTable_t;
+    using TypeId_t  = impl::TypeId_t;
 
     Storage_t Storage;
     VTable_t const* VTable = nullptr;
@@ -260,24 +261,24 @@ public:
         requires (!std::is_same_v<DT, Any> && std::is_copy_constructible_v<DT>)
     explicit Any(T &&Value) // 构造可能抛出(拷贝构造 / 堆分配), 不能标 noexcept
     {
-        any_detail::Ops<DT>::construct(Storage, std::forward<T>(Value));
-        VTable = &any_detail::VTableFor<DT>::Value;
+        impl::Ops<DT>::construct(Storage, std::forward<T>(Value));
+        VTable = &impl::VTableFor<DT>::Value;
     }
 
     template<typename T, typename... Args>
     explicit Any(std::in_place_type_t<T>, Args &&... ConstructParams) {
         using DT = std::decay_t<T>;
         static_assert(std::is_copy_constructible_v<DT>, "Type must be copy constructible");
-        any_detail::Ops<DT>::construct(Storage, std::forward<Args>(ConstructParams)...);
-        VTable = &any_detail::VTableFor<DT>::Value;
+        impl::Ops<DT>::construct(Storage, std::forward<Args>(ConstructParams)...);
+        VTable = &impl::VTableFor<DT>::Value;
     }
 
     template<typename T, typename U, typename... Args>
     explicit Any(std::in_place_type_t<T>, std::initializer_list<U> InitParamList, Args &&... ConstructParams) {
         using DT = std::decay_t<T>;
         static_assert(std::is_copy_constructible_v<DT>, "Type must be copy constructible");
-        any_detail::Ops<DT>::construct(Storage, InitParamList, std::forward<Args>(ConstructParams)...);
-        VTable = &any_detail::VTableFor<DT>::Value;
+        impl::Ops<DT>::construct(Storage, InitParamList, std::forward<Args>(ConstructParams)...);
+        VTable = &impl::VTableFor<DT>::Value;
     }
 
     Any &operator=(const Any &Other) {
@@ -313,9 +314,9 @@ public:
         using DT = std::decay_t<T>;
         static_assert(std::is_copy_constructible_v<DT>, "Type must be copy constructible");
         reset();
-        any_detail::Ops<DT>::construct(Storage, std::forward<Args>(ConstructParams)...);
-        VTable = &any_detail::VTableFor<DT>::Value;
-        return *any_detail::Ops<DT>::getPtr(Storage);
+        impl::Ops<DT>::construct(Storage, std::forward<Args>(ConstructParams)...);
+        VTable = &impl::VTableFor<DT>::Value;
+        return *impl::Ops<DT>::getPtr(Storage);
     }
 
     template<class T, class U, class... Args>
@@ -323,9 +324,9 @@ public:
         using DT = std::decay_t<T>;
         static_assert(std::is_copy_constructible_v<DT>, "Type must be copy constructible");
         reset();
-        any_detail::Ops<DT>::construct(Storage, InitParamList, std::forward<Args>(ConstructParams)...);
-        VTable = &any_detail::VTableFor<DT>::Value;
-        return *any_detail::Ops<DT>::getPtr(Storage);
+        impl::Ops<DT>::construct(Storage, InitParamList, std::forward<Args>(ConstructParams)...);
+        VTable = &impl::VTableFor<DT>::Value;
+        return *impl::Ops<DT>::getPtr(Storage);
     }
 
     void reset() noexcept {
@@ -381,7 +382,7 @@ public:
         if (!VTable)
             return nullptr;
         const void* P = VTable->Cast(Storage,
-                                     any_detail::getTypeId<DT>()
+                                     impl::getTypeId<DT>()
 #if HAS_RTTI
                                     ,
                                      &typeid(DT)
@@ -452,5 +453,7 @@ template<class T, class U, class... Args>
 Any makeAny(std::initializer_list<U> InitParamList, Args &&... ConsturctParams) {
     return Any(std::in_place_type_t<T>(), InitParamList, std::forward<Args>(ConsturctParams)...);
 }
+
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_ANY_H

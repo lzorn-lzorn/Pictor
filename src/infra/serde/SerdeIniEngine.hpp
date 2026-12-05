@@ -9,7 +9,7 @@
 //
 // 注意: 引擎读写两侧使用宽容策略(任意 Section 名、键名不校验)。Ini 的解析与
 //       查找语义(继承/插值/重复键等)在引擎路径上按默认策略生效; 需要更细粒度
-//       控制时直接使用 ::Ini —— 配置文件仍是 Ini 独立用法的主流场景。
+//       控制时直接使用 Ini —— 配置文件仍是 Ini 独立用法的主流场景。
 //
 
 #ifndef INFRA_SERDE_INI_ENGINE_HPP
@@ -28,7 +28,7 @@
 #include <infra/serde/parser/Ini.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 // ========================= INI 后端 =========================
 class SerdeIniEngine : public SerdeEngine {
 public:
@@ -38,7 +38,7 @@ public:
         Policy.AllowAnySectionName = true;
         Policy.KeyNameValidation   = false;
         Policy.ForbiddenKeyChars   = "";
-        ::Ini Doc(Policy);
+        Ini Doc(Policy);
 
         std::expected<void, IniError> Parsed = Doc.parse(Text);
         if (!Parsed)
@@ -67,7 +67,7 @@ public:
         Policy.AllowAnySectionName = true;
         Policy.KeyNameValidation   = false;
         Policy.ForbiddenKeyChars   = "";
-        ::Ini Doc(Policy);
+        Ini Doc(Policy);
 
         for (const auto &[SectionName, SectionValue]: Adt.asObject()) {
             if (!SectionValue.isObject()) {
@@ -120,12 +120,12 @@ private:
                     SerdeArray Arr;
                     for (const std::string &Element: Value) {
                         std::int64_t Int = 0;
-                        if (ini_detail::tryParseInt(Element, Int)) {
+                        if (impl::tryParseInt(Element, Int)) {
                             Arr.emplace_back(Int);
                             continue;
                         }
                         double Double = 0.0;
-                        if (ini_detail::tryParseDouble(Element, Double)) {
+                        if (impl::tryParseDouble(Element, Double)) {
                             Arr.emplace_back(Double);
                             continue;
                         }
@@ -139,7 +139,7 @@ private:
             V);
     }
 
-    static void putEntry(::Ini &Doc,
+    static void putEntry(Ini &Doc,
                          const std::string &SectionName,
                          const std::string &Key,
                          const SerdeADT &Value) {
@@ -190,12 +190,12 @@ private:
         if (V.isUint())
             return std::to_string(V.asUint());
         if (V.isDouble())
-            return ini_detail::doubleToString(V.asDouble());
+            return impl::doubleToString(V.asDouble());
         if (V.isNull())
             return "";
         throwRuntimeErrorException("INI serialize: unsupported array element");
     }
 };
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_SERDE_INI_ENGINE_HPP

@@ -2,7 +2,7 @@
 #include <infra/memory/detail/VirtualMemory.hpp>
 #include <infra/common/Basic.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 void *BootstrapArena::allocate(size_t Size, size_t Alignment) noexcept {
     // 归一化：Size 至少 1, Alignment 至少 max_align_t
     if (Size == 0) {

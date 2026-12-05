@@ -10,7 +10,7 @@
 
 #include <infra/memory/detail/MemSpan.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 
 /**
  * @brief 空闲块内嵌 next 指针的混淆(H2, 编译开关 INFRA_MEM_ENABLE_POINTER_ENCODING).

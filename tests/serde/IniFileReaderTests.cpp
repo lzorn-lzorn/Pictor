@@ -13,6 +13,8 @@
 #include "infra/serde/parser/Ini.hpp"
 #include "infra/serde/parser/IniFile.hpp"
 
+using namespace pictor::infra;
+
 namespace
 {
     /** @brief 每个用例共享的、已加载 config.ini 的读取器。 */

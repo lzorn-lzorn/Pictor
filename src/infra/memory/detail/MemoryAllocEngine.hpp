@@ -36,7 +36,7 @@
 #include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/containers/MPMCQueue.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 inline constexpr size_t MemoryFacadeMaxDedicatedShardCount       = 64;   // dedicated 元数据分片上限.
 inline constexpr size_t MemoryFacadeMaxQuarantineShardCount      = 64;   // quarantine 分片上限.
 inline constexpr size_t MemoryFacadeMinShardCount                = 8;    // facade 分片最小值.
@@ -148,7 +148,7 @@ public:
  * @brief 分配管线编排器：串联校验/布局/分配/初始化/事件通知各阶段.
  * @note 维护全局单例(Self())，并持有 PageAllocator/CentralPool/EventBus 与
  *       dedicated/quarantine 分片结构.非模板实现位于 MemoryAllocEngine.cpp;
- *       对外统一入口为 infra::AllocatorFacade(MemoryAllocator.hpp).
+ *       对外统一入口为 pictor::infra::AllocatorFacade(MemoryAllocator.hpp).
  */
 class MemoryAllocatorEngine {
 public:
@@ -389,7 +389,7 @@ public:
      */
     [[nodiscard]] size_t getAllocationUsableSize(void* Ptr) noexcept;
 
-    // ---- 内部系统外部封装(供 infra::AllocatorFacade 转发) ---------------------
+    // ---- 内部系统外部封装(供 pictor::infra::AllocatorFacade 转发) ---------------------
 
     /** @brief 页分配器使用的系统页大小. */
     [[nodiscard]] size_t getPageSize() const noexcept;
@@ -995,6 +995,6 @@ private:
     size_t ActiveQuarantineShardCount = MemoryFacadeMinShardCount;
     std::array<QuarantineShard, MaxQuarantineShardCount> QuarantineShards = {};
 };
-} // namespace infra::mem
+} // namespace pictor::infra::impl
 
 #endif //PICTOR_MEMORYALLOCENGINE_HPP

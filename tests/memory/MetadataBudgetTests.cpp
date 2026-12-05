@@ -7,12 +7,12 @@
 
 namespace
 {
-    using namespace infra;
-    using mem::MetadataBudget;
-    using mem::MetadataAllocator;
-    using infra::ObserverAllocator;
+    using namespace pictor::infra;
+    using impl::MetadataBudget;
+    using impl::MetadataAllocator;
+    using pictor::infra::ObserverAllocator;
 
-    constexpr size_t CategoryIndex(mem::EMetadataCategory Cat)
+    constexpr size_t CategoryIndex(impl::EMetadataCategory Cat)
     {
         return static_cast<size_t>(Cat);
     }
@@ -21,45 +21,45 @@ namespace
     PICTOR_TEST_CASE(MetadataBudgetAccountingSymmetry)
     {
         MetadataBudget& Budget = MetadataBudget::self();
-        const size_t Baseline = Budget.getUsed(mem::EMetadataCategory::ReportScratch);
+        const size_t Baseline = Budget.getUsed(impl::EMetadataCategory::ReportScratch);
 
-        MetadataBudget::accountAllocation(mem::EMetadataCategory::ReportScratch, 4096);
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline + 4096);
+        MetadataBudget::accountAllocation(impl::EMetadataCategory::ReportScratch, 4096);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline + 4096);
 
-        MetadataBudget::accountDeallocation(mem::EMetadataCategory::ReportScratch, 4096);
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline);
+        MetadataBudget::accountDeallocation(impl::EMetadataCategory::ReportScratch, 4096);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline);
 
         // 下溢钳制到 0(插桩口径错误的防御行为).
-        MetadataBudget::accountDeallocation(mem::EMetadataCategory::ReportScratch, 4096);
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline);
+        MetadataBudget::accountDeallocation(impl::EMetadataCategory::ReportScratch, 4096);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline);
     }
 
     // P1/P4: 整块 region 的分配/记账/回缩闭环.
     PICTOR_TEST_CASE(MetadataBudgetAcquireChunkRoundtrip)
     {
         MetadataBudget& Budget = MetadataBudget::self();
-        const size_t Baseline = Budget.getUsed(mem::EMetadataCategory::ReportScratch);
-        const size_t BulkBaseline = Budget.getBulkChunkCount(mem::EMetadataCategory::ReportScratch);
+        const size_t Baseline = Budget.getUsed(impl::EMetadataCategory::ReportScratch);
+        const size_t BulkBaseline = Budget.getBulkChunkCount(impl::EMetadataCategory::ReportScratch);
 
-        const mem::MetadataChunk Chunk = Budget.acquireChunk(
-            mem::EMetadataCategory::ReportScratch, 4096, 64);
+        const impl::MetadataChunk Chunk = Budget.acquireChunk(
+            impl::EMetadataCategory::ReportScratch, 4096, 64);
         PICTOR_CHECK(Chunk.isValid());
         if (!Chunk.isValid())
         {
             return;
         }
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline + 4096);
-        PICTOR_CHECK_EQ(Budget.getBulkChunkCount(mem::EMetadataCategory::ReportScratch), BulkBaseline + 1);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline + 4096);
+        PICTOR_CHECK_EQ(Budget.getBulkChunkCount(impl::EMetadataCategory::ReportScratch), BulkBaseline + 1);
 
         // 独占 region 必须满足对齐要求.
         PICTOR_CHECK(reinterpret_cast<std::uintptr_t>(Chunk.Base) % 64 == 0);
 
-        Budget.releaseChunk(mem::EMetadataCategory::ReportScratch, Chunk);
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline);
-        PICTOR_CHECK_EQ(Budget.getBulkChunkCount(mem::EMetadataCategory::ReportScratch), BulkBaseline);
+        Budget.releaseChunk(impl::EMetadataCategory::ReportScratch, Chunk);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline);
+        PICTOR_CHECK_EQ(Budget.getBulkChunkCount(impl::EMetadataCategory::ReportScratch), BulkBaseline);
 
         // 无效句柄是安全 no-op.
-        Budget.releaseChunk(mem::EMetadataCategory::ReportScratch, {});
+        Budget.releaseChunk(impl::EMetadataCategory::ReportScratch, {});
     }
 
     // P5: 门面/引擎统计接入 —— 元数据与游戏内存分账可见.
@@ -69,34 +69,34 @@ namespace
         // (Enforced + 默认预算), 之后两个入口的快照才有一致口径.
         (void)AllocatorFacade::getStats();
 
-        const mem::MetadataBudgetStats FacadeStats = AllocatorFacade::getMetadataBudgetStats();
-        const mem::MetadataBudgetStats EngineStats = AllocatorFacade::getStats().MetadataBudget;
+        const impl::MetadataBudgetStats FacadeStats = AllocatorFacade::getMetadataBudgetStats();
+        const impl::MetadataBudgetStats EngineStats = AllocatorFacade::getStats().MetadataBudget;
 
         PICTOR_CHECK_EQ(FacadeStats.TotalLimit,
-                        mem::MetadataBudgetDefaultCoreBudgetBytes + mem::MetadataBudgetDefaultObserverBudgetBytes);
+                        impl::MetadataBudgetDefaultCoreBudgetBytes + impl::MetadataBudgetDefaultObserverBudgetBytes);
         PICTOR_CHECK(FacadeStats.BudgetEnforced);
         PICTOR_CHECK_EQ(EngineStats.TotalUsed, FacadeStats.TotalUsed);
         PICTOR_CHECK_EQ(EngineStats.TotalLimit, FacadeStats.TotalLimit);
-        PICTOR_CHECK(EngineStats.CategoryLimit[CategoryIndex(mem::EMetadataCategory::SpanPool)] > 0);
+        PICTOR_CHECK(EngineStats.CategoryLimit[CategoryIndex(impl::EMetadataCategory::SpanPool)] > 0);
     }
 
     // P1: MetadataAllocator 与 STL 容器集成 —— 记账随容器生命周期闭合.
     PICTOR_TEST_CASE(MetadataAllocatorWithStlContainer)
     {
         MetadataBudget& Budget = MetadataBudget::self();
-        const size_t Baseline = Budget.getUsed(mem::EMetadataCategory::ReportScratch);
+        const size_t Baseline = Budget.getUsed(impl::EMetadataCategory::ReportScratch);
         {
-            std::vector<int, MetadataAllocator<int, mem::EMetadataCategory::ReportScratch>> Values;
+            std::vector<int, MetadataAllocator<int, impl::EMetadataCategory::ReportScratch>> Values;
             for (int I = 0; I < 256; ++I)
             {
                 Values.push_back(I);
             }
-            PICTOR_CHECK_GT(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline);
+            PICTOR_CHECK_GT(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline);
             PICTOR_CHECK_EQ(Values.size(), std::size_t{256});
             PICTOR_CHECK_EQ(Values[255], 255);
         }
         // 析构后 deallocate 与 allocate 的记账字节严格对称 → 回到基线.
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), Baseline);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), Baseline);
     }
 
     // P2: ObserverAllocator 自观测隔离 —— 监控元数据不进事件总线、不计入
@@ -107,7 +107,7 @@ namespace
         AllocatorFacade::bindMemoryStatisticsObserver(Stats);
         const MemoryStatisticsSnapshot Before = Stats.getSnapshot();
         {
-            std::vector<int, ObserverAllocator<int, mem::EMetadataCategory::TrackerTimeline>> Values;
+            std::vector<int, ObserverAllocator<int, impl::EMetadataCategory::TrackerTimeline>> Values;
             for (int I = 0; I < 128; ++I)
             {
                 Values.push_back(I);
@@ -128,27 +128,27 @@ namespace
     {
         MetadataBudget& Budget = MetadataBudget::self();
         const size_t RejectedBefore = Budget.getRejectedCount();
-        const size_t UsedBefore = Budget.getUsed(mem::EMetadataCategory::ReportScratch);
+        const size_t UsedBefore = Budget.getUsed(impl::EMetadataCategory::ReportScratch);
 
-        MetadataBudget::injectRejection(mem::EMetadataCategory::ReportScratch, 3);
-        void* First = Budget.acquire(mem::EMetadataCategory::ReportScratch, 64, 16);
-        void* Second = Budget.acquire(mem::EMetadataCategory::ReportScratch, 64, 16);
-        void* Third = Budget.acquire(mem::EMetadataCategory::ReportScratch, 64, 16);
+        MetadataBudget::injectRejection(impl::EMetadataCategory::ReportScratch, 3);
+        void* First = Budget.acquire(impl::EMetadataCategory::ReportScratch, 64, 16);
+        void* Second = Budget.acquire(impl::EMetadataCategory::ReportScratch, 64, 16);
+        void* Third = Budget.acquire(impl::EMetadataCategory::ReportScratch, 64, 16);
         PICTOR_CHECK(First == nullptr);
         PICTOR_CHECK(Second == nullptr);
         PICTOR_CHECK(Third == nullptr);
 
         // 注入耗尽 → 恢复正常.
-        void* Fourth = Budget.acquire(mem::EMetadataCategory::ReportScratch, 64, 16);
+        void* Fourth = Budget.acquire(impl::EMetadataCategory::ReportScratch, 64, 16);
         PICTOR_CHECK(Fourth != nullptr);
-        Budget.release(mem::EMetadataCategory::ReportScratch, Fourth, 64);
+        Budget.release(impl::EMetadataCategory::ReportScratch, Fourth, 64);
 
         // 适配器把预算拒绝传播为 bad_alloc.
-        MetadataBudget::injectRejection(mem::EMetadataCategory::ReportScratch, 1);
+        MetadataBudget::injectRejection(impl::EMetadataCategory::ReportScratch, 1);
         bool Threw = false;
         try
         {
-            std::vector<int, MetadataAllocator<int, mem::EMetadataCategory::ReportScratch>> Values;
+            std::vector<int, MetadataAllocator<int, impl::EMetadataCategory::ReportScratch>> Values;
             Values.push_back(1);
         }
         catch (const std::bad_alloc&)
@@ -159,7 +159,7 @@ namespace
 
         PICTOR_CHECK(Threw);
         PICTOR_CHECK_GT(Budget.getRejectedCount(), RejectedBefore);
-        PICTOR_CHECK_EQ(Budget.getUsed(mem::EMetadataCategory::ReportScratch), UsedBefore);
+        PICTOR_CHECK_EQ(Budget.getUsed(impl::EMetadataCategory::ReportScratch), UsedBefore);
     }
 #endif
 
@@ -167,7 +167,7 @@ namespace
     PICTOR_TEST_CASE(MetadataDedicatedNodePoolShrink)
     {
         MetadataBudget& Budget = MetadataBudget::self();
-        const size_t NodeIndex = CategoryIndex(mem::EMetadataCategory::DedicatedNode);
+        const size_t NodeIndex = CategoryIndex(impl::EMetadataCategory::DedicatedNode);
 
         // 300 个 dedicated 大对象(> 256KB) → 节点池增长到 2 个 chunk(256 节点/chunk).
         constexpr std::size_t BigSize = 300 * 1024;
@@ -178,7 +178,7 @@ namespace
             PICTOR_CHECK(Block != nullptr);
         }
 
-        const mem::MetadataBudgetStats Peak = Budget.getStats();
+        const impl::MetadataBudgetStats Peak = Budget.getStats();
         PICTOR_CHECK_GT(Peak.CategoryUsed[NodeIndex], std::size_t{0});
         PICTOR_CHECK_GT(Peak.CategoryBulkCount[NodeIndex], std::size_t{1});
 
@@ -188,7 +188,7 @@ namespace
         }
         AllocatorFacade::flushDeferredFrees();
 
-        const mem::MetadataBudgetStats After = Budget.getStats();
+        const impl::MetadataBudgetStats After = Budget.getStats();
         // 至少一个整块 chunk 被归还: 字节与 bulk region 数都下降.
         PICTOR_CHECK(After.CategoryUsed[NodeIndex] < Peak.CategoryUsed[NodeIndex]);
         PICTOR_CHECK(After.CategoryBulkCount[NodeIndex] < Peak.CategoryBulkCount[NodeIndex]);
@@ -198,7 +198,7 @@ namespace
     PICTOR_TEST_CASE(MetadataSpanPoolShrink)
     {
         MetadataBudget& Budget = MetadataBudget::self();
-        const size_t SpanIndex = CategoryIndex(mem::EMetadataCategory::SpanPool);
+        const size_t SpanIndex = CategoryIndex(impl::EMetadataCategory::SpanPool);
 
         // 2KB 类: 128 块/span, 256 span/chunk → 65536 块铺满 2 个 chunk.
         constexpr std::size_t BlockSize = 2048;
@@ -216,7 +216,7 @@ namespace
             Blocks[I] = AllocatorFacade::allocate(BlockSize, 16);
         }
 
-        const mem::MetadataBudgetStats Peak = Budget.getStats();
+        const impl::MetadataBudgetStats Peak = Budget.getStats();
         PICTOR_CHECK_GT(Peak.CategoryBulkCount[SpanIndex], std::size_t{1});
 
         for (int I = 0; I < BlockCount; ++I)
@@ -229,7 +229,7 @@ namespace
         AllocatorFacade::deallocate(Blocks, sizeof(void*) * static_cast<std::size_t>(BlockCount), 16);
         AllocatorFacade::flushDeferredFrees();
 
-        const mem::MetadataBudgetStats After = Budget.getStats();
+        const impl::MetadataBudgetStats After = Budget.getStats();
         // 保留的空 span(每分片 ≤ 8)必然落在同一 chunk, 另一 chunk 整块归还.
         PICTOR_CHECK(After.CategoryBulkCount[SpanIndex] < Peak.CategoryBulkCount[SpanIndex]);
         PICTOR_CHECK(After.CategoryUsed[SpanIndex] < Peak.CategoryUsed[SpanIndex]);
@@ -245,7 +245,7 @@ namespace
 
         const auto Before = AllocatorFacade::getVirtualMemoryStatistics().LiveReservedBytes;
 
-        mem::PageSpan Spans[4];
+        impl::PageSpan Spans[4];
         Spans[0] = AllocatorFacade::acquirePages(RegionPages);
         Spans[1] = AllocatorFacade::acquirePages(RegionPages);
         Spans[2] = AllocatorFacade::acquirePages(RegionPages);
@@ -253,7 +253,7 @@ namespace
         const bool AllValid = Spans[0].isValid() && Spans[1].isValid() && Spans[2].isValid() && Spans[3].isValid();
         const auto Acquired = AllocatorFacade::getVirtualMemoryStatistics().LiveReservedBytes;
 
-        for (mem::PageSpan& Span : Spans)
+        for (impl::PageSpan& Span : Spans)
         {
             AllocatorFacade::releasePages(Span);
         }

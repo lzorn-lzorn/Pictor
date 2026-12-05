@@ -16,7 +16,7 @@
  *   提供单线程 BenchmarkManager 与线程安全 ThreadSafeBenchmarkManager 两个独立单例；
  *   支持时间单位切换（默认 ms）、单次测量输出槽（sink）；附带 BENCHMARK_MAIN 命令行入口。
  *   所有 JSON 输出统一由 JsonWriter 模块生成（见 infra/functions/FileWriter.hpp，
- *   JsonWriter 基于 FileWriter 抽象实现，此处以 Detail::JsonWriter 别名复用）。
+ *   JsonWriter 基于 FileWriter 抽象实现，此处以 impl::JsonWriter 别名复用）。
  *
  * @code
  *   #include "Benchmark.hpp"
@@ -75,7 +75,7 @@
 #include <intrin.h>
 #endif
 
-// @brief 所有 JSON 输出统一走 infra::FileWriter 抽象下的 JsonWriter 实现
+// @brief 所有 JSON 输出统一走 pictor::infra::FileWriter 抽象下的 JsonWriter 实现
 //        (详见 infra/functions/FileWriter.hpp)。
 #include <infra/functions/FileWriter.hpp>
 
@@ -170,13 +170,13 @@ enum class ETimeUnit {
     Nanosecond,
 };
 
-namespace Detail{
+namespace impl{
 
 // @brief JSON 写出器与数值格式化复用 infra/functions/FileWriter.hpp 模块
 //        (FileWriter 抽象 + 基于它的 JsonWriter 实现)。此处以别名引入, 保持
-//        既有调用点(Detail::JsonWriter / formatDouble)不变。
-using ::infra::detail::formatDouble;
-using JsonWriter = ::infra::JsonWriter;
+//        既有调用点(impl::JsonWriter / formatDouble)不变。
+using ::pictor::infra::impl::formatDouble;
+using JsonWriter = ::pictor::infra::JsonWriter;
 
 /**
  * @brief 返回时间单位的名称。
@@ -507,7 +507,7 @@ struct BenchmarkRegistrar {
                               std::function<void()>(std::forward<F>(Function)));
     }
 };
-} // namespace Detail
+} // namespace impl
 
 /** @brief 迭代基准模式 */
 
@@ -574,7 +574,7 @@ struct BenchmarkResult {
     double Percentile99TimeNanoseconds = 0.0;
 };
 
-namespace Detail{
+namespace impl{
 
 /**
  * @brief 钳制并校验配置项。
@@ -648,7 +648,7 @@ inline std::int64_t measureLoopOverheadNs(std::int64_t Iterations) {
     const std::int64_t Elapsed = getNanosecondsBetween(Start, getTimePoint());
     return Elapsed / (std::max)(Rounds, std::int64_t{1});
 }
-} // namespace Detail
+} // namespace impl
 
 /**
  * @brief 以唯一名称注册基准。
@@ -660,7 +660,7 @@ inline std::int64_t measureLoopOverheadNs(std::int64_t Iterations) {
 template<typename F>
     requires std::is_invocable_v<std::remove_cvref_t<F> &>
 void registerBenchmark(std::string Name, F &&Function) {
-    Detail::registerBenchmarkImpl(std::move(Name),
+    impl::registerBenchmarkImpl(std::move(Name),
                                   std::function<void()>(std::forward<F>(Function)));
 }
 
@@ -670,7 +670,7 @@ void registerBenchmark(std::string Name, F &&Function) {
  * @return 是否已注册。
  */
 inline bool containsBenchmark(std::string_view Name) {
-    for (const Detail::BenchmarkEntry &Entry: Detail::getRegistry()) {
+    for (const impl::BenchmarkEntry &Entry: impl::getRegistry()) {
         if (Entry.Name == Name) {
             return true;
         }
@@ -683,7 +683,7 @@ inline bool containsBenchmark(std::string_view Name) {
  * @return 注册数。
  */
 inline std::size_t registeredBenchmarkCount() {
-    return Detail::getRegistry().size();
+    return impl::getRegistry().size();
 }
 
 /**
@@ -692,8 +692,8 @@ inline std::size_t registeredBenchmarkCount() {
  */
 inline std::vector<std::string> registeredBenchmarkNames() {
     std::vector<std::string> Names;
-    Names.reserve(Detail::getRegistry().size());
-    for (const Detail::BenchmarkEntry &Entry: Detail::getRegistry()) {
+    Names.reserve(impl::getRegistry().size());
+    for (const impl::BenchmarkEntry &Entry: impl::getRegistry()) {
         Names.push_back(Entry.Name);
     }
     return Names;
@@ -705,8 +705,8 @@ inline std::vector<std::string> registeredBenchmarkNames() {
  * @param Options 配置项（内部会校验钳制）。
  * @return 该基准的测量结果。
  */
-inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOptions &RawOptions) {
-    const BenchmarkOptions Options = Detail::sanitizeOptions(RawOptions);
+inline BenchmarkResult runOne(impl::BenchmarkEntry &Entry, const BenchmarkOptions &RawOptions) {
+    const BenchmarkOptions Options = impl::sanitizeOptions(RawOptions);
 
     BenchmarkResult Result;
     Result.Name        = Entry.Name;
@@ -720,7 +720,7 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
     // @brief 确定迭代次数，需要时进行多轮增长校准。
     std::int64_t Iterations = Options.Iterations;
     if (Iterations <= 0) {
-        Iterations = Detail::calibrateIterations(Entry, Options);
+        Iterations = impl::calibrateIterations(Entry, Options);
     }
     Iterations = (std::max)(Iterations, std::int64_t{1});
     Result.Iterations = Iterations;
@@ -730,7 +730,7 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
     constexpr std::int64_t kMaxStoredSamples = 1LL << 22;
     std::int64_t SampleStride = 1;
     std::vector<double> AllSamples;
-    Detail::OnlineStats SampleStats;
+    impl::OnlineStats SampleStats;
     if (Options.ShouldMeasureIndividualTimes) {
         const std::int64_t TotalCalls = Iterations * Options.Repetitions;
         SampleStride = (std::max)(std::int64_t{1},
@@ -745,14 +745,14 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
 
     std::int64_t CallIndex = 0;
     for (std::int64_t Repetition = 0; Repetition < Options.Repetitions; ++Repetition) {
-        const Clock::time_point Start = Detail::getTimePoint();
+        const Clock::time_point Start = impl::getTimePoint();
         for (std::int64_t Index = 0; Index < Iterations; ++Index) {
             if (Options.ShouldMeasureIndividualTimes) {
-                const Clock::time_point IterationStart = Detail::getTimePoint();
+                const Clock::time_point IterationStart = impl::getTimePoint();
                 Entry.Function();
-                const Clock::time_point IterationEnd = Detail::getTimePoint();
+                const Clock::time_point IterationEnd = impl::getTimePoint();
                 const double Time = static_cast<double>(
-                    Detail::getNanosecondsBetween(IterationStart, IterationEnd));
+                    impl::getNanosecondsBetween(IterationStart, IterationEnd));
 
                 if ((CallIndex % SampleStride) == 0) {
                     AllSamples.push_back(Time);
@@ -765,7 +765,7 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
                 clobberMemory();
             }
         }
-        const std::int64_t Total = Detail::getNanosecondsBetween(Start, Detail::getTimePoint());
+        const std::int64_t Total = impl::getNanosecondsBetween(Start, impl::getTimePoint());
         RepetitionTotals.push_back(Total);
         RepetitionMeans.push_back(static_cast<double>(Total) / static_cast<double>(Iterations));
     }
@@ -780,7 +780,7 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
 
     const double OverheadPerIteration =
         Options.ShouldSubtractLoopOverhead
-            ? static_cast<double>(Detail::measureLoopOverheadNs(Iterations))
+            ? static_cast<double>(impl::measureLoopOverheadNs(Iterations))
             : 0.0;
     Result.MeanTimeNanoseconds =
         (std::max)(0.0, static_cast<double>(TotalTime) / static_cast<double>(Iterations) -
@@ -792,7 +792,7 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
 
     // @brief 重复轮之间的抖动（轮级均值标准差）。
     if (Options.Repetitions > 1) {
-        Detail::OnlineStats RepetitionStats;
+        impl::OnlineStats RepetitionStats;
         for (double Mean: RepetitionMeans) {
             RepetitionStats.add(Mean);
         }
@@ -806,13 +806,13 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
         Result.HasDistribution    = true;
         Result.MinTimeNanoseconds = AllSamples.front();
         Result.MaxTimeNanoseconds = AllSamples.back();
-        Result.MedianTimeNanoseconds = Detail::percentileOfSorted(AllSamples, 0.50);
+        Result.MedianTimeNanoseconds = impl::percentileOfSorted(AllSamples, 0.50);
         Result.StddevTimeNanoseconds = SampleStats.stddev();
 
         Result.HasPercentiles             = true;
-        Result.Percentile90TimeNanoseconds = Detail::percentileOfSorted(AllSamples, 0.90);
-        Result.Percentile95TimeNanoseconds = Detail::percentileOfSorted(AllSamples, 0.95);
-        Result.Percentile99TimeNanoseconds = Detail::percentileOfSorted(AllSamples, 0.99);
+        Result.Percentile90TimeNanoseconds = impl::percentileOfSorted(AllSamples, 0.90);
+        Result.Percentile95TimeNanoseconds = impl::percentileOfSorted(AllSamples, 0.95);
+        Result.Percentile99TimeNanoseconds = impl::percentileOfSorted(AllSamples, 0.99);
     }
 
     return Result;
@@ -827,8 +827,8 @@ inline BenchmarkResult runOne(Detail::BenchmarkEntry &Entry, const BenchmarkOpti
  */
 inline BenchmarkResult runOne(const std::string &Name,
                               const BenchmarkOptions &Options = BenchmarkOptions()) {
-    Detail::BenchmarkEntry *Found = nullptr;
-    for (Detail::BenchmarkEntry &Entry: Detail::getRegistry()) {
+    impl::BenchmarkEntry *Found = nullptr;
+    for (impl::BenchmarkEntry &Entry: impl::getRegistry()) {
         if (Entry.Name == Name) {
             Found = &Entry;
             break;
@@ -850,8 +850,8 @@ inline BenchmarkResult runOne(const std::string &Name,
  */
 inline std::vector<BenchmarkResult> runAll(const BenchmarkOptions &Options, std::string_view Filter) {
     std::vector<BenchmarkResult> Results;
-    for (Detail::BenchmarkEntry &Entry: Detail::getRegistry()) {
-        if (!Filter.empty() && !Detail::wildcardMatch(Filter, Entry.Name)) {
+    for (impl::BenchmarkEntry &Entry: impl::getRegistry()) {
+        if (!Filter.empty() && !impl::wildcardMatch(Filter, Entry.Name)) {
             continue;
         }
         Results.push_back(runOne(Entry, Options));
@@ -876,11 +876,11 @@ inline std::vector<BenchmarkResult> runAll(const BenchmarkOptions &Options = Ben
  */
 inline std::string serializeJson(const std::vector<BenchmarkResult> &Results,
                                  const BenchmarkOptions &Options) {
-    Detail::JsonWriter Writer(true, 2);
+    impl::JsonWriter Writer(true, 2);
     Writer.beginObject();
 
     Writer.writeKey("time_unit");
-    Writer.writeString(Detail::getTimeUnitName(Options.TimeUnit));
+    Writer.writeString(impl::getTimeUnitName(Options.TimeUnit));
 
     Writer.writeKey("benchmarks");
     Writer.beginArray();
@@ -898,41 +898,41 @@ inline std::string serializeJson(const std::vector<BenchmarkResult> &Results,
         Writer.writeInt(Result.Repetitions);
 
         Writer.writeKey("total_time");
-        Writer.writeDouble(Detail::convertNanoseconds(Result.TotalTimeNanoseconds, Options.TimeUnit));
+        Writer.writeDouble(impl::convertNanoseconds(Result.TotalTimeNanoseconds, Options.TimeUnit));
 
         Writer.writeKey("mean_time");
-        Writer.writeDouble(Detail::convertNanoseconds(Result.MeanTimeNanoseconds, Options.TimeUnit));
+        Writer.writeDouble(impl::convertNanoseconds(Result.MeanTimeNanoseconds, Options.TimeUnit));
 
         if (Result.Repetitions > 1) {
             Writer.writeKey("repetition_stddev_time");
-            Writer.writeDouble(Detail::convertNanoseconds(Result.RepetitionStddevTimeNanoseconds,
+            Writer.writeDouble(impl::convertNanoseconds(Result.RepetitionStddevTimeNanoseconds,
                                                           Options.TimeUnit));
         }
 
         if (Result.HasDistribution) {
             Writer.writeKey("min_time");
-            Writer.writeDouble(Detail::convertNanoseconds(Result.MinTimeNanoseconds, Options.TimeUnit));
+            Writer.writeDouble(impl::convertNanoseconds(Result.MinTimeNanoseconds, Options.TimeUnit));
 
             Writer.writeKey("max_time");
-            Writer.writeDouble(Detail::convertNanoseconds(Result.MaxTimeNanoseconds, Options.TimeUnit));
+            Writer.writeDouble(impl::convertNanoseconds(Result.MaxTimeNanoseconds, Options.TimeUnit));
 
             Writer.writeKey("median_time");
-            Writer.writeDouble(Detail::convertNanoseconds(Result.MedianTimeNanoseconds, Options.TimeUnit));
+            Writer.writeDouble(impl::convertNanoseconds(Result.MedianTimeNanoseconds, Options.TimeUnit));
 
             Writer.writeKey("stddev_time");
-            Writer.writeDouble(Detail::convertNanoseconds(Result.StddevTimeNanoseconds, Options.TimeUnit));
+            Writer.writeDouble(impl::convertNanoseconds(Result.StddevTimeNanoseconds, Options.TimeUnit));
 
             if (Result.HasPercentiles) {
                 Writer.writeKey("p90_time");
-                Writer.writeDouble(Detail::convertNanoseconds(Result.Percentile90TimeNanoseconds,
+                Writer.writeDouble(impl::convertNanoseconds(Result.Percentile90TimeNanoseconds,
                                                               Options.TimeUnit));
 
                 Writer.writeKey("p95_time");
-                Writer.writeDouble(Detail::convertNanoseconds(Result.Percentile95TimeNanoseconds,
+                Writer.writeDouble(impl::convertNanoseconds(Result.Percentile95TimeNanoseconds,
                                                               Options.TimeUnit));
 
                 Writer.writeKey("p99_time");
-                Writer.writeDouble(Detail::convertNanoseconds(Result.Percentile99TimeNanoseconds,
+                Writer.writeDouble(impl::convertNanoseconds(Result.Percentile99TimeNanoseconds,
                                                               Options.TimeUnit));
             }
         }
@@ -1065,7 +1065,7 @@ struct MeasurementRecord {
     std::vector<CheckpointRecord> Checkpoints; // @brief 计时作用域内记录的打桩点。
 };
 
-namespace Detail{
+namespace impl{
 /**
  * @brief manager 内部的按段累加器。
  */
@@ -1151,12 +1151,12 @@ inline std::string serializeMeasurement(const MeasurementRecord &Record, ETimeUn
     Writer.endObject();
     return Writer.toString();
 }
-} // namespace Detail
+} // namespace impl
 
 template<typename ManagerT>
 class BenchmarkTimerBase;
 
-namespace Detail{
+namespace impl{
 /**
  * @brief 两个 manager 共享的实现。
  * @param LockT 同步策略：单线程用 NoOpLock，线程安全用 std::mutex。
@@ -1213,7 +1213,7 @@ public:
         {
             std::lock_guard<LockT> Guard(Lock);
 
-            Detail::SectionAccumulator &Section = findOrCreate(Name);
+            impl::SectionAccumulator &Section = findOrCreate(Name);
             ++Section.CallCount;
             Section.TotalTimeNanoseconds += Nanoseconds;
             Section.MinTimeNanoseconds   = (std::min)(Section.MinTimeNanoseconds, Nanoseconds);
@@ -1272,7 +1272,7 @@ public:
         }
         else {
             // @brief 丢弃任何帧开始前记录的游离计数。
-            for (Detail::SectionAccumulator &Section: Sections) {
+            for (impl::SectionAccumulator &Section: Sections) {
                 Section.FrameCallCount       = 0;
                 Section.FrameTimeNanoseconds = 0;
             }
@@ -1673,7 +1673,7 @@ private:
      * @notice 调用方必须已持有锁；unordered_map 索引使查找 O(1)（均值），
      *         vector 保持首次出现顺序。
      */
-    Detail::SectionAccumulator &findOrCreate(const std::string &Name) {
+    impl::SectionAccumulator &findOrCreate(const std::string &Name) {
         const auto It = SectionIndex.find(Name);
         if (It != SectionIndex.end()) {
             return Sections[It->second];
@@ -1691,7 +1691,7 @@ private:
      * @notice 调用方必须已持有锁。
      */
     void finalizeCurrentFrame() {
-        for (Detail::SectionAccumulator &Section: Sections) {
+        for (impl::SectionAccumulator &Section: Sections) {
             if (Section.FrameCallCount > 0) {
                 ++Section.AppearedFrameCount;
                 Section.FrameCallCountSum += Section.FrameCallCount;
@@ -1718,7 +1718,7 @@ private:
         std::vector<SectionStats> Stats;
         Stats.reserve(Sections.size());
 
-        for (const Detail::SectionAccumulator &Section: Sections) {
+        for (const impl::SectionAccumulator &Section: Sections) {
             SectionStats Item;
             Item.Name                 = Section.Name;
             Item.CallCount            = Section.CallCount;
@@ -1803,7 +1803,7 @@ private:
     }
 
     mutable LockT Lock;
-    std::vector<Detail::SectionAccumulator> Sections;
+    std::vector<impl::SectionAccumulator> Sections;
     std::unordered_map<std::string, std::size_t> SectionIndex;
     std::int64_t TotalFrameCount = 0;
     bool HasOpenFrame            = false;
@@ -1821,7 +1821,7 @@ private:
     LockT SinkLock;
     std::ofstream MeasurementOutput;
 };
-} // namespace Detail
+} // namespace impl
 
 /**
  * @brief RAII 计时器，在离开作用域(或调用 stop)时记录该段的耗时。
@@ -1905,8 +1905,8 @@ public:
 
         CheckpointRecord Record;
         Record.Name               = std::string(CheckpointName);
-        Record.StartNanoseconds   = Detail::getEpochNanoseconds(LastMarkWall);
-        Record.ElapsedNanoseconds = Detail::getNanosecondsBetween(LastMarkSteady, Now);
+        Record.StartNanoseconds   = impl::getEpochNanoseconds(LastMarkWall);
+        Record.ElapsedNanoseconds = impl::getNanosecondsBetween(LastMarkSteady, Now);
         Checkpoints.push_back(std::move(Record));
 
         LastMarkSteady = Now;
@@ -1918,7 +1918,7 @@ public:
      */
     void pause() {
         if (IsActive && !IsPaused) {
-            AccumulatedNanoseconds += Detail::getNanosecondsBetween(SegmentStart, Clock::now());
+            AccumulatedNanoseconds += impl::getNanosecondsBetween(SegmentStart, Clock::now());
             IsPaused = true;
         }
     }
@@ -1940,7 +1940,7 @@ public:
     [[nodiscard]] std::int64_t elapsedNanoseconds() const {
         std::int64_t Total = AccumulatedNanoseconds;
         if (IsActive && !IsPaused) {
-            Total += Detail::getNanosecondsBetween(SegmentStart, Clock::now());
+            Total += impl::getNanosecondsBetween(SegmentStart, Clock::now());
         }
         return Total;
     }
@@ -1968,11 +1968,11 @@ public:
     void stop() {
         if (IsActive) {
             if (!IsPaused) {
-                AccumulatedNanoseconds += Detail::getNanosecondsBetween(SegmentStart, Clock::now());
+                AccumulatedNanoseconds += impl::getNanosecondsBetween(SegmentStart, Clock::now());
             }
             ManagerT::get().recordTime(Name,
                                        AccumulatedNanoseconds,
-                                       Detail::getEpochNanoseconds(WallStart),
+                                       impl::getEpochNanoseconds(WallStart),
                                        std::move(Checkpoints));
             IsActive = false;
             IsPaused = false;
@@ -1991,7 +1991,7 @@ private:
     bool IsActive = true;
 };
 
-namespace Detail{
+namespace impl{
 /**
  * @brief 返回一个在作用域结束时记录的 RAII 计时器。
  * @param Name 段名。
@@ -2002,13 +2002,13 @@ inline typename BenchmarkManagerBase<LockT>::TimerType
 BenchmarkManagerBase<LockT>::measure(const std::string &Name) {
     return TimerType(Name);
 }
-} // namespace Detail
+} // namespace impl
 
 // @brief 具体单线程 manager：零同步开销。
-using BenchmarkManager = Detail::BenchmarkManagerBase<Detail::NoOpLock>;
+using BenchmarkManager = impl::BenchmarkManagerBase<impl::NoOpLock>;
 
 // @brief 具体线程安全 manager：每个操作由 std::mutex 保护。
-using ThreadSafeBenchmarkManager = Detail::BenchmarkManagerBase<std::mutex>;
+using ThreadSafeBenchmarkManager = impl::BenchmarkManagerBase<std::mutex>;
 
 // @brief 对应的 RAII 计时器。
 using BenchmarkTimer           = BenchmarkTimerBase<BenchmarkManager>;
@@ -2045,11 +2045,11 @@ inline void printBenchmarkReport(const std::vector<BenchmarkResult> &Results, ET
         std::printf("[bench] %-40s %12lld %14s %14s %14s\n",
                     Result.Name.c_str(),
                     static_cast<long long>(Result.Iterations),
-                    Detail::formatNanoseconds(Result.MeanTimeNanoseconds, Unit).c_str(),
+                    impl::formatNanoseconds(Result.MeanTimeNanoseconds, Unit).c_str(),
                     Result.HasDistribution
-                        ? Detail::formatNanoseconds(Result.StddevTimeNanoseconds, Unit).c_str()
+                        ? impl::formatNanoseconds(Result.StddevTimeNanoseconds, Unit).c_str()
                         : "-",
-                    Detail::formatThroughput(Result.ThroughputOpsPerSecond).c_str());
+                    impl::formatThroughput(Result.ThroughputOpsPerSecond).c_str());
     }
 }
 
@@ -2062,7 +2062,7 @@ inline void printBenchmarkReport(const std::vector<BenchmarkResult> &Results, ET
  * @notice 配合 BENCHMARK_MAIN() 使用，或手动在 main 中调用。
  */
 inline int runMain(int Argc, char *Argv[], const BenchmarkOptions &Defaults = BenchmarkOptions()) {
-    BenchmarkOptions Options = Detail::sanitizeOptions(Defaults);
+    BenchmarkOptions Options = impl::sanitizeOptions(Defaults);
     std::string Filter;
     std::string OutputPath;
     bool ListOnly = false;
@@ -2103,28 +2103,28 @@ inline int runMain(int Argc, char *Argv[], const BenchmarkOptions &Defaults = Be
             OutputPath = *OutValue;
         }
         else if (const auto UnitValue = TakeValue("--time-unit")) {
-            const std::optional<ETimeUnit> Unit = Detail::parseTimeUnit(*UnitValue);
+            const std::optional<ETimeUnit> Unit = impl::parseTimeUnit(*UnitValue);
             if (!Unit) {
                 return Fail("unknown time unit: " + *UnitValue);
             }
             Options.TimeUnit = *Unit;
         }
         else if (const auto MinTimeValue = TakeValue("--min-time-ms")) {
-            const std::optional<std::int64_t> Parsed = Detail::parseInteger(*MinTimeValue);
+            const std::optional<std::int64_t> Parsed = impl::parseInteger(*MinTimeValue);
             if (!Parsed || *Parsed < 1) {
                 return Fail("invalid --min-time-ms: " + *MinTimeValue);
             }
             Options.TargetTotalNanoseconds = *Parsed * 1000000LL;
         }
         else if (const auto IterationsValue = TakeValue("--iterations")) {
-            const std::optional<std::int64_t> Parsed = Detail::parseInteger(*IterationsValue);
+            const std::optional<std::int64_t> Parsed = impl::parseInteger(*IterationsValue);
             if (!Parsed || *Parsed < 0) {
                 return Fail("invalid --iterations: " + *IterationsValue);
             }
             Options.Iterations = *Parsed;
         }
         else if (const auto RepetitionsValue = TakeValue("--repetitions")) {
-            const std::optional<std::int64_t> Parsed = Detail::parseInteger(*RepetitionsValue);
+            const std::optional<std::int64_t> Parsed = impl::parseInteger(*RepetitionsValue);
             if (!Parsed || *Parsed < 1) {
                 return Fail("invalid --repetitions: " + *RepetitionsValue);
             }
@@ -2136,8 +2136,8 @@ inline int runMain(int Argc, char *Argv[], const BenchmarkOptions &Defaults = Be
     }
 
     std::vector<std::string> Names;
-    for (const Detail::BenchmarkEntry &Entry: Detail::getRegistry()) {
-        if (Filter.empty() || Detail::wildcardMatch(Filter, Entry.Name)) {
+    for (const impl::BenchmarkEntry &Entry: impl::getRegistry()) {
+        if (Filter.empty() || impl::wildcardMatch(Filter, Entry.Name)) {
             Names.push_back(Entry.Name);
         }
     }
@@ -2177,23 +2177,23 @@ inline int runMain(int Argc, char *Argv[], const BenchmarkOptions &Defaults = Be
 // @brief 注册名为 "Function" 的基准函数。
 // @notice 放在命名空间作用域，每行一个。
 #define BENCHMARK(Function) \
-    static ::Bm::Detail::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)(#Function, &Function)
+    static ::Bm::impl::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)(#Function, &Function)
 
 // @brief 以显式名字注册基准函数。
 #define BENCHMARK_NAME(Name, Function) \
-    static ::Bm::Detail::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)(Name, &Function)
+    static ::Bm::impl::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)(Name, &Function)
 
 // @brief 以 "Function/Name" 注册带参基准（lambda 捕获传入参数）。
 // @code BENCHMARK_CAPTURE(benchScale, x10, 10);
 #define BENCHMARK_CAPTURE(Function, CapturedName, ...) \
-    static ::Bm::Detail::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)( \
+    static ::Bm::impl::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)( \
         #Function "/" #CapturedName, [__VA_ARGS__]() { Function(__VA_ARGS__); })
 
 // @brief 以 "Fixture/Method" 注册 fixture 基准：SetUp/TearDown 在每次被测调用
 //        前后执行（适配 void() 模型，与每调用自建数据的语义一致）。
 // @code BENCHMARK_F(MyFixture, Run);
 #define BENCHMARK_F(Fixture, Method) \
-    static ::Bm::Detail::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)( \
+    static ::Bm::impl::BenchmarkRegistrar BM_CONCAT(BmBenchmarkRegistrar_, __LINE__)( \
         #Fixture "/" #Method, \
         [] { Fixture Instance{}; Instance.SetUp(); Instance.Method(); Instance.TearDown(); })
 

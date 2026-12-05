@@ -44,6 +44,8 @@
 #include <cstddef>
 #include <algorithm>
 
+namespace pictor::infra{
+
 template<
     typename Key,
     typename T,
@@ -586,7 +588,7 @@ public:
     void rehash(size_type Count) {
         Count = (std::max)(Count,
                            static_cast<size_type>(static_cast<double>(ElementCount) / MaxLoadFactor) + 1);
-        const size_type Target = infra::hashtable_detail::roundupPowerOfTwo(Count);
+        const size_type Target = pictor::infra::impl::roundupPowerOfTwo(Count);
         if (Target > BucketCount) {
             rehashImpl(Target);
         }
@@ -661,10 +663,10 @@ public:
 private:
     // --------------------------------------------------------------- 哈希
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
-    // <infra/containers/detail/HashTableDetail.hpp>（infra::hashtable_detail）。
+    // <infra/containers/detail/HashTableDetail.hpp>（pictor::infra::impl）。
 
     [[nodiscard]] size_type hashKey(const key_type &KeyValue) const {
-        return infra::hashtable_detail::mixHash(Hasher(KeyValue));
+        return pictor::infra::impl::mixHash(Hasher(KeyValue));
     }
 
     [[nodiscard]] bool isOccupiedSlot(size_type I) const noexcept {
@@ -678,7 +680,7 @@ private:
     // ------------------------------------------------------------ 分配
     // 分配槽位数组（值在插入时惰性原地构造）与控制字节组；二者均来自用户分配器。
     void allocateStorage(size_type Count) noexcept(!GHasExceptionsFeature) {
-        BucketCount                = infra::hashtable_detail::roundupPowerOfTwo(Count);
+        BucketCount                = pictor::infra::impl::roundupPowerOfTwo(Count);
         const size_type GroupCount = BucketCount / GroupSize;
 
         SlotAllocator SA{Alloc};
@@ -796,7 +798,7 @@ private:
             return nullptr;
         }
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = infra::hashtable_detail::getFingerprintOf(H);
+        const auto FP              = pictor::infra::impl::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -804,7 +806,7 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             const SIMDControlByte &G = Groups[Group];
-            const MaskType Tail      = infra::hashtable_detail::getTailMask(Start);
+            const MaskType Tail      = pictor::infra::impl::getTailMask(Start);
 
             // 指纹匹配即意味着槽位被占用，因此无需判空。
             MaskType Match = G.matchFingerprint(FP) & Tail;
@@ -830,7 +832,7 @@ private:
     template<typename K, typename... Args>
     std::pair<iterator, bool> tryEmplaceImpl(K &&KeyValue, Args &&... Args_) noexcept(!GHasExceptionsFeature) {
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = infra::hashtable_detail::getFingerprintOf(H);
+        const auto FP              = pictor::infra::impl::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -838,7 +840,7 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             SIMDControlByte &G  = Groups[Group];
-            const MaskType Tail = infra::hashtable_detail::getTailMask(Start);
+            const MaskType Tail = pictor::infra::impl::getTailMask(Start);
 
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
@@ -879,19 +881,19 @@ private:
             const size_type Home = JH & Mask;
             if (((I - Home) & Mask) < ((J - Home) & Mask)) {
                 Slots[I] = std::move_if_noexcept(Slots[J]);
-                Groups[infra::hashtable_detail::getGroupIndexOf(I)].set(infra::hashtable_detail::getSlotInGroup(I), infra::hashtable_detail::getFingerprintOf(JH));
+                Groups[pictor::infra::impl::getGroupIndexOf(I)].set(pictor::infra::impl::getSlotInGroup(I), pictor::infra::impl::getFingerprintOf(JH));
                 I = J;
             }
             J = (J + 1) & Mask;
         }
         destroySlot(I);
-        Groups[infra::hashtable_detail::getGroupIndexOf(I)].set(infra::hashtable_detail::getSlotInGroup(I), SIMDControlByte::EmptyByte);
+        Groups[pictor::infra::impl::getGroupIndexOf(I)].set(pictor::infra::impl::getSlotInGroup(I), SIMDControlByte::EmptyByte);
         --ElementCount;
     }
 
     // ---------------------------------------------------------------- 重哈希
     void rehashImpl(size_type NewBucketCount) noexcept(!GHasExceptionsFeature) {
-        NewBucketCount                = infra::hashtable_detail::roundupPowerOfTwo(NewBucketCount);
+        NewBucketCount                = pictor::infra::impl::roundupPowerOfTwo(NewBucketCount);
         const size_type NewGroupCount = NewBucketCount / GroupSize;
 
         SlotAllocator SA{Alloc};
@@ -930,7 +932,7 @@ private:
                     S = (S + 1) & NewMask;
                 }
                 SlotAllocTraits::construct(SA, NewSlots + S, std::move_if_noexcept(Slots[I]));
-                NewGroups[S / GroupSize].set(S % GroupSize, infra::hashtable_detail::getFingerprintOf(H));
+                NewGroups[S / GroupSize].set(S % GroupSize, pictor::infra::impl::getFingerprintOf(H));
             }
         }
         catch (...) {
@@ -979,7 +981,7 @@ private:
                 S = (S + 1) & NewMask;
             }
             SlotAllocTraits::construct(SA, NewSlots + S, std::move_if_noexcept(Slots[I]));
-            NewGroups[S / GroupSize].set(S % GroupSize, infra::hashtable_detail::getFingerprintOf(H));
+            NewGroups[S / GroupSize].set(S % GroupSize, pictor::infra::impl::getFingerprintOf(H));
         }
 #endif
 
@@ -1034,7 +1036,7 @@ private:
                     Slot = (Slot + 1) & (BucketCount - 1);
                 }
                 SlotAllocTraits::construct(SA, Slots + Slot, Other.Slots[I]);
-                Groups[infra::hashtable_detail::getGroupIndexOf(Slot)].set(infra::hashtable_detail::getSlotInGroup(Slot), infra::hashtable_detail::getFingerprintOf(H));
+                Groups[pictor::infra::impl::getGroupIndexOf(Slot)].set(pictor::infra::impl::getSlotInGroup(Slot), pictor::infra::impl::getFingerprintOf(H));
                 ++ElementCount;
             }
         }
@@ -1078,5 +1080,7 @@ void swap(FlatHashTable<Key, T, Hash, KeyEqual, Allocator> &L,
           FlatHashTable<Key, T, Hash, KeyEqual, Allocator> &R) noexcept(noexcept(L.swap(R))) {
     L.swap(R);
 }
+
+} // namespace pictor::infra
 
 #endif //PICTOR_FLATHASHTABLE_H

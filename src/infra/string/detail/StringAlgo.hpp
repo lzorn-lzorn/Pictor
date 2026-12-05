@@ -7,7 +7,7 @@
 
 /**
  * @file StringAlgo.hpp
- * @brief 字符串算法层(infra::string): 对标 Python str 的语义, 返回形态对齐 C++ 零拷贝哲学。
+ * @brief 字符串算法层(pictor::infra::string): 对标 Python str 的语义, 返回形态对齐 C++ 零拷贝哲学。
  *
  * 三铁律:
  *  ① 输入: 任意可退化为 StringView 的类型(视图/字符串/定长串/字面量);
@@ -32,12 +32,12 @@
 #include <infra/string/detail/StringView.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 namespace string{
 // ---------------------------------------------------------------------------
 // 码点计数(内部: 变长编码必须逐码点扫描, O(n))
 // ---------------------------------------------------------------------------
-namespace string_detail{
+namespace impl{
 template<typename CharType>
 inline std::size_t codePointCountOf(BasicStringView<CharType> View) noexcept {
     return View.chars().count();
@@ -78,7 +78,7 @@ template<typename C>
 struct CharTypeOf<C *> {
     using type = C;
 };
-} // namespace string_detail
+} // namespace impl
 
 // ---------------------------------------------------------------------------
 // concatenate(一次分配拼接, 表达式形态; 对标 StringZilla sz::concatenate)
@@ -96,9 +96,9 @@ struct CharTypeOf<C *> {
  *       (如 return concatenate(Prefix, Name, Suffix);)
  */
 template<typename FirstFragmentType, typename... RestFragmentTypes>
-inline BasicString<typename string_detail::CharTypeOf<std::decay_t<FirstFragmentType>>::type>
+inline BasicString<typename impl::CharTypeOf<std::decay_t<FirstFragmentType>>::type>
 concatenate(FirstFragmentType &&FirstFragment, RestFragmentTypes &&... RestFragments) {
-    using CharType = typename string_detail::CharTypeOf<std::decay_t<FirstFragmentType>>::type;
+    using CharType = typename impl::CharTypeOf<std::decay_t<FirstFragmentType>>::type;
     BasicString<CharType> Result;
     Result.appendAll(BasicStringView<CharType>(static_cast<FirstFragmentType &&>(FirstFragment)),
                      BasicStringView<CharType>(static_cast<RestFragmentTypes &&>(RestFragments))...);
@@ -169,7 +169,7 @@ struct CharSetMatcher {
     }
 };
 
-namespace string_detail{
+namespace impl{
 template<typename CharType>
 inline BasicStringView<CharType> stripWith(BasicStringView<CharType> View,
                                            const CharSetMatcher<CharType> &Matcher) noexcept {
@@ -195,7 +195,7 @@ inline BasicStringView<CharType> stripWith(BasicStringView<CharType> View,
     }
     return BasicStringView<CharType>(Data + Start, End - Start);
 }
-} // namespace string_detail
+} // namespace impl
 
 /**
  * @brief 去除两端 Unicode 空白(默认集合, 跨平台确定)
@@ -204,7 +204,7 @@ inline BasicStringView<CharType> stripWith(BasicStringView<CharType> View,
  */
 template<typename CharType>
 inline BasicStringView<CharType> strip(BasicStringView<CharType> View) {
-    return string_detail::stripWith(View, CharSetMatcher<CharType>::whitespace());
+    return impl::stripWith(View, CharSetMatcher<CharType>::whitespace());
 }
 
 /**
@@ -215,14 +215,14 @@ inline BasicStringView<CharType> strip(BasicStringView<CharType> View) {
  */
 template<typename CharType>
 inline BasicStringView<CharType> strip(BasicStringView<CharType> View, BasicStringView<CharType> Chars) {
-    return string_detail::stripWith(View, CharSetMatcher<CharType>::fromChars(Chars));
+    return impl::stripWith(View, CharSetMatcher<CharType>::fromChars(Chars));
 }
 
 /** @brief 去除左端 Unicode 空白(零分配) */
 template<typename CharType>
 inline BasicStringView<CharType> stripLeft(BasicStringView<CharType> View) {
     const BasicStringView<CharType> Stripped =
-        string_detail::stripWith(View, CharSetMatcher<CharType>::whitespace());
+        impl::stripWith(View, CharSetMatcher<CharType>::whitespace());
     return View.subview(Stripped.data() - View.data());
 }
 
@@ -230,7 +230,7 @@ inline BasicStringView<CharType> stripLeft(BasicStringView<CharType> View) {
 template<typename CharType>
 inline BasicStringView<CharType> stripRight(BasicStringView<CharType> View) {
     const BasicStringView<CharType> Stripped =
-        string_detail::stripWith(View, CharSetMatcher<CharType>::whitespace());
+        impl::stripWith(View, CharSetMatcher<CharType>::whitespace());
     return View.subview(0, Stripped.data() - View.data() + Stripped.size());
 }
 
@@ -1070,7 +1070,7 @@ template<typename CharType>
 inline BasicString<CharType> padLeft(BasicStringView<CharType> View,
                                      std::size_t Width,
                                      CharType Fill = CharType(' ')) {
-    const std::size_t CodePoints = string_detail::codePointCountOf(View);
+    const std::size_t CodePoints = impl::codePointCountOf(View);
     if (Width <= CodePoints) {
         return BasicString<CharType>(View);
     }
@@ -1090,7 +1090,7 @@ template<typename CharType>
 inline BasicString<CharType> padRight(BasicStringView<CharType> View,
                                       std::size_t Width,
                                       CharType Fill = CharType(' ')) {
-    const std::size_t CodePoints = string_detail::codePointCountOf(View);
+    const std::size_t CodePoints = impl::codePointCountOf(View);
     if (Width <= CodePoints) {
         return BasicString<CharType>(View);
     }
@@ -1112,7 +1112,7 @@ template<typename CharType>
 inline BasicString<CharType> padCenter(BasicStringView<CharType> View,
                                        std::size_t Width,
                                        CharType Fill = CharType(' ')) {
-    const std::size_t CodePoints = string_detail::codePointCountOf(View);
+    const std::size_t CodePoints = impl::codePointCountOf(View);
     if (Width <= CodePoints) {
         return BasicString<CharType>(View);
     }
@@ -1163,7 +1163,7 @@ inline BasicString<CharType> expandTabs(BasicStringView<CharType> View, std::siz
  */
 template<typename CharType>
 inline BasicString<CharType> zfill(BasicStringView<CharType> View, std::size_t Width) {
-    const std::size_t CodePoints = string_detail::codePointCountOf(View);
+    const std::size_t CodePoints = impl::codePointCountOf(View);
     if (Width <= CodePoints) {
         return BasicString<CharType>(View);
     }
@@ -1223,9 +1223,9 @@ inline bool equalsCaseInsensitive(BasicStringView<CharType> L, BasicStringView<C
         return false;
     }
     for (const auto &[AUnit, BUnit] : std::views::zip(L, R)) {
-        const char32_t A = string_detail::foldAsciiUnit(
+        const char32_t A = impl::foldAsciiUnit(
             static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(AUnit)));
-        const char32_t B = string_detail::foldAsciiUnit(
+        const char32_t B = impl::foldAsciiUnit(
             static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(BUnit)));
         if (A != B) {
             return false;
@@ -1242,9 +1242,9 @@ template<typename CharType>
 inline int compareCaseInsensitive(BasicStringView<CharType> L, BasicStringView<CharType> R) noexcept {
     // std::views::zip 迭代到较短一侧结束(等价于原 min(L.size, R.size) 上界)
     for (const auto &[AUnit, BUnit] : std::views::zip(L, R)) {
-        const char32_t A = string_detail::foldAsciiUnit(
+        const char32_t A = impl::foldAsciiUnit(
             static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(AUnit)));
-        const char32_t B = string_detail::foldAsciiUnit(
+        const char32_t B = impl::foldAsciiUnit(
             static_cast<char32_t>(static_cast<std::make_unsigned_t<CharType>>(BUnit)));
         if (A != B) {
             return A < B ? -1 : 1;
@@ -1256,6 +1256,6 @@ inline int compareCaseInsensitive(BasicStringView<CharType> L, BasicStringView<C
     return 0;
 }
 } // namespace string
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_STRINGALGO_HPP

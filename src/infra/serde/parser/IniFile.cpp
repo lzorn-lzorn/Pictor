@@ -22,6 +22,8 @@
 #   include <unistd.h>
 #endif
 
+namespace pictor::infra{
+
 std::expected<std::string, IniError> readIniFile(std::string_view FilePath)
 {
     std::ifstream File(std::string(FilePath), std::ios::binary);
@@ -274,3 +276,5 @@ std::expected<IniMappedFile, IniError> mapIniFile(std::string_view FilePath)
     return Result;
 #endif
 }
+
+} // namespace pictor::infra

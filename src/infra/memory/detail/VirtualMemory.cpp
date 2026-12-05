@@ -2,7 +2,7 @@
 #include "infra/memory/detail/MemoryBench.hpp"
 #include <limits>
 
-namespace infra::mem {
+namespace pictor::infra::impl {
 namespace {
 constexpr auto Relaxed = std::memory_order_relaxed;
 struct AtomicTotals {

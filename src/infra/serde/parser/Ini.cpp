@@ -20,6 +20,8 @@
 #include <istream>
 #include <utility>
 
+namespace pictor::infra{
+
 namespace
 {
     constexpr std::size_t DefaultIniKeyLength = 64;
@@ -272,12 +274,12 @@ namespace
             return false;
         }
         std::int64_t Int = 0;
-        if (ini_detail::tryParseInt(V, Int))
+        if (impl::tryParseInt(V, Int))
         {
             return Int;
         }
         double Double = 0.0;
-        if (ini_detail::tryParseDouble(V, Double))
+        if (impl::tryParseDouble(V, Double))
         {
             return Double;
         }
@@ -306,7 +308,7 @@ namespace
             }
             else
             {
-                List.push_back(ini_detail::variantToString(Existing.Value));
+                List.push_back(impl::variantToString(Existing.Value));
             }
             if (const auto* New = std::get_if<IniStringList>(&Entry.Value))
             {
@@ -317,7 +319,7 @@ namespace
             }
             else
             {
-                List.push_back(ini_detail::variantToString(Entry.Value));
+                List.push_back(impl::variantToString(Entry.Value));
             }
             Existing.Value = std::move(List);
             return;
@@ -416,15 +418,15 @@ namespace
                 using T = std::decay_t<decltype(V)>;
                 if constexpr (std::is_same_v<T, std::string>)
                 {
-                    return ini_detail::valueToText(std::string_view(V));
+                    return impl::valueToText(std::string_view(V));
                 }
                 else if constexpr (std::is_same_v<T, IniStringList>)
                 {
-                    return ini_detail::listToString(V);
+                    return impl::listToString(V);
                 }
                 else
                 {
-                    return ini_detail::scalarToString(V); // bool / int64_t / double
+                    return impl::scalarToString(V); // bool / int64_t / double
                 }
             },
             Value);
@@ -1569,3 +1571,5 @@ void Ini::merge(const Ini& Other)
 
     LineBuffer.clear();
 }
+
+} // namespace pictor::infra

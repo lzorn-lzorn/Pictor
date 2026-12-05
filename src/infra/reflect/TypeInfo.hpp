@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace infra{
+namespace pictor::infra{
 struct ReflectNullBase {
 };
 
@@ -150,7 +150,7 @@ struct ReflectFieldTraits : ReflectBasicFieldTraits<Ty> {
 };
 
 // ========================= 检测 Ty 是否有 reflect_* 静态成员 =========================
-namespace detail{
+namespace impl{
 template<typename Ty, typename = void>
 struct NameOf {
     static constexpr std::string_view Value = {};
@@ -194,19 +194,19 @@ struct FunctionsOf<Ty, std::void_t<decltype(Ty::reflectFunctions())> > {
     using Tuple                = std::remove_cvref_t<decltype(Ty::reflectFunctions())>;
     static constexpr Tuple Value = Ty::reflect_functions;
 };
-} // namespace detail
+} // namespace impl
 
 // ========================= 通用 TypeInfo =========================
 template<typename Ty>
 struct TypeInfo {
     inline static constexpr char TypeId{}; // 每类型唯一标识（取地址作运行时 ID，不依赖 RTTI）
-    static constexpr std::string_view Name     = detail::NameOf<Ty>::Value;
-    using Base                                 = typename detail::BaseOf<Ty>::Type;
+    static constexpr std::string_view Name     = impl::NameOf<Ty>::Value;
+    using Base                                 = typename impl::BaseOf<Ty>::Type;
     static constexpr bool HasBase              = !std::is_same_v<Base, ReflectNullBase>;
     // 直接基类名：无基类时 Base == ReflectNullBase，其 Name 为空串，故这里天然得到空串
     static constexpr std::string_view BaseName = TypeInfo<Base>::Name;
-    static constexpr auto Functions            = detail::FunctionsOf<Ty>::Value;
-    static constexpr auto Variables            = detail::VariablesOf<Ty>::Value;
+    static constexpr auto Functions            = impl::FunctionsOf<Ty>::Value;
+    static constexpr auto Variables            = impl::VariablesOf<Ty>::Value;
 
     static constexpr const char *getClassName() {
         return Name.data();
@@ -225,7 +225,7 @@ struct TypeInfo {
         if constexpr (HasBase)
             TypeInfo<Base>::forEachMembers(Obj, std::forward<Callable>(Fn));
         applyMembers(Obj, Fn, Variables,
-                     std::make_index_sequence<std::tuple_size_v<typename detail::VariablesOf<Ty>::Tuple> >());
+                     std::make_index_sequence<std::tuple_size_v<typename impl::VariablesOf<Ty>::Tuple> >());
     }
 
     template<typename Callable>
@@ -233,7 +233,7 @@ struct TypeInfo {
         if constexpr (HasBase)
             TypeInfo<Base>::forEachMembers(Obj, std::forward<Callable>(Fn));
         applyMembers(Obj, Fn, Variables,
-                     std::make_index_sequence<std::tuple_size_v<typename detail::VariablesOf<Ty>::Tuple> >());
+                     std::make_index_sequence<std::tuple_size_v<typename impl::VariablesOf<Ty>::Tuple> >());
     }
 
     template<typename Callable>
@@ -241,7 +241,7 @@ struct TypeInfo {
         if constexpr (HasBase)
             TypeInfo<Base>::forEachFunction(std::forward<Callable>(Fn));
         applyFunctions(Fn, Functions,
-                       std::make_index_sequence<std::tuple_size_v<typename detail::FunctionsOf<Ty>::Tuple> >());
+                       std::make_index_sequence<std::tuple_size_v<typename impl::FunctionsOf<Ty>::Tuple> >());
     }
 
 private:
@@ -261,4 +261,4 @@ template<typename Ty>
 constexpr TypeInfo<Ty> StaticClass() {
     return TypeInfo<Ty>{};
 }
-} // namespace infra
+} // namespace pictor::infra

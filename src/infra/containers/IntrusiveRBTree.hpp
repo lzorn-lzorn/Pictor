@@ -8,7 +8,7 @@
 //   * T 必须公开继承 RBNodeBase；
 //   * T 无需可复制/可移动（容器从不复制/移动元素; 即使 T 可复制, 副本也是未链接状态, 需自行 insert）。元素在容器内期间地址必须稳定、且生命周期必须长于容器;
 //   * 节点生命周期必须长于容器：节点须先于容器销毁前被移除或由调用方释放；
-//   * T 需可被 CompareCallable 排序；默认 rbtree_detail::TransparentLess 为透明比较器, 支持异构查找
+//   * T 需可被 CompareCallable 排序；默认 impl::TransparentLess 为透明比较器, 支持异构查找
 //     （find/getLowerBound/...）。
 //
 // 线程安全：容器非线程安全。并发修改, 或在另一线程读取时修改, 均为未定义行为。
@@ -39,6 +39,7 @@
  *         （对齐 boost::intrusive 的 compact 红黑节点表示）；因此要求
  *         指针至少 2 字节对齐（见文件尾 static_assert）。
  */
+namespace pictor::infra{
 class RBNodeBase {
 public:
     static constexpr bool Red   = false; ///< 红色（颜色位 = 0）
@@ -120,7 +121,7 @@ private:
 
 static_assert(alignof(RBNodeBase) >= 2, "pointer alignment must provide a free low bit for color");
 
-namespace rbtree_detail{
+namespace impl{
 /**
  * @brief 判断节点是否为 header 哨兵。
  * @param Node 待判断的节点。
@@ -251,8 +252,8 @@ struct SizeTracker<false> {
  */
 template<
     typename T,
-    typename CompareCallable = rbtree_detail::TransparentLess,
-    typename KeyOfValue = rbtree_detail::Identity,
+    typename CompareCallable = impl::TransparentLess,
+    typename KeyOfValue = impl::Identity,
     bool ConstantTimeSize = true
 >
 class IntrusiveRBTree {
@@ -796,7 +797,7 @@ public:
 
         /** @brief 前置自增：移动到中序后继。 @return 自身引用。 */
         Iterator &operator++() noexcept {
-            Node = rbtree_detail::increase(Node);
+            Node = impl::increase(Node);
             return *this;
         }
 
@@ -809,7 +810,7 @@ public:
 
         /** @brief 前置自减：移动到中序前驱。 @return 自身引用。 */
         Iterator &operator--() noexcept {
-            Node = rbtree_detail::decrease(Node);
+            Node = impl::decrease(Node);
             return *this;
         }
 
@@ -1243,7 +1244,7 @@ private:
     RBNodeBase Header;
     [[no_unique_address]] CompareCallable Compare;
     [[no_unique_address]] KeyOfValue KeyOfValue_;
-    [[no_unique_address]] rbtree_detail::SizeTracker<ConstantTimeSize> SizeTracker_;
+    [[no_unique_address]] impl::SizeTracker<ConstantTimeSize> SizeTracker_;
 };
 
 /**
@@ -1256,5 +1257,7 @@ void swap(IntrusiveRBTree<T, CompareCallable, KeyOfValue, ConstantTimeSize> &L,
           IntrusiveRBTree<T, CompareCallable, KeyOfValue, ConstantTimeSize> &R) noexcept {
     L.swap(R);
 }
+
+} // namespace pictor::infra
 
 #endif // PICTOR_INTRUSIVERBTREE_H

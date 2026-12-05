@@ -7,7 +7,7 @@
 
 /**
  * @file Classify.hpp
- * @brief Unicode 字符分类(infra::unicode): 对标 Python str.is* 系列。
+ * @brief Unicode 字符分类(pictor::infra::unicode): 对标 Python str.is* 系列。
  *
  * - 表驱动(unicode_data 重表, 见 unicode_tables/), 码点级谓词 + 字符串级谓词;
  * - 字符串级全部提供 ASCII 快路径(纯 ASCII 内容不触碰重表);
@@ -25,7 +25,7 @@
 #include <infra/string/detail/Unicode.hpp>
 #include <infra/string/detail/unicode_tables/UnicodeData.hpp>
 
-namespace infra{
+namespace pictor::infra{
 namespace unicode{
 // ---------------------------------------------------------------------------
 // 码点级谓词
@@ -33,12 +33,12 @@ namespace unicode{
 
 /** @brief 字母(Lu/Ll/Lt/Lm/Lo) */
 inline bool isAlpha(char32_t CodePoint) noexcept {
-    switch (unicode_data::generalCategoryOf(CodePoint)) {
-        case unicode_data::EGeneralCategory::Lu:
-        case unicode_data::EGeneralCategory::Ll:
-        case unicode_data::EGeneralCategory::Lt:
-        case unicode_data::EGeneralCategory::Lm:
-        case unicode_data::EGeneralCategory::Lo:
+    switch (impl::generalCategoryOf(CodePoint)) {
+        case impl::EGeneralCategory::Lu:
+        case impl::EGeneralCategory::Ll:
+        case impl::EGeneralCategory::Lt:
+        case impl::EGeneralCategory::Lm:
+        case impl::EGeneralCategory::Lo:
             return true;
         default:
             return false;
@@ -47,7 +47,7 @@ inline bool isAlpha(char32_t CodePoint) noexcept {
 
 /** @brief 十进制数字(Nd) */
 inline bool isDigit(char32_t CodePoint) noexcept {
-    return unicode_data::generalCategoryOf(CodePoint) == unicode_data::EGeneralCategory::Nd;
+    return impl::generalCategoryOf(CodePoint) == impl::EGeneralCategory::Nd;
 }
 
 /** @brief 十进制数字(Nd; 与 isDigit 同义) */
@@ -57,10 +57,10 @@ inline bool isDecimal(char32_t CodePoint) noexcept {
 
 /** @brief 数值字符(Nd/Nl/No) */
 inline bool isNumeric(char32_t CodePoint) noexcept {
-    switch (unicode_data::generalCategoryOf(CodePoint)) {
-        case unicode_data::EGeneralCategory::Nd:
-        case unicode_data::EGeneralCategory::Nl:
-        case unicode_data::EGeneralCategory::No:
+    switch (impl::generalCategoryOf(CodePoint)) {
+        case impl::EGeneralCategory::Nd:
+        case impl::EGeneralCategory::Nl:
+        case impl::EGeneralCategory::No:
             return true;
         default:
             return false;
@@ -79,27 +79,27 @@ inline bool isSpace(char32_t CodePoint) noexcept {
 
 /** @brief 大写(Lu + Other_Uppercase) */
 inline bool isUpper(char32_t CodePoint) noexcept {
-    return unicode_data::generalCategoryOf(CodePoint) == unicode_data::EGeneralCategory::Lu ||
-           unicode_data::isOtherUppercase(CodePoint);
+    return impl::generalCategoryOf(CodePoint) == impl::EGeneralCategory::Lu ||
+           impl::isOtherUppercase(CodePoint);
 }
 
 /** @brief 小写(Ll + Other_Lowercase) */
 inline bool isLower(char32_t CodePoint) noexcept {
-    return unicode_data::generalCategoryOf(CodePoint) == unicode_data::EGeneralCategory::Ll ||
-           unicode_data::isOtherLowercase(CodePoint);
+    return impl::generalCategoryOf(CodePoint) == impl::EGeneralCategory::Ll ||
+           impl::isOtherLowercase(CodePoint);
 }
 
 /** @brief 标题大小写(Lt) */
 inline bool isTitleCase(char32_t CodePoint) noexcept {
-    return unicode_data::generalCategoryOf(CodePoint) == unicode_data::EGeneralCategory::Lt;
+    return impl::generalCategoryOf(CodePoint) == impl::EGeneralCategory::Lt;
 }
 
 /** @brief 有大小写概念的字符(Lu/Ll/Lt) */
 inline bool isCased(char32_t CodePoint) noexcept {
-    switch (unicode_data::generalCategoryOf(CodePoint)) {
-        case unicode_data::EGeneralCategory::Lu:
-        case unicode_data::EGeneralCategory::Ll:
-        case unicode_data::EGeneralCategory::Lt:
+    switch (impl::generalCategoryOf(CodePoint)) {
+        case impl::EGeneralCategory::Lu:
+        case impl::EGeneralCategory::Ll:
+        case impl::EGeneralCategory::Lt:
             return true;
         default:
             return false;
@@ -108,16 +108,16 @@ inline bool isCased(char32_t CodePoint) noexcept {
 
 /** @brief 可打印字符(已分配且非 Cc/Cf/Cs/Co/Zl/Zp) */
 inline bool isPrintable(char32_t CodePoint) noexcept {
-    if (!unicode_data::isAssigned(CodePoint)) {
+    if (!impl::isAssigned(CodePoint)) {
         return false;
     }
-    switch (unicode_data::generalCategoryOf(CodePoint)) {
-        case unicode_data::EGeneralCategory::Cc:
-        case unicode_data::EGeneralCategory::Cf:
-        case unicode_data::EGeneralCategory::Cs:
-        case unicode_data::EGeneralCategory::Co:
-        case unicode_data::EGeneralCategory::Zl:
-        case unicode_data::EGeneralCategory::Zp:
+    switch (impl::generalCategoryOf(CodePoint)) {
+        case impl::EGeneralCategory::Cc:
+        case impl::EGeneralCategory::Cf:
+        case impl::EGeneralCategory::Cs:
+        case impl::EGeneralCategory::Co:
+        case impl::EGeneralCategory::Zl:
+        case impl::EGeneralCategory::Zp:
             return false;
         default:
             return true;
@@ -126,19 +126,19 @@ inline bool isPrintable(char32_t CodePoint) noexcept {
 
 /** @brief 标识符首字符('_' 或 XID_Start) */
 inline bool isIdentifierStart(char32_t CodePoint) noexcept {
-    return CodePoint == '_' || unicode_data::isXidStart(CodePoint);
+    return CodePoint == '_' || impl::isXidStart(CodePoint);
 }
 
 /** @brief 标识符后续字符(XID_Continue) */
 inline bool isIdentifierContinue(char32_t CodePoint) noexcept {
-    return unicode_data::isXidContinue(CodePoint);
+    return impl::isXidContinue(CodePoint);
 }
 
 // ---------------------------------------------------------------------------
 // 字符串级谓词(ASCII 快路径)
 // ---------------------------------------------------------------------------
 
-namespace classify_detail{
+namespace impl{
 // 纯 ASCII 位表快路径(与 Unicode 表结果对 ASCII 完全一致)
 inline bool asciiIsAlpha(char32_t C) noexcept {
     return (C >= 'A' && C <= 'Z') || (C >= 'a' && C <= 'z');
@@ -207,16 +207,16 @@ inline bool allOf(BasicStringView<CharType> View,
     }
     return true;
 }
-} // namespace classify_detail
+} // namespace impl
 
 template<typename CharType>
 inline bool isAlpha(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsAlpha, isAlpha);
+    return impl::allOf(View, impl::asciiIsAlpha, isAlpha);
 }
 
 template<typename CharType>
 inline bool isDigit(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsDigit, isDigit);
+    return impl::allOf(View, impl::asciiIsDigit, isDigit);
 }
 
 template<typename CharType>
@@ -226,32 +226,32 @@ inline bool isDecimal(BasicStringView<CharType> View) noexcept {
 
 template<typename CharType>
 inline bool isNumeric(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsNumeric, isNumeric);
+    return impl::allOf(View, impl::asciiIsNumeric, isNumeric);
 }
 
 template<typename CharType>
 inline bool isAlnum(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsAlnum, isAlnum);
+    return impl::allOf(View, impl::asciiIsAlnum, isAlnum);
 }
 
 template<typename CharType>
 inline bool isSpace(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsSpace, isSpace);
+    return impl::allOf(View, impl::asciiIsSpace, isSpace);
 }
 
 template<typename CharType>
 inline bool isUpper(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsUpper, isUpper);
+    return impl::allOf(View, impl::asciiIsUpper, isUpper);
 }
 
 template<typename CharType>
 inline bool isLower(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsLower, isLower);
+    return impl::allOf(View, impl::asciiIsLower, isLower);
 }
 
 template<typename CharType>
 inline bool isPrintable(BasicStringView<CharType> View) noexcept {
-    return classify_detail::allOf(View, classify_detail::asciiIsPrintable, isPrintable);
+    return impl::allOf(View, impl::asciiIsPrintable, isPrintable);
 }
 
 /**
@@ -314,6 +314,6 @@ inline bool isTitle(BasicStringView<CharType> View) noexcept {
     return AnyCased;
 }
 } // namespace unicode
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_CLASSIFY_HPP

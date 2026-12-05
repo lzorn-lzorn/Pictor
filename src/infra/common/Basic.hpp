@@ -11,7 +11,7 @@
 #  include <arm_acle.h> // __yield
 #endif
 
-namespace infra{
+namespace pictor::infra{
 
 [[nodiscard]] constexpr size_t alignup(size_t Value, size_t Alignment) noexcept {
     return (Value + Alignment - 1) & ~(Alignment - 1);

@@ -14,7 +14,7 @@
 #include <infra/serde/Serde.hpp>
 #include <infra/serde/parser/Ini.hpp>
 
-using namespace infra;
+using namespace pictor::infra;
 
 namespace
 {
@@ -62,7 +62,7 @@ PICTOR_TEST_CASE(EngineRoundTripsReflectedObject)
     Config.Graphics.Extensions = { 4, 8, 16 };
 
     const SerdeEngine* Engine = getEngineFor(ESerdeBackend::Ini);
-    const std::string Text = Engine->serialize(infra::toAdt(Config));
+    const std::string Text = Engine->serialize(pictor::infra::toAdt(Config));
 
     // 每个 object 成员成为一个 Section
     PICTOR_CHECK(Text.find("[Window]") != std::string::npos);
@@ -73,7 +73,7 @@ PICTOR_TEST_CASE(EngineRoundTripsReflectedObject)
     PICTOR_CHECK(Text.find("Extensions = [4, 8, 16]") != std::string::npos);
 
     const SerdeADT Parsed = Engine->parse(Text);
-    const std::expected<AppConfig, std::string> Restored = infra::fromAdt<AppConfig>(Parsed);
+    const std::expected<AppConfig, std::string> Restored = pictor::infra::fromAdt<AppConfig>(Parsed);
     PICTOR_CHECK(Restored.has_value());
     if (Restored)
     {
@@ -155,26 +155,26 @@ PICTOR_TEST_CASE(SerdeServerEndToEndWithIniBackend)
         std::filesystem::path(TEST_OUTPUT_DIR) / "serde_test_root";
     std::filesystem::remove_all(TempRoot);
 
-    infra::SerdeServer::self().setRoot(TempRoot);
+    pictor::infra::SerdeServer::self().setRoot(TempRoot);
 
     AppConfig Config;
     Config.Window.Width = 1024;
     Config.Graphics.Extensions = { 2, 4 };
 
     // 真实 Tag: 由路径段构造, get() 拼接为 "Saved.TestConfig"
-    const infra::Tag Key(std::vector<std::string>{ "Saved", "TestConfig" });
+    const pictor::infra::Tag Key(std::vector<std::string>{ "Saved", "TestConfig" });
 
-    const std::expected<void, std::string> Saved = infra::SerdeServer::self().serialize(
-        infra::toAdt(Config), Key, ESerdeBackend::Ini,
+    const std::expected<void, std::string> Saved = pictor::infra::SerdeServer::self().serialize(
+        pictor::infra::toAdt(Config), Key, ESerdeBackend::Ini,
         ESerdeMode::Overwrite);
     PICTOR_CHECK(Saved.has_value());
 
     const std::expected<SerdeADT, std::string> Loaded =
-        infra::SerdeServer::self().deserialize(Key, ESerdeBackend::Ini);
+        pictor::infra::SerdeServer::self().deserialize(Key, ESerdeBackend::Ini);
     PICTOR_CHECK(Loaded.has_value());
     if (Loaded)
     {
-        const std::expected<AppConfig, std::string> Restored = infra::fromAdt<AppConfig>(*Loaded);
+        const std::expected<AppConfig, std::string> Restored = pictor::infra::fromAdt<AppConfig>(*Loaded);
         PICTOR_CHECK(Restored.has_value());
         if (Restored)
         {

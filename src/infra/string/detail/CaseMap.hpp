@@ -7,7 +7,7 @@
 
 /**
  * @file CaseMap.hpp
- * @brief Unicode 大小写映射(infra::unicode): 对标 Python str.lower/upper/title/
+ * @brief Unicode 大小写映射(pictor::infra::unicode): 对标 Python str.lower/upper/title/
  * capitalize/swapcase/casefold。
  *
  * - 简单映射 + SpecialCasing 上下文规则(希腊末位 sigma、立陶宛软点规则);
@@ -27,7 +27,7 @@
 #include <infra/string/detail/Unicode.hpp>
 #include <infra/string/detail/unicode_tables/UnicodeData.hpp>
 
-namespace infra{
+namespace pictor::infra{
 namespace unicode{
 // ---------------------------------------------------------------------------
 // 码点级简单映射(无上下文; 无映射返回码点自身)
@@ -35,19 +35,19 @@ namespace unicode{
 
 /** @return 大写映射(简单); 无映射返回自身 */
 inline char32_t toUpperCaseOf(char32_t CodePoint) noexcept {
-    const char32_t Mapped = unicode_data::simpleUpperCaseOf(CodePoint);
+    const char32_t Mapped = impl::simpleUpperCaseOf(CodePoint);
     return Mapped != 0 ? Mapped : CodePoint;
 }
 
 /** @return 小写映射(简单); 无映射返回自身 */
 inline char32_t toLowerCaseOf(char32_t CodePoint) noexcept {
-    const char32_t Mapped = unicode_data::simpleLowerCaseOf(CodePoint);
+    const char32_t Mapped = impl::simpleLowerCaseOf(CodePoint);
     return Mapped != 0 ? Mapped : CodePoint;
 }
 
 /** @return 标题映射(简单); 无映射返回自身 */
 inline char32_t toTitleCaseOf(char32_t CodePoint) noexcept {
-    const char32_t Mapped = unicode_data::simpleTitleCaseOf(CodePoint);
+    const char32_t Mapped = impl::simpleTitleCaseOf(CodePoint);
     return Mapped != 0 ? Mapped : CodePoint;
 }
 
@@ -55,7 +55,7 @@ inline char32_t toTitleCaseOf(char32_t CodePoint) noexcept {
 // 字符串级(完整上下文规则 + ASCII 快路径)
 // ---------------------------------------------------------------------------
 
-namespace case_map_detail{
+namespace impl{
 /** @brief 映射字段选择 */
 enum class ECaseOperation {
     Lower, // 取 Lower 映射
@@ -74,31 +74,31 @@ inline bool isSoftDotted(char32_t CodePoint) noexcept {
  * @param Cps 码点序列
  * @param I 当前码点下标
  */
-inline bool specialConditionMatches(unicode_data::ESpecialCondition Condition,
+inline bool specialConditionMatches(impl::ESpecialCondition Condition,
                                     const std::vector<char32_t> &Cps,
                                     std::size_t I) noexcept {
     switch (Condition) {
-        case unicode_data::ESpecialCondition::FinalSigma:
+        case impl::ESpecialCondition::FinalSigma:
             // 希腊末位 sigma: 前为 cased 且后非 cased(含串尾)
             return I > 0 && unicode::isCased(Cps[I - 1]) &&
                    (I + 1 >= Cps.size() || !unicode::isCased(Cps[I + 1]));
-        case unicode_data::ESpecialCondition::AfterSoftDotted:
+        case impl::ESpecialCondition::AfterSoftDotted:
             // 软点之后(组合点上加点号吸收为无)
             return I > 0 && isSoftDotted(Cps[I - 1]);
-        case unicode_data::ESpecialCondition::MoreAbove:
+        case impl::ESpecialCondition::MoreAbove:
             // 后随组合类 230 的标记
-            return I + 1 < Cps.size() && unicode_data::combiningClassOf(Cps[I + 1]) == 230;
-        case unicode_data::ESpecialCondition::NotBeforeDot:
+            return I + 1 < Cps.size() && impl::combiningClassOf(Cps[I + 1]) == 230;
+        case impl::ESpecialCondition::NotBeforeDot:
             // 后非组合点号
             return !(I + 1 < Cps.size() && Cps[I + 1] == 0x0307);
-        case unicode_data::ESpecialCondition::None:
+        case impl::ESpecialCondition::None:
         default:
             return true;
     }
 }
 
 /** @brief 取特殊规则条目的指定映射 */
-inline const char32_t *entryMappingOf(const unicode_data::SpecialCaseEntry &Entry,
+inline const char32_t *entryMappingOf(const impl::SpecialCaseEntry &Entry,
                                       ECaseOperation Op,
                                       std::uint32_t *OutCount) noexcept {
     switch (Op) {
@@ -134,24 +134,24 @@ inline const char32_t *mappingOf(char32_t CodePoint,
     char32_t Simple = 0;
     switch (Op) {
         case ECaseOperation::Lower:
-            Simple = unicode_data::simpleLowerCaseOf(CodePoint);
+            Simple = impl::simpleLowerCaseOf(CodePoint);
             break;
         case ECaseOperation::Title:
-            Simple = unicode_data::simpleTitleCaseOf(CodePoint);
+            Simple = impl::simpleTitleCaseOf(CodePoint);
             break;
         case ECaseOperation::Upper:
         default:
-            Simple = unicode_data::simpleUpperCaseOf(CodePoint);
+            Simple = impl::simpleUpperCaseOf(CodePoint);
             break;
     }
-    const unicode_data::SpecialCaseEntry *Unconditional = nullptr;
-    const unicode_data::SpecialCaseEntry *Entries       = unicode_data::specialCaseEntries();
-    const std::size_t Count                             = unicode_data::specialCaseEntryCount();
+    const impl::SpecialCaseEntry *Unconditional = nullptr;
+    const impl::SpecialCaseEntry *Entries       = impl::specialCaseEntries();
+    const std::size_t Count                             = impl::specialCaseEntryCount();
     for (std::size_t K = 0; K < Count; ++K) {
         if (Entries[K].CodePoint != CodePoint) {
             continue;
         }
-        if (Entries[K].Condition == unicode_data::ESpecialCondition::None) {
+        if (Entries[K].Condition == impl::ESpecialCondition::None) {
             Unconditional = &Entries[K];
             continue;
         }
@@ -227,7 +227,7 @@ inline BasicString<CharType> transform(BasicStringView<CharType> View, ECaseOper
     }
     return encodeResult<CharType>(Out);
 }
-} // namespace case_map_detail
+} // namespace impl
 
 /**
  * @brief 转大写(完整上下文规则)
@@ -236,7 +236,7 @@ inline BasicString<CharType> transform(BasicStringView<CharType> View, ECaseOper
  */
 template<typename CharType>
 inline BasicString<CharType> toUpper(BasicStringView<CharType> View) {
-    return case_map_detail::transform(View, case_map_detail::ECaseOperation::Upper);
+    return impl::transform(View, impl::ECaseOperation::Upper);
 }
 
 /**
@@ -245,7 +245,7 @@ inline BasicString<CharType> toUpper(BasicStringView<CharType> View) {
  */
 template<typename CharType>
 inline BasicString<CharType> toLower(BasicStringView<CharType> View) {
-    return case_map_detail::transform(View, case_map_detail::ECaseOperation::Lower);
+    return impl::transform(View, impl::ECaseOperation::Lower);
 }
 
 /**
@@ -276,7 +276,7 @@ inline BasicString<CharType> toCasefold(BasicStringView<CharType> View) {
     while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
         std::uint32_t Count      = 0;
-        if (const char32_t *Mapping  = unicode_data::caseFoldOf(CodePoint, &Count)) {
+        if (const char32_t *Mapping  = impl::caseFoldOf(CodePoint, &Count)) {
             for (std::uint32_t K = 0; K < Count; ++K) {
                 Out.push_back(Mapping[K]);
             }
@@ -286,7 +286,7 @@ inline BasicString<CharType> toCasefold(BasicStringView<CharType> View) {
         }
         P = unicode::Advance<CharType>::next(P, End);
     }
-    return case_map_detail::encodeResult<CharType>(Out);
+    return impl::encodeResult<CharType>(Out);
 }
 
 /**
@@ -328,16 +328,16 @@ inline BasicString<CharType> toSwapCase(BasicStringView<CharType> View) {
         char32_t SelfBuffer[1]  = {0};
         const char32_t *Mapping = nullptr;
         if (unicode::isUpper(Cps[I])) {
-            Mapping = case_map_detail::mappingOf(Cps[I],
-                                                 case_map_detail::ECaseOperation::Lower,
+            Mapping = impl::mappingOf(Cps[I],
+                                                 impl::ECaseOperation::Lower,
                                                  Cps,
                                                  I,
                                                  &Count,
                                                  SelfBuffer);
         }
         else if (unicode::isLower(Cps[I])) {
-            Mapping = case_map_detail::mappingOf(Cps[I],
-                                                 case_map_detail::ECaseOperation::Upper,
+            Mapping = impl::mappingOf(Cps[I],
+                                                 impl::ECaseOperation::Upper,
                                                  Cps,
                                                  I,
                                                  &Count,
@@ -352,7 +352,7 @@ inline BasicString<CharType> toSwapCase(BasicStringView<CharType> View) {
             Out.push_back(Mapping[K]);
         }
     }
-    return case_map_detail::encodeResult<CharType>(Out);
+    return impl::encodeResult<CharType>(Out);
 }
 
 /**
@@ -400,18 +400,18 @@ inline BasicString<CharType> toTitle(BasicStringView<CharType> View) {
             continue;
         }
         const bool PrevCased                     = I > 0 && unicode::isCased(Cps[I - 1]);
-        const case_map_detail::ECaseOperation Op =
+        const impl::ECaseOperation Op =
             PrevCased
-                ? case_map_detail::ECaseOperation::Lower
-                : case_map_detail::ECaseOperation::Title;
+                ? impl::ECaseOperation::Lower
+                : impl::ECaseOperation::Title;
         std::uint32_t Count     = 0;
         char32_t SelfBuffer[1]  = {0};
-        const char32_t *Mapping = case_map_detail::mappingOf(Cps[I], Op, Cps, I, &Count, SelfBuffer);
+        const char32_t *Mapping = impl::mappingOf(Cps[I], Op, Cps, I, &Count, SelfBuffer);
         for (std::uint32_t K = 0; K < Count; ++K) {
             Out.push_back(Mapping[K]);
         }
     }
-    return case_map_detail::encodeResult<CharType>(Out);
+    return impl::encodeResult<CharType>(Out);
 }
 
 /**
@@ -451,20 +451,20 @@ inline BasicString<CharType> toCapitalize(BasicStringView<CharType> View) {
     std::vector<char32_t> Out;
     Out.reserve(Cps.size());
     for (std::size_t I = 0; I < Cps.size(); ++I) {
-        const case_map_detail::ECaseOperation Op =
+        const impl::ECaseOperation Op =
             I == 0
-                ? case_map_detail::ECaseOperation::Title
-                : case_map_detail::ECaseOperation::Lower;
+                ? impl::ECaseOperation::Title
+                : impl::ECaseOperation::Lower;
         std::uint32_t Count     = 0;
         char32_t SelfBuffer[1]  = {0};
-        const char32_t *Mapping = case_map_detail::mappingOf(Cps[I], Op, Cps, I, &Count, SelfBuffer);
+        const char32_t *Mapping = impl::mappingOf(Cps[I], Op, Cps, I, &Count, SelfBuffer);
         for (std::uint32_t K = 0; K < Count; ++K) {
             Out.push_back(Mapping[K]);
         }
     }
-    return case_map_detail::encodeResult<CharType>(Out);
+    return impl::encodeResult<CharType>(Out);
 }
 } // namespace unicode
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_CASEMAP_HPP

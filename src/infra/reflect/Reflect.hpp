@@ -16,7 +16,7 @@
 #include <infra/serde/SerdeReflect.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 // ========================= 运行时反射：参数元组（去掉隐式 this） =========================
 template<typename Tuple>
 struct ReflectArgsTuple;
@@ -214,7 +214,7 @@ bool TypeInfo<Ty>::isDerivedFrom(std::string_view Base) {
     return ReflectRegistry::self().isDerivedFrom(Name, Base);
 }
 
-namespace detail{
+namespace impl{
 // ---- buildInvokers 的可调用对象（本地类不能有成员模板，故放命名空间内） ----
 template<typename Ty>
 struct InvokerBuilder {
@@ -229,7 +229,7 @@ struct InvokerBuilder {
             };
     }
 };
-} // namespace detail
+} // namespace impl
 
 // ========================= 由 TypeInfo<Ty> 生成工厂 / 调用表 / 成员表 =========================
 template<typename Ty>
@@ -245,7 +245,7 @@ ReflectObject factory(const SerdeADT &args) {
 template<typename Ty>
 std::unordered_map<std::string, ReflectRegistry::Invoker> buildInvokers() {
     std::unordered_map<std::string, ReflectRegistry::Invoker> Invokers;
-    TypeInfo<Ty>::forEachFunction(detail::InvokerBuilder<Ty>{Invokers});
+    TypeInfo<Ty>::forEachFunction(impl::InvokerBuilder<Ty>{Invokers});
     return Invokers;
 }
 
@@ -314,18 +314,18 @@ void registerReflect() {
 // REFLECT_CLASS 展开出的 inline static 成员在本翻译单元的静态初始化阶段构造，
 // 其构造函数统一调用 registerReflect<Ty>()：无需为每个反射类型手写注册代码，
 // 且所有注册均在进入 main 之前完成。
-namespace detail{
+namespace impl{
 template<typename Ty>
 struct ReflectAutoRegistrar {
     ReflectAutoRegistrar() {
         registerReflect<Ty>();
     }
 };
-} // namespace detail
-} // namespace infra
+} // namespace impl
+} // namespace pictor::infra
 
-// 全局别名：让用户写 REFLECT_CLASS(Person, ReflectNullBase) 时无需 infra:: 前缀
-using ReflectNullBase = infra::ReflectNullBase;
+// 全局别名：让用户写 REFLECT_CLASS(Person, ReflectNullBase) 时无需 pictor::infra:: 前缀
+using ReflectNullBase = pictor::infra::ReflectNullBase;
 
 // ========================= 注册宏 =========================
 // @notice 使用 __VA_OPT__（MSVC 需 /Zc:preprocessor，已在 serde 模块设置）。
@@ -383,14 +383,14 @@ using ReflectNullBase = infra::ReflectNullBase;
     static constexpr std::string_view reflect_name = #Type;   \
     using reflect_self = Type;                                \
     using reflect_base = REFLECT_FIRST(__VA_ARGS__);          \
-    static infra::TypeInfo<Type> StaticClass() { return infra::TypeInfo<Type>{}; } \
-    inline static const infra::detail::ReflectAutoRegistrar<Type> reflect_registrar{}
+    static pictor::infra::TypeInfo<Type> StaticClass() { return pictor::infra::TypeInfo<Type>{}; } \
+    inline static const pictor::infra::impl::ReflectAutoRegistrar<Type> reflect_registrar{}
 
 #define REFLECT_FIELD_DECL(P)  REFLECT_FIELD_DECL_I P
 #define REFLECT_FIELD_DECL_I(Ty, N) Ty N;
 #define REFLECT_FIELD_ENTRY(P) REFLECT_FIELD_ENTRY_I P
 // @notice 显式给出 ReflectFieldTraits<成员指针类型>，避免依赖 CTAD 推导
-#define REFLECT_FIELD_ENTRY_I(Ty, N) infra::ReflectFieldTraits<decltype(&reflect_self::N)>(&reflect_self::N, #N)
+#define REFLECT_FIELD_ENTRY_I(Ty, N) pictor::infra::ReflectFieldTraits<decltype(&reflect_self::N)>(&reflect_self::N, #N)
 
 #define REFLECT_FIELDS(...)                                   \
     PP_FOR_EACH(REFLECT_FIELD_DECL, __VA_ARGS__)              \
@@ -398,7 +398,7 @@ using ReflectNullBase = infra::ReflectNullBase;
         std::make_tuple(PP_MAP(REFLECT_FIELD_ENTRY, __VA_ARGS__)); \
     static constexpr decltype(reflect_variables) const &reflectVariables() { return reflect_variables; }
 
-#define REFLECT_FN_ENTRY(N) infra::ReflectFieldTraits<decltype(&reflect_self::N)>(&reflect_self::N, #N)
+#define REFLECT_FN_ENTRY(N) pictor::infra::ReflectFieldTraits<decltype(&reflect_self::N)>(&reflect_self::N, #N)
 
 // REFLECT_FUNCTIONS 允许空参数列表（__VA_OPT__ 展开为空）
 #define REFLECT_FUNCTIONS(...)                                \

@@ -1,6 +1,6 @@
 #include <infra/memory/detail/FreeList.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 
 void IntrusiveBlockStack::push(void* Block) noexcept {
     if (!Block) [[unlikely]] {

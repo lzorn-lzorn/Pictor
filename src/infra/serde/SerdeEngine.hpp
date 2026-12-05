@@ -20,7 +20,7 @@
 
 #include <infra/serde/SerdeADT.hpp>
 
-namespace infra{
+namespace pictor::infra{
 // ========================= 模式 / 后端类型 =========================
 enum class ESerdeMode {
     Append,
@@ -89,6 +89,6 @@ public:
 
     [[nodiscard]] virtual std::string serialize(const SerdeADT &Adt) const = 0;
 };
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_SERDE_ENGINE_HPP

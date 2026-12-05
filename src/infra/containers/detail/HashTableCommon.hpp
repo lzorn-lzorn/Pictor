@@ -19,8 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace infra {
-namespace hashtable_detail {
+namespace pictor::infra {
+namespace impl {
 
 using MaskType = SIMDControlByte::MaskType;
 
@@ -85,6 +85,6 @@ constexpr size_t getSlotInGroup(size_t SlotIndex) noexcept {
     return SlotIndex % GroupSize;
 }
 
-} // namespace hashtable_detail
-} // namespace infra
+} // namespace impl
+} // namespace pictor::infra
 #endif

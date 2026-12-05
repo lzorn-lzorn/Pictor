@@ -31,7 +31,7 @@
 #include <thread>
 #include <vector>
 
-using namespace infra;
+using namespace pictor::infra;
 
 namespace
 {

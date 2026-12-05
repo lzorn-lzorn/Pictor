@@ -5,7 +5,7 @@
 
 #include <infra/memory/detail/MemoryBench.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 PageAllocator::PageAllocator(const AllocatorConfig &InConfig)
     : Config(InConfig)
   , PageSize(VirtualMemory::getSystemPageSize())
@@ -296,7 +296,7 @@ PageSpan PageAllocator::acquireSpan(size_t PageCount) {
 }
 
 void PageAllocator::releaseSpan(const PageSpan &Span) noexcept {
-    INFRA_MEM_BENCH_SCOPE(mem::EMemoryBenchPoint::PageAllocatorReleaseSpan);
+    INFRA_MEM_BENCH_SCOPE(impl::EMemoryBenchPoint::PageAllocatorReleaseSpan);
 
     if (!Span.isValid() || ActiveShardCount == 0) [[unlikely]] {
         return;

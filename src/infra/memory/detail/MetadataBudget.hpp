@@ -51,7 +51,7 @@
 #define INFRA_MEM_METADATA_BUDGET_TEST_HOOKS 0
 #endif
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 
 inline constexpr bool MetadataBudgetCompileTestHooks = INFRA_MEM_METADATA_BUDGET_TEST_HOOKS != 0;
 
@@ -588,6 +588,6 @@ public:
     }
 };
 
-} // namespace infra::mem
+} // namespace pictor::infra::impl
 
 #endif //PICTOR_METADATABUDGET_HPP

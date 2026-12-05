@@ -25,7 +25,7 @@
 #include <infra/string/detail/StringView.hpp>
 #include <infra/string/detail/Unicode.hpp>
 
-namespace infra{
+namespace pictor::infra{
 namespace unicode{
 /** @brief 非法输入处理策略 */
 enum class EOnInvalid {
@@ -50,7 +50,7 @@ enum class EEncoding {
     Unknown
 };
 
-namespace transcode_detail{
+namespace impl{
 // 带策略的单码点解码(逐点结构校验; 合法性整体校验用 isValidUtf8/isValidUtf16)
 inline bool decodeCheckedUtf8(const char *P,
                               std::size_t Remaining,
@@ -197,12 +197,12 @@ inline bool decodeChecked(const FromCharType *P,
         return decodeCheckedUtf32(P, Remaining, Policy, OutCodePoint, OutUnits);
     }
     else {
-        static_assert(string_detail::IsSupportedCharType<FromCharType>,
+        static_assert(pictor::infra::impl::IsSupportedCharType<FromCharType>,
                       "decodeChecked: 仅支持 char / char16_t / char32_t");
         return false;
     }
 }
-} // namespace transcode_detail
+} // namespace impl
 
 /**
  * @brief 通用两遍式转码
@@ -233,7 +233,7 @@ inline std::size_t transcode(const FromCharType *In,
     while (I < InCount) {
         char32_t CodePoint  = 0;
         std::uint32_t Units = 0;
-        if (!transcode_detail::decodeChecked(In + I, InCount - I, Policy, &CodePoint, &Units)) {
+        if (!impl::decodeChecked(In + I, InCount - I, Policy, &CodePoint, &Units)) {
             if (Result) {
                 *Result = EConvResult::InvalidInput;
             }
@@ -382,6 +382,6 @@ inline EEncoding detectEncoding(const char *Data, std::size_t Count) noexcept {
     return EEncoding::Unknown;
 }
 } // namespace unicode
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_TRANSCODE_HPP

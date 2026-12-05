@@ -86,7 +86,8 @@
 #include <infra/common/Exception.hpp>
 
 
-namespace ObjectPoolDetail{
+namespace pictor::infra{
+namespace impl{
 /**
  * @brief 单值的对齐原始存储。
  * @notice 避免使用已废弃的 std::aligned_storage。
@@ -251,7 +252,7 @@ struct HasEmplaceBack : std::false_type {
 template<typename Container>
 struct HasEmplaceBack<Container, decltype(void(std::declval<Container &>().emplace_back()))> : std::true_type {
 };
-} // namespace ObjectPoolDetail
+} // namespace impl
 
 /**
  * @brief 主模板：使用随机访问容器（std::vector、std::deque、std::array 等）
@@ -262,7 +263,7 @@ template<typename Type,
          template <typename, typename> class Container = std::vector>
 class ObjectPool {
 private:
-    using SlotType                      = typename ObjectPoolDetail::SlotSelector<Type>::type;
+    using SlotType                      = typename impl::SlotSelector<Type>::type;
     using SlotAllocator                 = typename std::allocator_traits<Allocator>::template rebind_alloc<SlotType>;
     using PoolTraits                    = std::allocator_traits<Allocator>;
     static constexpr bool IsTrivialType = std::is_trivially_copyable_v<Type>;
@@ -293,7 +294,7 @@ public:
                   "节点型容器请使用 std::list 偏特化。");
     // @notice 主模板要求可增长容器（std::array 为定长容器，不受支持）。
     static_assert(
-                  ObjectPoolDetail::HasEmplaceBack<container_type>::value,
+                  impl::HasEmplaceBack<container_type>::value,
                   "ObjectPool 主模板要求可增长的容器；std::array 为定长容器，不受支持。"
                   "请改用 std::vector/std::deque，或使用专用的定长对象池。");
 
@@ -327,11 +328,11 @@ public:
         }
 
         reference operator*() const {
-            return *ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return *impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         pointer operator->() const {
-            return ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         iterator &operator++() {
@@ -413,11 +414,11 @@ public:
         const_iterator(iterator const &Other);
 
         reference operator*() const {
-            return *ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return *impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         pointer operator->() const {
-            return ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         const_iterator &operator++() {
@@ -617,27 +618,27 @@ public:
 
     const_reference operator[](size_type Pos) const {
         checkIndex(Pos);
-        return *ObjectPoolDetail::getObjectPointer(Slots[findNthOccupied(Pos)].Storage);
+        return *impl::getObjectPointer(Slots[findNthOccupied(Pos)].Storage);
     }
 
     reference front() {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(Slots[findFirstOccupied()].Storage);
+        return *impl::getObjectPointer(Slots[findFirstOccupied()].Storage);
     }
 
     const_reference front() const {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(Slots[findFirstOccupied()].Storage);
+        return *impl::getObjectPointer(Slots[findFirstOccupied()].Storage);
     }
 
     reference back() {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(Slots[findLastOccupied()].Storage);
+        return *impl::getObjectPointer(Slots[findLastOccupied()].Storage);
     }
 
     const_reference back() const {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(Slots[findLastOccupied()].Storage);
+        return *impl::getObjectPointer(Slots[findLastOccupied()].Storage);
     }
 
     // ------------------------------------------------------------------ //
@@ -757,7 +758,7 @@ public:
     void clear() {
         for (size_type I = 0; I < Slots.size(); ++I) {
             if (isOccupied(I)) {
-                ObjectPoolDetail::destroyInStorage(Slots[I].Storage);
+                impl::destroyInStorage(Slots[I].Storage);
                 setOccupied(I, false);
             }
         }
@@ -784,7 +785,7 @@ public:
     // @notice 构造抛异常时回滚（槽位保持空闲），保证强异常安全。
     template<typename... Args>
     reference emplaceBack(Args &&... Arguments) {
-        return *ObjectPoolDetail::getObjectPointer(Slots[emplaceIntoFreeSlot(std::forward<Args>(Arguments)...)].Storage);
+        return *impl::getObjectPointer(Slots[emplaceIntoFreeSlot(std::forward<Args>(Arguments)...)].Storage);
     }
 
     // @brief 追加元素并返回指向它的迭代器（稳定，可作为外部映射句柄）。
@@ -814,7 +815,7 @@ public:
         validateErase(Pos);
         size_type Index   = Pos.Index;
         SlotType &SlotRef = Slots[Index];
-        ObjectPoolDetail::destroyInStorage(SlotRef.Storage);
+        impl::destroyInStorage(SlotRef.Storage);
         setOccupied(Index, false);
         FreeSlots.push_back(Index);
         --LiveSize;
@@ -826,7 +827,7 @@ public:
         size_type Stop = Last.Index;
         for (size_type Index = First.Index; Index < Stop; ++Index) {
             if (isOccupied(Index)) {
-                ObjectPoolDetail::destroyInStorage(Slots[Index].Storage);
+                impl::destroyInStorage(Slots[Index].Storage);
                 setOccupied(Index, false);
                 FreeSlots.push_back(Index);
                 --LiveSize;
@@ -990,7 +991,7 @@ private:
         size_type Index   = acquireFreeIndex();
         SlotType &SlotRef = Slots[Index];
         PICTOR_TRY {
-            ObjectPoolDetail::constructInStorage(SlotRef.Storage,
+            impl::constructInStorage(SlotRef.Storage,
                                                  std::forward<Args>(Arguments)...);
         }
         PICTOR_CATCH_ALL {
@@ -1007,7 +1008,7 @@ private:
         size_type Index   = acquireFreeIndexNoGrow();
         SlotType &SlotRef = Slots[Index];
         PICTOR_TRY {
-            ObjectPoolDetail::constructInStorage(SlotRef.Storage, Value);
+            impl::constructInStorage(SlotRef.Storage, Value);
         }
         PICTOR_CATCH_ALL {
             markSlotFree(Index);
@@ -1152,7 +1153,7 @@ private:
     }
 
     static void callShrinkToFit(container_type &Cont) {
-        if constexpr (ObjectPoolDetail::HasShrinkToFit<container_type>::value) {
+        if constexpr (impl::HasShrinkToFit<container_type>::value) {
             Cont.shrink_to_fit();
         }
     }
@@ -1200,7 +1201,7 @@ inline bool ObjectPool<Type, Allocator, Container>::iterator::operator!=(
 template<typename Type, typename Allocator>
 class ObjectPool<Type, Allocator, std::list> {
 private:
-    using SlotType      = ObjectPoolDetail::Slot<Type>;
+    using SlotType      = impl::Slot<Type>;
     using SlotAllocator =
     typename std::allocator_traits<Allocator>::template rebind_alloc<SlotType>;
 
@@ -1258,11 +1259,11 @@ public:
         }
 
         reference operator*() const {
-            return *ObjectPoolDetail::getObjectPointer(It->Storage);
+            return *impl::getObjectPointer(It->Storage);
         }
 
         pointer operator->() const {
-            return ObjectPoolDetail::getObjectPointer(It->Storage);
+            return impl::getObjectPointer(It->Storage);
         }
 
         iterator &operator++() {
@@ -1340,11 +1341,11 @@ public:
         const_iterator(iterator const &Other);
 
         reference operator*() const {
-            return *ObjectPoolDetail::getObjectPointer(It->Storage);
+            return *impl::getObjectPointer(It->Storage);
         }
 
         pointer operator->() const {
-            return ObjectPoolDetail::getObjectPointer(It->Storage);
+            return impl::getObjectPointer(It->Storage);
         }
 
         const_iterator &operator++() {
@@ -1510,22 +1511,22 @@ public:
 
     reference front() {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(findFirstOccupied()->Storage);
+        return *impl::getObjectPointer(findFirstOccupied()->Storage);
     }
 
     const_reference front() const {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(findFirstOccupied()->Storage);
+        return *impl::getObjectPointer(findFirstOccupied()->Storage);
     }
 
     reference back() {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(findLastOccupied()->Storage);
+        return *impl::getObjectPointer(findLastOccupied()->Storage);
     }
 
     const_reference back() const {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(findLastOccupied()->Storage);
+        return *impl::getObjectPointer(findLastOccupied()->Storage);
     }
 
     iterator begin() {
@@ -1620,7 +1621,7 @@ public:
     void clear() {
         for (SlotIterator It = Slots.begin(); It != Slots.end(); ++It) {
             if (It->IsOccupied) {
-                ObjectPoolDetail::destroyInStorage(It->Storage);
+                impl::destroyInStorage(It->Storage);
                 It->IsOccupied = false;
             }
         }
@@ -1643,7 +1644,7 @@ public:
 
     template<typename... Args>
     reference emplaceBack(Args &&... Arguments) {
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    emplaceIntoFreeSlot(std::forward<Args>(Arguments)...)->Storage);
     }
 
@@ -1665,7 +1666,7 @@ public:
     iterator erase(const_iterator Pos) {
         validateErase(Pos);
         SlotIterator It = Pos.It;
-        ObjectPoolDetail::destroyInStorage(It->Storage);
+        impl::destroyInStorage(It->Storage);
         It->IsOccupied = false;
         FreeSlots.push_back(It);
         --LiveSize;
@@ -1679,7 +1680,7 @@ public:
             SlotIterator Next = It;
             ++Next;
             if (It->IsOccupied) {
-                ObjectPoolDetail::destroyInStorage(It->Storage);
+                impl::destroyInStorage(It->Storage);
                 It->IsOccupied = false;
                 FreeSlots.push_back(It);
                 --LiveSize;
@@ -1776,7 +1777,7 @@ private:
         SlotIterator It      = acquireFreeSlot();
         SlotType &   SlotRef = *It;
         PICTOR_TRY {
-            ObjectPoolDetail::constructInStorage(SlotRef.Storage,
+            impl::constructInStorage(SlotRef.Storage,
                                                  std::forward<Args>(Arguments)...);
         }
         PICTOR_CATCH_ALL {
@@ -1793,7 +1794,7 @@ private:
         SlotIterator It      = acquireFreeSlotNoGrow();
         SlotType &   SlotRef = *It;
         PICTOR_TRY {
-            ObjectPoolDetail::constructInStorage(SlotRef.Storage, Value);
+            impl::constructInStorage(SlotRef.Storage, Value);
         }
         PICTOR_CATCH_ALL {
             markSlotFree(It);
@@ -1961,7 +1962,7 @@ inline bool ObjectPool<Type, Allocator, std::list>::iterator::operator!=(
 template<typename Type, std::size_t Capacity>
 class FixedObjectPool {
 private:
-    using SlotType                      = typename ObjectPoolDetail::SlotSelector<Type>::type;
+    using SlotType                      = typename impl::SlotSelector<Type>::type;
     static constexpr bool IsTrivialType = std::is_trivially_copyable_v<Type>;
 
 public:
@@ -1997,11 +1998,11 @@ public:
         }
 
         reference operator*() const {
-            return *ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return *impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         pointer operator->() const {
-            return ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         iterator &operator++() {
@@ -2082,11 +2083,11 @@ public:
         const_iterator(iterator const &Other);
 
         reference operator*() const {
-            return *ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return *impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         pointer operator->() const {
-            return ObjectPoolDetail::getObjectPointer(Owner->Slots[Index].Storage);
+            return impl::getObjectPointer(Owner->Slots[Index].Storage);
         }
 
         const_iterator &operator++() {
@@ -2194,31 +2195,31 @@ public:
 
     const_reference operator[](size_type Pos) const {
         checkIndex(Pos);
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    Slots[findNthOccupied(Pos)].Storage);
     }
 
     reference front() {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    Slots[findFirstOccupied()].Storage);
     }
 
     const_reference front() const {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    Slots[findFirstOccupied()].Storage);
     }
 
     reference back() {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    Slots[findLastOccupied()].Storage);
     }
 
     const_reference back() const {
         checkNotEmpty();
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    Slots[findLastOccupied()].Storage);
     }
 
@@ -2294,7 +2295,7 @@ public:
     void clear() {
         for (size_type I = 0; I < Capacity; ++I) {
             if (isOccupied(I)) {
-                ObjectPoolDetail::destroyInStorage(Slots[I].Storage);
+                impl::destroyInStorage(Slots[I].Storage);
                 setOccupied(I, false);
             }
         }
@@ -2316,7 +2317,7 @@ public:
     // @return 新元素的引用
     template<typename... Args>
     reference emplaceBack(Args &&... Arguments) {
-        return *ObjectPoolDetail::getObjectPointer(
+        return *impl::getObjectPointer(
                                                    Slots[emplaceIntoFreeSlot(std::forward<Args>(Arguments)...)].Storage);
     }
 
@@ -2358,7 +2359,7 @@ public:
     iterator erase(const_iterator Pos) {
         validateErase(Pos);
         size_type Index = Pos.Index;
-        ObjectPoolDetail::destroyInStorage(Slots[Index].Storage);
+        impl::destroyInStorage(Slots[Index].Storage);
         setOccupied(Index, false);
         FreeSlots[FreeCount++] = Index;
         --LiveSize;
@@ -2370,7 +2371,7 @@ public:
         size_type Stop = Last.Index;
         for (size_type Index = First.Index; Index < Stop; ++Index) {
             if (isOccupied(Index)) {
-                ObjectPoolDetail::destroyInStorage(Slots[Index].Storage);
+                impl::destroyInStorage(Slots[Index].Storage);
                 setOccupied(Index, false);
                 FreeSlots[FreeCount++] = Index;
                 --LiveSize;
@@ -2432,7 +2433,7 @@ private:
         size_type Index   = acquireFreeIndex();
         SlotType &SlotRef = Slots[Index];
         PICTOR_TRY {
-            ObjectPoolDetail::constructInStorage(SlotRef.Storage,
+            impl::constructInStorage(SlotRef.Storage,
                                                  std::forward<Args>(Arguments)...);
         }
         PICTOR_CATCH_ALL {
@@ -2449,7 +2450,7 @@ private:
         size_type Index   = acquireFreeIndex();
         SlotType &SlotRef = Slots[Index];
         PICTOR_TRY {
-            ObjectPoolDetail::constructInStorage(SlotRef.Storage, Value);
+            impl::constructInStorage(SlotRef.Storage, Value);
         }
         PICTOR_CATCH_ALL {
             FreeSlots[FreeCount++] = Index;
@@ -2679,5 +2680,7 @@ void swap(ObjectPool<Type, Allocator, Container> &Lhs,
           ObjectPool<Type, Allocator, Container> &Rhs) noexcept(noexcept(Lhs.swap(Rhs))) {
     Lhs.swap(Rhs);
 }
+
+} // namespace pictor::infra
 
 #endif // OBJECTPOOL_OBJECTPOOL_HPP

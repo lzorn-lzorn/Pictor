@@ -83,6 +83,7 @@ enum class ESectionErrorHandle : std::uint8_t {
 // 错误模型
 // ============================================================================
 
+namespace pictor::infra{
 struct IniError {
     enum class Code : std::uint8_t {
         None = 0,
@@ -235,7 +236,7 @@ private:
 // 字符串列表(数组/列表值)
 using IniStringList = std::vector<std::string>;
 
-namespace ini_detail {
+namespace impl {
 
 // ----------------------------------------------------------------------------
 // 值存储: 直接使用 std::variant, 访问统一走 std::get_if。
@@ -262,10 +263,10 @@ struct IsBuiltinConvertible
                                    std::is_floating_point_v<T> || IsConvertibleVector<T>::value> {
 };
 
-} // namespace ini_detail
+} // namespace impl
 
 // 值: bool / int64_t / double / std::string / 字符串列表
-using IniVariant = ini_detail::Variant;
+using IniVariant = impl::Variant;
 
 // 单个 Key-Value 条目: 附带该条目之前的注释与空行原文(往返保真)
 struct IniEntry {
@@ -473,7 +474,7 @@ private:
 // 内建转换与文本化工具(模板实现, 需在头文件中可见)
 // ============================================================================
 
-namespace ini_detail{
+namespace impl{
 
 /**
  * @brief 无 RTTI 的类型标识: 每个 T 一份静态字节, 地址即标签(COMDAT 合并)。
@@ -759,7 +760,7 @@ std::optional<T> getAs(const IniVariant &V) {
     }
 }
 
-} // namespace ini_detail
+} // namespace impl
 
 template<typename T>
 T Ini::get(std::string_view SectionName, std::string_view Key, T Default) const {
@@ -770,17 +771,17 @@ T Ini::get(std::string_view SectionName, std::string_view Key, T Default) const 
         // IniVariant 精确匹配(最高优先级)
         (void) Default;
         return Entry->Value;
-    } else if constexpr (ini_detail::IsBuiltinConvertible<T>::value) {
+    } else if constexpr (impl::IsBuiltinConvertible<T>::value) {
         // 内建可转换类型: 直接经 variant 转换
-        if (const std::optional<T> Converted = ini_detail::getAs<T>(Entry->Value))
+        if (const std::optional<T> Converted = impl::getAs<T>(Entry->Value))
             return *Converted;
         return Default;
     } else {
         // 自定义类型: 经注册表转换
-        const auto It = Converters.find(&ini_detail::TypeTag<T>::Value);
+        const auto It = Converters.find(&impl::TypeTag<T>::Value);
         if (It == Converters.end())
             return Default;
-        const std::optional<std::string> Text = ini_detail::getAs<std::string>(Entry->Value);
+        const std::optional<std::string> Text = impl::getAs<std::string>(Entry->Value);
         if (!Text.has_value())
             return Default;
         if (const std::optional<Any> Converted = It->second.FromString(std::string_view(*Text));
@@ -799,14 +800,14 @@ std::expected<void, IniError> Ini::set(std::string_view SectionName,
     using DT = std::decay_t<T>;
     if constexpr (std::is_same_v<T, IniVariant>) {
         // IniVariant 精确匹配(最高优先级)
-        return set(SectionName, Key, ini_detail::variantToString(Value));
-    } else if constexpr (ini_detail::IsConvertibleVector<DT>::value) {
+        return set(SectionName, Key, impl::variantToString(Value));
+    } else if constexpr (impl::IsConvertibleVector<DT>::value) {
         // 可转换 vector -> 列表
         IniStringList List;
         List.reserve(Value.size());
         for (const auto &Element: Value)
-            List.push_back(ini_detail::scalarToString(Element));
-        return set(SectionName, Key, ini_detail::listToString(List));
+            List.push_back(impl::scalarToString(Element));
+        return set(SectionName, Key, impl::listToString(List));
     } else if constexpr (std::is_same_v<DT, std::string> ||
                          std::is_same_v<DT, std::string_view> ||
                          std::is_convertible_v<const T &, std::string_view>) {
@@ -815,10 +816,10 @@ std::expected<void, IniError> Ini::set(std::string_view SectionName,
     } else if constexpr (std::is_same_v<DT, bool> || std::is_integral_v<DT> ||
                          std::is_floating_point_v<DT>) {
         // 标量: bool / 整数 / 浮点
-        return set(SectionName, Key, ini_detail::scalarToString(Value));
+        return set(SectionName, Key, impl::scalarToString(Value));
     } else {
         // 自定义类型: 经注册表转换
-        const auto It = Converters.find(&ini_detail::TypeTag<DT>::Value);
+        const auto It = Converters.find(&impl::TypeTag<DT>::Value);
         if (It == Converters.end())
             return fail(IniError{IniError::Code::UnsupportedValueType, 0, std::string(Key)});
         const std::optional<std::string> Text = It->second.ToString(&Value);
@@ -841,7 +842,9 @@ void Ini::registerType(std::function<std::optional<std::string>(const T &)> ToSt
             return Any(std::move(*Result));
         return std::nullopt;
     };
-    Converters[&ini_detail::TypeTag<TClean>::Value] = std::move(Entry);
+    Converters[&impl::TypeTag<TClean>::Value] = std::move(Entry);
 }
+
+} // namespace pictor::infra
 
 #endif //HELLOVULKAN_INI_H

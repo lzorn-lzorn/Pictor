@@ -11,8 +11,8 @@
 
 PICTOR_TEST_CASE(MemorySpanLifetimeMixedReturnAndConcurrentProbe)
 {
-    using namespace infra::mem;
-    auto pages = std::make_unique<PageAllocator>(infra::AllocatorConfig{});
+    using namespace pictor::infra::impl;
+    auto pages = std::make_unique<PageAllocator>(pictor::infra::AllocatorConfig{});
     auto pool = std::make_unique<CentralPool>(*pages);
     const auto sizeClass = sizeToClassIndex(MaxSmallAllocation);
     const auto info = pool->getSizeClassInfo(sizeClass);

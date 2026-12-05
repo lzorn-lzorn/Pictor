@@ -23,6 +23,7 @@
 #  define G_HAS_SCALAR 1
 #endif
 
+namespace pictor::infra{
 class SIMDControlByte
 {
 public:
@@ -64,5 +65,7 @@ public:
 private:
     alignas(16) std::uint8_t Bytes[GroupSize];
 };
+
+} // namespace pictor::infra
 
 #endif //PICTOR_SIMDCONTROLBYTE_H

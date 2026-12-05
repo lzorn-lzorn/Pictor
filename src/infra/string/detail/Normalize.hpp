@@ -7,7 +7,7 @@
 
 /**
  * @file Normalize.hpp
- * @brief Unicode 规范化(infra::unicode): NFC / NFD / NFKC / NFKD(UAX #15)。
+ * @brief Unicode 规范化(pictor::infra::unicode): NFC / NFD / NFKC / NFKD(UAX #15)。
  *
  * 算法: 递归分解(含 Hangul 音节算法分解) → 规范排序(按组合类稳定排序)
  *       → 规范重组(码点对表 + Hangul 算法 + 组合排除集)。
@@ -26,7 +26,7 @@
 #include <infra/string/detail/Unicode.hpp>
 #include <infra/string/detail/unicode_tables/UnicodeData.hpp>
 
-namespace infra{
+namespace pictor::infra{
 namespace unicode{
 /** @brief 规范化形式 */
 enum class ENormalizeForm {
@@ -36,7 +36,7 @@ enum class ENormalizeForm {
     Nfkd  // 兼容分解
 };
 
-namespace normalize_detail{
+namespace impl{
 // Hangul 音节参数(UAX #15)
 constexpr char32_t HangulSBase       = 0xAC00;
 constexpr char32_t HangulLBase       = 0x1100;
@@ -104,7 +104,7 @@ inline void decompose(char32_t CodePoint, bool Compatible, std::vector<char32_t>
         std::uint32_t Count     = 0;
         bool IsCompat           = false;
         const char32_t *Mapping =
-            unicode_data::decompositionOf(Current, &Count, &IsCompat);
+            impl::decompositionOf(Current, &Count, &IsCompat);
         if (Mapping && (Compatible || !IsCompat)) {
             for (std::uint32_t I = Count; I-- > 0;) {
                 Stack.push_back(Mapping[I]);
@@ -118,13 +118,13 @@ inline void decompose(char32_t CodePoint, bool Compatible, std::vector<char32_t>
 /** @brief 规范排序: 非起始组合标记按组合类稳定排序(UAX #15 3.11) */
 inline void canonicalOrder(std::vector<char32_t> *Buffer) noexcept {
     for (std::size_t I = 1; I < Buffer->size(); ++I) {
-        const std::uint8_t Class = unicode_data::combiningClassOf((*Buffer)[I]);
+        const std::uint8_t Class = impl::combiningClassOf((*Buffer)[I]);
         if (Class == 0) {
             continue;
         }
         std::size_t J = I;
         while (J > 0) {
-            const std::uint8_t PrevClass = unicode_data::combiningClassOf((*Buffer)[J - 1]);
+            const std::uint8_t PrevClass = impl::combiningClassOf((*Buffer)[J - 1]);
             if (PrevClass == 0 || PrevClass <= Class) {
                 break; // 起始字符阻挡, 或已有序(稳定)
             }
@@ -141,12 +141,12 @@ inline void compose(std::vector<char32_t> *Buffer) noexcept {
     }
     std::size_t StarterPos = 0;
     char32_t StarterCh     = (*Buffer)[0];
-    std::uint8_t LastClass = unicode_data::combiningClassOf(StarterCh);
+    std::uint8_t LastClass = impl::combiningClassOf(StarterCh);
     for (std::size_t I = 1; I < Buffer->size(); ++I) {
         const char32_t Current   = (*Buffer)[I];
-        const std::uint8_t Class = unicode_data::combiningClassOf(Current);
+        const std::uint8_t Class = impl::combiningClassOf(Current);
         if (LastClass == 0 || LastClass < Class) {
-            char32_t Composed = unicode_data::composePair(StarterCh, Current);
+            char32_t Composed = impl::composePair(StarterCh, Current);
             if (Composed == 0) {
                 Composed = composeHangul(StarterCh, Current);
             }
@@ -166,7 +166,7 @@ inline void compose(std::vector<char32_t> *Buffer) noexcept {
         LastClass = Class;
     }
 }
-} // namespace normalize_detail
+} // namespace impl
 
 /**
  * @brief Unicode 规范化
@@ -189,12 +189,12 @@ inline BasicString<CharType> normalize(BasicStringView<CharType> View, ENormaliz
     const CharType *P   = View.data();
     while (P != End) {
         const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
-        normalize_detail::decompose(CodePoint, Compatible, &Buffer);
+        impl::decompose(CodePoint, Compatible, &Buffer);
         P = unicode::Advance<CharType>::next(P, End);
     }
-    normalize_detail::canonicalOrder(&Buffer);
+    impl::canonicalOrder(&Buffer);
     if (DoCompose) {
-        normalize_detail::compose(&Buffer);
+        impl::compose(&Buffer);
     }
     // 精确容量后编码回 CharType
     std::size_t UnitTotal = 0;
@@ -236,6 +236,6 @@ inline BasicString<CharType> normalizeNfkd(BasicStringView<CharType> View) {
     return normalize(View, ENormalizeForm::Nfkd);
 }
 } // namespace unicode
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_NORMALIZE_HPP

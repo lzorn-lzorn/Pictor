@@ -5,7 +5,7 @@
 
 #include <cassert>
 
-namespace infra::mem
+namespace pictor::infra::impl
 {
 
 void MemSpan::reset() noexcept

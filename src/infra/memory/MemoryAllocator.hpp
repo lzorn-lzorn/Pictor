@@ -1,7 +1,7 @@
 //
 // MemoryAllocator.hpp — 内存分配器外部统一入口 (AllocatorFacade)
 //
-// 本头文件是外部系统使用 infra 内存分配器的唯一推荐入口:
+// 本头文件是外部系统使用 pictor::infra 内存分配器的唯一推荐入口:
 //   * AllocatorFacade   — 统一静态门面: 分配/释放(生命周期变体)、realloc、
 //                         帧号、预热、统计、观测器绑定;
 //   * 内部系统封装        — VirtualMemory(reserve/commit/decommit/release)、
@@ -32,7 +32,7 @@
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
 #include <infra/memory/detail/MemoryVisibility.hpp>
 
-namespace infra{
+namespace pictor::infra{
 
 /**
  * @brief 统一分配器门面：对外暴露的静态分配/释放入口, 并封装各内部系统.
@@ -40,7 +40,7 @@ namespace infra{
  */
 class AllocatorFacade {
 public:
-    using RuntimeStats = mem::MemoryAllocatorEngine::RuntimeStats;
+    using RuntimeStats = impl::MemoryAllocatorEngine::RuntimeStats;
 
     // ============================ 配置 ======================================
 
@@ -54,11 +54,11 @@ public:
      *     - 配置已接受时为 true；参数无效或引擎已开始初始化时为 false.
      */
     static bool configure(const AllocatorConfig &Config) {
-        return mem::MemoryAllocatorEngine::configureBeforeFirstUse(Config);
+        return impl::MemoryAllocatorEngine::configureBeforeFirstUse(Config);
     }
 
     [[nodiscard]] static const AllocatorConfig &getConfig() noexcept {
-        return mem::MemoryAllocatorEngine::self().getConfig();
+        return impl::MemoryAllocatorEngine::self().getConfig();
     }
 
     // ============================ 分配 ======================================
@@ -107,7 +107,7 @@ public:
         Descriptor.ResourceId   = ResourceId;
         Descriptor.Flags        = Flags;
 
-        void* Ptr = mem::MemoryAllocatorEngine::self().allocateWithLifetime<Lifetime>(Descriptor);
+        void* Ptr = impl::MemoryAllocatorEngine::self().allocateWithLifetime<Lifetime>(Descriptor);
         if (!Ptr && !Descriptor.IsNoThrow) {
             throwBadAllocException();
         }
@@ -137,7 +137,7 @@ public:
      */
     [[nodiscard]] static HeapIntegrityReport checkHeapIntegrity(
         const HeapCheckMode Mode = HeapCheckMode::Full) {
-        return mem::MemoryAllocatorEngine::self().checkHeapIntegrity(Mode);
+        return impl::MemoryAllocatorEngine::self().checkHeapIntegrity(Mode);
     }
 
     /**
@@ -171,7 +171,7 @@ public:
      * @return size_t  可用字节数.
      */
     [[nodiscard]] static size_t getAllocationUsableSize(void* Ptr) noexcept {
-        return mem::MemoryAllocatorEngine::self().getAllocationUsableSize(Ptr);
+        return impl::MemoryAllocatorEngine::self().getAllocationUsableSize(Ptr);
     }
 
     /**
@@ -210,7 +210,7 @@ public:
         if (!Ptr) [[unlikely]] {
             return;
         }
-        mem::MemoryAllocatorEngine::self().deallocateUnknown(Ptr);
+        impl::MemoryAllocatorEngine::self().deallocateUnknown(Ptr);
     }
 
     /**
@@ -252,7 +252,7 @@ public:
 
         // H2: 先验证源指针归属与旧尺寸(守卫构建下), 再决定快/慢路径:
         // 野指针、已释放指针或虚报的 OldSize 一律失败关闭.
-        if (!mem::MemoryAllocatorEngine::self().validateReallocSource(Ptr, OldSize)) {
+        if (!impl::MemoryAllocatorEngine::self().validateReallocSource(Ptr, OldSize)) {
             if (!IsNoThrow) {
                 throwBadAllocException();
             }
@@ -260,16 +260,16 @@ public:
         }
 
         // 快路径：同一 size class 且对齐不变 → 原地返回.
-        if (Alignment <= mem::SmallBlockAlignment &&
+        if (Alignment <= impl::SmallBlockAlignment &&
             OldSize != 0 &&
-            OldSize <= mem::MaxSmallAllocation &&
-            NewSize <= mem::MaxSmallAllocation) {
-            const std::uint16_t OldClass = mem::MemoryAllocatorEngine::callerClassIndexFor({OldSize, Alignment});
-            const std::uint16_t NewClass = mem::MemoryAllocatorEngine::callerClassIndexFor({NewSize, Alignment});
+            OldSize <= impl::MaxSmallAllocation &&
+            NewSize <= impl::MaxSmallAllocation) {
+            const std::uint16_t OldClass = impl::MemoryAllocatorEngine::callerClassIndexFor({OldSize, Alignment});
+            const std::uint16_t NewClass = impl::MemoryAllocatorEngine::callerClassIndexFor({NewSize, Alignment});
             if (OldClass != InvalidSizeClass && OldClass == NewClass && !getEventBus().hasObservers()) {
                 // 同步调试守卫头中的请求尺寸与后置守卫(守卫关闭时为空操作):
                 // 否则后续按 NewSize 释放会误报 GuardCorruption / UAF.
-                if (mem::MemoryAllocatorEngine::self().notifyInPlaceRealloc(Ptr, NewSize)) {
+                if (impl::MemoryAllocatorEngine::self().notifyInPlaceRealloc(Ptr, NewSize)) {
                     return Ptr;
                 }
             }
@@ -314,7 +314,7 @@ public:
         Descriptor.Size       = Size;
         Descriptor.Alignment  = Alignment;
         Descriptor.ResourceId = ResourceId;
-        mem::MemoryAllocatorEngine::self().deallocateWithLifetime<Lifetime>(Ptr, Descriptor);
+        impl::MemoryAllocatorEngine::self().deallocateWithLifetime<Lifetime>(Ptr, Descriptor);
     }
 
     /**
@@ -413,7 +413,7 @@ public:
      *     - void
      */
     static void onThreadExit() noexcept {
-        mem::MemoryAllocatorEngine::self().onThreadExit();
+        impl::MemoryAllocatorEngine::self().onThreadExit();
     }
 
     /**
@@ -426,7 +426,7 @@ public:
      *     - void
      */
     static void flushDeferredFrees() noexcept {
-        mem::MemoryAllocatorEngine::self().flushDeferredFrees();
+        impl::MemoryAllocatorEngine::self().flushDeferredFrees();
     }
 
     /**
@@ -439,7 +439,7 @@ public:
      *     - void
      */
     static void setCurrentFrame(const uint32_t Frame) noexcept {
-        mem::MemoryAllocatorEngine::self().setCurrentFrame(Frame);
+        impl::MemoryAllocatorEngine::self().setCurrentFrame(Frame);
     }
 
     /**
@@ -448,7 +448,7 @@ public:
      *     - uint32_t  当前帧号.
      */
     [[nodiscard]] static uint32_t getCurrentFrame() noexcept {
-        return mem::MemoryAllocatorEngine::self().getCurrentFrame();
+        return impl::MemoryAllocatorEngine::self().getCurrentFrame();
     }
 
     /**
@@ -461,7 +461,7 @@ public:
      *     - size_t  成功执行的预热分配数量.
      */
     [[nodiscard]] static size_t prewarm(const std::vector<MemoryPrewarmRequest> &Requests) {
-        return mem::MemoryAllocatorEngine::self().prewarm(Requests);
+        return impl::MemoryAllocatorEngine::self().prewarm(Requests);
     }
 
     /**
@@ -480,7 +480,7 @@ public:
      *     - AllocatorWarmupResult  实际预热统计(span 数/预填块数/字节数).
      */
     [[nodiscard]] static AllocatorWarmupResult warmup(const AllocatorWarmupPlan &Plan) {
-        return mem::MemoryAllocatorEngine::self().warmup(Plan);
+        return impl::MemoryAllocatorEngine::self().warmup(Plan);
     }
 
     /**
@@ -494,7 +494,7 @@ public:
      *     - AllocatorWarmupResult  实际预填统计.
      */
     [[nodiscard]] static AllocatorWarmupResult warmupThreadCache(const AllocatorWarmupPlan &Plan) {
-        return mem::MemoryAllocatorEngine::self().warmupThreadCache(Plan);
+        return impl::MemoryAllocatorEngine::self().warmupThreadCache(Plan);
     }
 
     /**
@@ -507,7 +507,7 @@ public:
      *     - RuntimeStats  当前分配器运行时计数器.
      */
     [[nodiscard]] static RuntimeStats getStats() {
-        return mem::MemoryAllocatorEngine::self().getRuntimeStats();
+        return impl::MemoryAllocatorEngine::self().getRuntimeStats();
     }
 
     /**
@@ -516,10 +516,10 @@ public:
      *     - HUD/遥测轮询: 回答"分配器自身元数据吃了多少"、核心 vs 监控
      *       各占多少、预算是否被拒、监控是否已降级.
      * @return
-     *     - mem::MetadataBudgetStats  元数据预算快照(含逐类别明细).
+     *     - impl::MetadataBudgetStats  元数据预算快照(含逐类别明细).
      */
-    [[nodiscard]] static mem::MetadataBudgetStats getMetadataBudgetStats() noexcept {
-        return mem::MetadataBudget::self().getStats();
+    [[nodiscard]] static impl::MetadataBudgetStats getMetadataBudgetStats() noexcept {
+        return impl::MetadataBudget::self().getStats();
     }
 
     // ============================ 观测 ======================================
@@ -538,7 +538,7 @@ public:
      */
     template<typename ObserverType>
     static void bindObserver(ObserverType &Observer) {
-        mem::MemoryAllocatorEngine::self().getEventBus().bind(Observer);
+        impl::MemoryAllocatorEngine::self().getEventBus().bind(Observer);
     }
 
     /**
@@ -552,7 +552,7 @@ public:
      */
     template<typename ObserverType>
     [[nodiscard]] static bool unbindObserver(ObserverType &Observer) {
-        return mem::MemoryAllocatorEngine::self().getEventBus().unbind(Observer);
+        return impl::MemoryAllocatorEngine::self().getEventBus().unbind(Observer);
     }
 
     /**
@@ -565,24 +565,24 @@ public:
      *     - MemoryEventBus&  共享的 Event 总线实例.
      */
     [[nodiscard]] static MemoryEventBus &getEventBus() {
-        return mem::MemoryAllocatorEngine::self().getEventBus();
+        return impl::MemoryAllocatorEngine::self().getEventBus();
     }
 
     // ================== 内部系统外部封装: VirtualMemory ======================
 
     /** @brief 操作系统系统页大小. */
     [[nodiscard]] static size_t getSystemPageSize() noexcept {
-        return mem::VirtualMemory::getSystemPageSize();
+        return impl::VirtualMemory::getSystemPageSize();
     }
 
     /** @brief 大页(HugePage)大小; 系统不支持时为 0. */
     [[nodiscard]] static size_t getHugePageSize() noexcept {
-        return mem::VirtualMemory::getHugePageSize();
+        return impl::VirtualMemory::getHugePageSize();
     }
 
     /** @brief VM 操作次数、操作字节数、存活保留字节及事件丢弃数；不表示驻留内存。 */
-    [[nodiscard]] static mem::VirtualMemory::Statistics getVirtualMemoryStatistics() noexcept {
-        return mem::VirtualMemory::getStatistics();
+    [[nodiscard]] static impl::VirtualMemory::Statistics getVirtualMemoryStatistics() noexcept {
+        return impl::VirtualMemory::getStatistics();
     }
 
     /**
@@ -592,35 +592,35 @@ public:
      *     - HugePage   bool      是否优先使用大页.
      *     - NumaNode   int32_t   NUMA 节点偏好; 负数表示默认.
      * @return
-     *     - mem::VirtualRegion  保留的地址空间; 失败时 isValid()==false.
+     *     - impl::VirtualRegion  保留的地址空间; 失败时 isValid()==false.
      */
-    [[nodiscard]] static mem::VirtualRegion reserveVirtualRegion(
+    [[nodiscard]] static impl::VirtualRegion reserveVirtualRegion(
         const size_t  Bytes,
         const bool    IsHugePage = false,
         const int32_t NumaNode   = -1) noexcept {
-        return mem::VirtualMemory::reserve(Bytes, IsHugePage, NumaNode);
+        return impl::VirtualMemory::reserve(Bytes, IsHugePage, NumaNode);
     }
 
     /** @brief 提交保留地址空间中的物理页. */
-    static bool commitVirtualMemory(mem::VirtualRegion &Region, const size_t Offset, const size_t Bytes) noexcept {
-        return mem::VirtualMemory::commit(Region, Offset, Bytes);
+    static bool commitVirtualMemory(impl::VirtualRegion &Region, const size_t Offset, const size_t Bytes) noexcept {
+        return impl::VirtualMemory::commit(Region, Offset, Bytes);
     }
 
     /** @brief 归还已提交的物理页(地址空间保留). */
-    static bool decommitVirtualMemory(mem::VirtualRegion &Region, const size_t Offset, const size_t Bytes) noexcept {
-        return mem::VirtualMemory::decommit(Region, Offset, Bytes);
+    static bool decommitVirtualMemory(impl::VirtualRegion &Region, const size_t Offset, const size_t Bytes) noexcept {
+        return impl::VirtualMemory::decommit(Region, Offset, Bytes);
     }
 
     /** @brief 释放保留的虚拟地址空间. */
-    static void releaseVirtualRegion(mem::VirtualRegion &Region) noexcept {
-        mem::VirtualMemory::release(Region);
+    static void releaseVirtualRegion(impl::VirtualRegion &Region) noexcept {
+        impl::VirtualMemory::release(Region);
     }
 
     // ================== 内部系统外部封装: PageAllocator ======================
 
     /** @brief 分配器内部页大小(通常等于系统页大小). */
     [[nodiscard]] static size_t getPageSize() noexcept {
-        return mem::MemoryAllocatorEngine::self().getPageSize();
+        return impl::MemoryAllocatorEngine::self().getPageSize();
     }
 
     /**
@@ -630,15 +630,15 @@ public:
      * @usage
      *     - 供需要页对齐/页粒度大块内存的子系统(纹理流、大缓冲)使用.
      * @return
-     *     - mem::PageSpan  页 span; 失败时 isValid()==false.
+     *     - impl::PageSpan  页 span; 失败时 isValid()==false.
      */
-    [[nodiscard]] static mem::PageSpan acquirePages(size_t const PageCount) {
-        return mem::MemoryAllocatorEngine::self().acquirePages(PageCount);
+    [[nodiscard]] static impl::PageSpan acquirePages(size_t const PageCount) {
+        return impl::MemoryAllocatorEngine::self().acquirePages(PageCount);
     }
 
     /** @brief 归还 acquirePages() 取得的页 span. */
-    static void releasePages(mem::PageSpan const& Span) noexcept {
-        mem::MemoryAllocatorEngine::self().releasePages(Span);
+    static void releasePages(impl::PageSpan const& Span) noexcept {
+        impl::MemoryAllocatorEngine::self().releasePages(Span);
     }
 
     // ================== 内部系统外部封装: CentralPool ========================
@@ -646,27 +646,27 @@ public:
     /**
      * @brief 中央池 page->span 映射与 span 对象池统计.
      * @return
-     *     - mem::CentralPool::PageToSpanPoolStats  聚合统计.
+     *     - impl::CentralPool::PageToSpanPoolStats  聚合统计.
      */
-    [[nodiscard]] static mem::CentralPool::PageToSpanPoolStats getCentralPoolStats() {
-        return mem::MemoryAllocatorEngine::self().getCentralPoolStats();
+    [[nodiscard]] static impl::CentralPool::PageToSpanPoolStats getCentralPoolStats() {
+        return impl::MemoryAllocatorEngine::self().getCentralPoolStats();
     }
 
     // ================== 内部系统外部封装: ThreadCache ========================
 
     /** @brief 冲刷当前线程缓存(deferred 全部回流中央池并 trim 到预算). */
     static void flushCurrentThreadCache() noexcept {
-        mem::ThreadCacheRegistry::onThreadIdle();
+        impl::ThreadCacheRegistry::onThreadIdle();
     }
 
     /** @brief 当前线程 ThreadCache 保留字节数(无缓存时为 0, 不创建). */
     [[nodiscard]] static size_t getCurrentThreadCacheBytes() noexcept {
-        return mem::MemoryAllocatorEngine::self().getCurrentThreadCacheBytes();
+        return impl::MemoryAllocatorEngine::self().getCurrentThreadCacheBytes();
     }
 
     /** @brief 当前线程 ThreadCache deferred 保留字节数(无缓存时为 0, 不创建). */
     [[nodiscard]] static size_t getCurrentThreadCacheDeferredBytes() noexcept {
-        return mem::MemoryAllocatorEngine::self().getCurrentThreadCacheDeferredBytes();
+        return impl::MemoryAllocatorEngine::self().getCurrentThreadCacheDeferredBytes();
     }
 
     // ================== 内部系统外部封装: MemoryTracker ======================
@@ -808,6 +808,6 @@ protected:
         return typeid(other) == typeid(EngineMemoryResource);
     }
 };
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_MEMORYALLOCATOR_HPP

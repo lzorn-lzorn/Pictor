@@ -22,7 +22,7 @@
 #include <string>
 #include <type_traits>
 
-namespace infra{
+namespace pictor::infra{
 // ---------------------------------------------------------------------------
 // 策略标签
 // ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ inline constexpr bool IsTriviallyRelocatable = std::is_trivially_copyable_v<T>;
 template<typename CharType, typename CowPolicy, typename SsoPolicy>
 class BasicString;
 
-namespace string_detail{
+namespace impl{
 // ---------------------------------------------------------------------------
 // 策略判定
 // ---------------------------------------------------------------------------
@@ -246,11 +246,11 @@ inline std::uint32_t getCowRefCountOf(CowControl<ThreadSafeRefCount> *Control) n
 inline std::uint32_t getCowRefCountOf(CowControl<SingleThreadedRefCount> *Control) noexcept {
     return Control->RefCount;
 }
-} // namespace string_detail
+} // namespace impl
 
 // BasicString 任何策略组合下都可 memcpy 搬迁: 对象内不存自指针, 无析构副作用
 template<typename CharType, typename CowPolicy, typename SsoPolicy>
 inline constexpr bool IsTriviallyRelocatable<BasicString<CharType, CowPolicy, SsoPolicy> > = true;
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_POLICIES_HPP

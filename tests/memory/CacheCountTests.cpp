@@ -9,7 +9,7 @@ PICTOR_TEST_CASE(MemoryFreeListCountAcrossUint16Limit)
 {
     constexpr auto limit = std::numeric_limits<uint16_t>::max();
     std::vector<void*> nodes(size_t{limit} + 1);
-    infra::mem::FreeList list;
+    pictor::infra::impl::FreeList list;
     for (auto& node : nodes) list.push(&node);
     PICTOR_CHECK_EQ(list.getCount(), nodes.size());
 
@@ -26,9 +26,9 @@ PICTOR_TEST_CASE(MemoryFreeListCountAcrossUint16Limit)
 
 PICTOR_TEST_CASE(MemoryThreadCacheLargeDeferredRefillAndFlush)
 {
-    using namespace infra::mem;
+    using namespace pictor::infra::impl;
     constexpr auto limit = std::numeric_limits<uint16_t>::max();
-    infra::AllocatorConfig config;
+    pictor::infra::AllocatorConfig config;
     config.ThreadCacheMaxPerClass = limit;
     config.RefillBatchSize = limit;
     config.ThreadCacheMaxBytes = 128u * 1024u * 1024u;

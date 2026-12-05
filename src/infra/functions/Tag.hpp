@@ -18,7 +18,7 @@
 
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 class Tag {
     constexpr static size_t DefaultTagNumber = 5;
     constexpr static char Delimiter          = '.';
@@ -173,8 +173,8 @@ private:
 }
 
 template<>
-struct std::hash<infra::Tag> {
-    size_t operator()(const infra::Tag &Tag) const noexcept {
+struct std::hash<pictor::infra::Tag> {
+    size_t operator()(const pictor::infra::Tag &Tag) const noexcept {
         size_t Result = 0;
         for (const auto &TagName: Tag) {
             Result += std::hash<std::string>{}(TagName);

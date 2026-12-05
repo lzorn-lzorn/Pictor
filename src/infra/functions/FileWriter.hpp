@@ -12,8 +12,8 @@
 #include <system_error>  // std::errc
 #include <vector>
 
-namespace infra{
-namespace detail{
+namespace pictor::infra{
+namespace impl{
 /**
  * @brief 以固定精度格式化浮点数并去除末尾多余的 0
  * @param Value 待格式化的值
@@ -98,7 +98,7 @@ inline std::string escapeJson(std::string_view Value) {
 
     return Result;
 }
-} // namespace detail
+} // namespace impl
 
 /**
  * @brief 结构化文本写出器的抽象接口
@@ -201,13 +201,13 @@ public:
 
     void writeKey(std::string_view Key) override {
         writeNewlineAndIndent();
-        Out      += '"' + detail::escapeJson(Key) + "\": ";
+        Out      += '"' + impl::escapeJson(Key) + "\": ";
         AfterKey = true;
     }
 
     void writeString(std::string_view Value) override {
         writeValueStart();
-        Out += '"' + detail::escapeJson(Value) + '"';
+        Out += '"' + impl::escapeJson(Value) + '"';
         writeValueEnd();
     }
 
@@ -233,7 +233,7 @@ public:
             return;
         }
         writeValueStart();
-        Out += detail::formatDouble(Value);
+        Out += impl::formatDouble(Value);
         writeValueEnd();
     }
 
@@ -334,6 +334,6 @@ private:
     int32_t            IndentSize;
     bool               AfterKey = false;
 };
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_FUNCTIONS_FILEWRITER_HPP

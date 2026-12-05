@@ -34,7 +34,7 @@
 
 namespace
 {
-    using namespace infra;
+    using namespace pictor::infra;
 
     // ---- 单线程 reuse: 常驻池大小 ----
     constexpr std::size_t ReusePool = 1024;

@@ -20,7 +20,7 @@
 //   通过 CAS 在入队/出队位置的原子计数器上竞争, 实现无锁同步.
 //
 // ■ 用法:
-//  infra::MPMCQueue<int, 1024> queue;
+//  pictor::infra::MPMCQueue<int, 1024> queue;
 //
 //   // 生产者线程
 //   if (queue.tryPush(42))
@@ -44,7 +44,7 @@
 #include <infra/common/Exception.hpp>
 #include <infra/common/Basic.hpp>
 
-namespace infra
+namespace pictor::infra
 {
 
 // ============================================================================
@@ -252,4 +252,4 @@ public:
     [[nodiscard]] static consteval size_t capacity() { return Capacity; }
 };
 
-} // namespace infra
+} // namespace pictor::infra

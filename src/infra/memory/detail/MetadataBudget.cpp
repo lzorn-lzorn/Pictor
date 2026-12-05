@@ -12,7 +12,7 @@
 #include <infra/common/Basic.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 namespace {
 [[nodiscard]] size_t normalizeRequestSize(const size_t Size) noexcept {
     return Size == 0 ? 1 : Size;
@@ -287,4 +287,4 @@ void MetadataBudget::clearRejectionInjection() noexcept {
 }
 #endif
 
-} // namespace infra::mem
+} // namespace pictor::infra::impl

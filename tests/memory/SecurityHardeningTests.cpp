@@ -20,15 +20,15 @@
 #   include <unistd.h>
 #endif
 
-using namespace infra;
+using namespace pictor::infra;
 
 namespace {
 constexpr size_t GuardBytesLocal = 16;
 
 // 镜像引擎内部 SmallGuardOffset: 守卫构建下用户指针相对块首的偏移.
 constexpr size_t SmallGuardOffsetLocal =
-    (sizeof(DebugHeader) + GuardBytesLocal + mem::SmallBlockAlignment - 1) &
-    ~(mem::SmallBlockAlignment - 1);
+    (sizeof(DebugHeader) + GuardBytesLocal + impl::SmallBlockAlignment - 1) &
+    ~(impl::SmallBlockAlignment - 1);
 
 /** @brief 块首地址 = 用户指针 - 守卫偏移(Release 无守卫时为 0). */
 size_t blockStartOffset() noexcept {
@@ -73,7 +73,7 @@ PICTOR_TEST_CASE(MemorySecurityFreeListEncodingRoundTrip)
     if constexpr (MemoryCompileEnablePointerEncoding) {
         // 编码开启时 push/pop 语义与明文一致.
         std::vector<void *> Nodes(64);
-        mem::FreeList       List;
+        impl::FreeList       List;
         for (auto &Node : Nodes) {
             List.push(&Node);
         }
@@ -91,7 +91,7 @@ PICTOR_TEST_CASE(MemorySecurityFreeListEncodingRoundTrip)
         void *Slot = nullptr;
         List.push(&Slot);
         const void *Stored = *reinterpret_cast<void *const *>(&Slot);
-        PICTOR_CHECK(mem::obfuscateBlockLink(&Slot, Stored) == nullptr);
+        PICTOR_CHECK(impl::obfuscateBlockLink(&Slot, Stored) == nullptr);
         PICTOR_CHECK(List.pop() == &Slot);
     }
 }

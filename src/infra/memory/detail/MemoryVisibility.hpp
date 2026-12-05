@@ -40,14 +40,14 @@
 #include <infra/memory/detail/MemoryCommon.hpp>
 #include <infra/memory/detail/MetadataBudget.hpp>
 
-namespace infra{
+namespace pictor::infra{
 
 // P2: tracker/观察者的字符串与容器全部走元数据预算(监控隔离) ——
 // 与游戏堆零交集、受 Observer 预算约束、分配期抑制自观测.
 using TimelineString = std::basic_string<char, std::char_traits<char>,
-                                         ObserverAllocator<char, mem::EMetadataCategory::TrackerTimeline>>;
+                                         ObserverAllocator<char, impl::EMetadataCategory::TrackerTimeline>>;
 using IssueString = std::basic_string<char, std::char_traits<char>,
-                                      ObserverAllocator<char, mem::EMetadataCategory::TrackerIssues>>;
+                                      ObserverAllocator<char, impl::EMetadataCategory::TrackerIssues>>;
 
 struct LeakRecord {
     size_t          Size         = 0;
@@ -173,7 +173,7 @@ private:
     std::unordered_map<
         void *, LeakRecord,
         std::hash<void *>, std::equal_to<void *>,
-        ObserverAllocator<std::pair<void *const, LeakRecord>, mem::EMetadataCategory::LeakDetector>> LiveAllocations;
+        ObserverAllocator<std::pair<void *const, LeakRecord>, impl::EMetadataCategory::LeakDetector>> LiveAllocations;
 };
 
 
@@ -404,7 +404,7 @@ private:
         std::unordered_map<
             void *, size_t,
             std::hash<void *>, std::equal_to<void *>,
-            ObserverAllocator<std::pair<void *const, size_t>, mem::EMetadataCategory::StatsObserver>> Sizes;
+            ObserverAllocator<std::pair<void *const, size_t>, impl::EMetadataCategory::StatsObserver>> Sizes;
     };
     std::array<SizeShard, 16> SizeShards;
 
@@ -593,7 +593,7 @@ struct MemoryTrackerReport {
     std::vector<MemoryIssueRecord>    Issues;
     std::vector<LiveAllocationRecord> LiveAllocations;
     // P5: 元数据预算快照(与游戏内存分账; 报告生成时刻读取).
-    mem::MetadataBudgetStats          MetadataBudget{};
+    impl::MetadataBudgetStats          MetadataBudget{};
 };
 
 class IMemoryTrackerReportBackend {
@@ -617,7 +617,7 @@ public:
 
         // @brief 全部字段经 FileWriter 抽象序列化(JsonWriter 实现), 内存中一次成型
         //        再单次写入文件: 消除逐段拼接、手动逗号管理与本地转义副本。
-        infra::JsonWriter Writer(true, 2);
+        pictor::infra::JsonWriter Writer(true, 2);
         Writer.beginObject();
 
         Writer.writeKey("statistics");
@@ -770,7 +770,7 @@ private:
         Writer.endObject();
     }
 
-    static void writeMetadataBudget(const mem::MetadataBudgetStats &Stats, IFileWriter &Writer) {
+    static void writeMetadataBudget(const impl::MetadataBudgetStats &Stats, IFileWriter &Writer) {
         Writer.beginObject();
         Writer.writeKey("totalUsed");
         Writer.writeUInt(Stats.TotalUsed);
@@ -787,7 +787,7 @@ private:
         Writer.writeKey("budgetEnforced");
         Writer.writeBool(Stats.BudgetEnforced);
         Writer.writeKey("mode");
-        Writer.writeString(Stats.Mode == mem::EMetadataBudgetMode::Enforced ? "enforced" : "accounting_only");
+        Writer.writeString(Stats.Mode == impl::EMetadataBudgetMode::Enforced ? "enforced" : "accounting_only");
         Writer.endObject();
     }
 
@@ -1164,7 +1164,7 @@ public:
      *     - InPath    const std::filesystem::path&       输出路径.
      *     - Backend   const IMemoryTrackerReportBackend&  后端实现.
      * @usage
-     *     - 用于扩展报告格式(json/yml 等), 同时共享 infra 快照.
+     *     - 用于扩展报告格式(json/yml 等), 同时共享 pictor::infra 快照.
      * @return
      *     - bool  后端成功写入报告时为 true.
      */
@@ -1187,7 +1187,7 @@ public:
         HookSuppressionScope Scope;
         MemoryTrackerReport  Report;
         Report.Statistics   = getStatisticsImpl();
-        Report.MetadataBudget = mem::MetadataBudget::self().getStats();
+        Report.MetadataBudget = impl::MetadataBudget::self().getStats();
 
         std::vector<TraceRecord> Timeline;
         for (TrackerShard &Shard: global().Shards) {
@@ -1318,14 +1318,14 @@ private:
         std::unordered_map<
             void *, ActiveAllocation,
             std::hash<void *>, std::equal_to<void *>,
-            ObserverAllocator<std::pair<void *const, ActiveAllocation>, mem::EMetadataCategory::TrackerActive>> ActiveAllocations;
+            ObserverAllocator<std::pair<void *const, ActiveAllocation>, impl::EMetadataCategory::TrackerActive>> ActiveAllocations;
         std::unordered_map<
             void *, FreedAllocation,
             std::hash<void *>, std::equal_to<void *>,
-            ObserverAllocator<std::pair<void *const, FreedAllocation>, mem::EMetadataCategory::TrackerFreed>> FreedAllocations;
-        std::deque<FreedOrderEntry, ObserverAllocator<FreedOrderEntry, mem::EMetadataCategory::TrackerFreed>> FreedOrder;
-        std::deque<TraceRecord, ObserverAllocator<TraceRecord, mem::EMetadataCategory::TrackerTimeline>> Timeline;
-        std::vector<MemoryIssueRecord, ObserverAllocator<MemoryIssueRecord, mem::EMetadataCategory::TrackerIssues>> Issues;
+            ObserverAllocator<std::pair<void *const, FreedAllocation>, impl::EMetadataCategory::TrackerFreed>> FreedAllocations;
+        std::deque<FreedOrderEntry, ObserverAllocator<FreedOrderEntry, impl::EMetadataCategory::TrackerFreed>> FreedOrder;
+        std::deque<TraceRecord, ObserverAllocator<TraceRecord, impl::EMetadataCategory::TrackerTimeline>> Timeline;
+        std::vector<MemoryIssueRecord, ObserverAllocator<MemoryIssueRecord, impl::EMetadataCategory::TrackerIssues>> Issues;
         MemoryTrackerStatistics                      Statistics;
         uint64_t                                     NextFreedSequence = 0;
         // P3: 存活映射超软限后降级为只计数(统计口径继续精确, 逐块明细放弃).
@@ -1650,7 +1650,7 @@ private:
         if (SoftLimit == 0) {
             return;
         }
-        if (mem::MetadataBudget::self().getUsed(mem::EMetadataCategory::TrackerActive) <= SoftLimit) {
+        if (impl::MetadataBudget::self().getUsed(impl::EMetadataCategory::TrackerActive) <= SoftLimit) {
             return;
         }
         Shard.ActiveAllocations.clear();
@@ -1896,7 +1896,7 @@ private:
             return;
         }
 
-        const uint64_t      Now = mem::getTimestampNs();
+        const uint64_t      Now = impl::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
 
         ++Shard.Statistics.HookEventCount;
@@ -1931,7 +1931,7 @@ private:
             return;
         }
 
-        const uint64_t      Now = mem::getTimestampNs();
+        const uint64_t      Now = impl::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
 
         ++Shard.Statistics.HookEventCount;
@@ -1959,7 +1959,7 @@ private:
             return;
         }
 
-        const uint64_t      Now = mem::getTimestampNs();
+        const uint64_t      Now = impl::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
 
         // 分片化: 新旧指针可能落在不同分片, 各自加锁处理, 避免跨分片持锁.
@@ -2110,7 +2110,7 @@ private:
             return;
         }
 
-        const uint64_t      Now = mem::getTimestampNs();
+        const uint64_t      Now = impl::getTimestampNs();
         const std::uint32_t Tid = currentThreadId();
         ++Shard.Statistics.HookEventCount;
         ++Shard.Statistics.HookAllocationFailureCount;
@@ -2378,6 +2378,6 @@ private:
     std::atomic<size_t> IssuesSoftLimit                = MemoryTrackerDefaultIssuesSoftLimit;
     std::atomic<bool>   HookEnabled{false};
 };
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_MEMORYVISIBILITY_HPP

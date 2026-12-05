@@ -26,7 +26,7 @@
 #include <infra/string/detail/StringView.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 /**
  * @brief 编译期定长字符串
  * @tparam N 容量(单元数); 必须 > 0; N ≤ 255 时长度单字节存储(sizeof = N + 2)
@@ -378,6 +378,6 @@ template<std::size_t N, typename CharType>
 inline void swap(FixedString<N, CharType> &L, FixedString<N, CharType> &R) noexcept {
     L.swap(R);
 }
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_FIXEDSTRING_HPP

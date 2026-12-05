@@ -23,7 +23,7 @@
 #  include <malloc.h> // _aligned_malloc / _aligned_free
 #endif
 
-namespace infra{
+namespace pictor::infra{
 /**
  * @brief 分配器接口: 引擎分配器(帧分配器/池/arena)适配为两个函数指针 + 实例句柄
  * @note Alignment 恒为 2 的幂; ByteCount 不含额外头部(由调用方计算)
@@ -129,9 +129,9 @@ inline void reportAllocFailure() {
         Handler();
         return;
     }
-    std::fputs("infra::AllocatorOps: 内存分配失败\n", stderr);
+    std::fputs("pictor::infra::AllocatorOps: 内存分配失败\n", stderr);
     std::abort();
 }
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_ALLOCATOR_HPP

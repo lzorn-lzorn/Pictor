@@ -7,7 +7,7 @@
 
 /**
  * @file Parse.hpp
- * @brief 字符串 ↔ 数值(infra::parse): 整数任意进制解析与格式化、浮点解析与格式化。
+ * @brief 字符串 ↔ 数值(pictor::infra::parse): 整数任意进制解析与格式化、浮点解析与格式化。
  *
  * - 解析跳过前导空白(同 Python int()/float()); 整数支持 2..36 进制;
  * - 解析失败返回空(std::nullopt), 不抛异常;
@@ -27,9 +27,9 @@
 #include <infra/string/detail/BasicString.hpp>
 #include <infra/string/detail/StringView.hpp>
 
-namespace infra{
+namespace pictor::infra{
 namespace parse{
-namespace parse_detail{
+namespace impl{
 inline int digitValueOf(char C) noexcept {
     if (C >= '0' && C <= '9') {
         return C - '0';
@@ -102,7 +102,7 @@ struct IntParser {
         return std::optional<std::uint64_t>(Value);
     }
 };
-} // namespace parse_detail
+} // namespace impl
 
 /**
  * @brief 解析有符号整数(跳过前导空白)
@@ -117,7 +117,7 @@ inline std::optional<std::int64_t> parseInt(StringView View, int Base = 10) {
         return std::nullopt;
     }
     bool Negative                             = false;
-    std::optional<std::uint64_t> Magnitude = parse_detail::IntParser<true>::parse(View, Base, &Negative);
+    std::optional<std::uint64_t> Magnitude = impl::IntParser<true>::parse(View, Base, &Negative);
     if (!Magnitude) {
         return std::nullopt;
     }
@@ -145,7 +145,7 @@ inline std::optional<std::uint64_t> parseUInt(StringView View, int Base = 10) {
         return std::nullopt;
     }
     bool Negative                         = false;
-    std::optional<std::uint64_t> Value = parse_detail::IntParser<false>::parse(View, Base, &Negative);
+    std::optional<std::uint64_t> Value = impl::IntParser<false>::parse(View, Base, &Negative);
     if (!Value || Negative) {
         return std::nullopt;
     }
@@ -199,7 +199,7 @@ inline void appendInt(BasicString<char> &Out, IntegerType Value, int Base = 10) 
     std::size_t Pos            = sizeof(Buffer);
     const std::uint32_t Base32 = static_cast<std::uint32_t>(Base);
     do {
-        Buffer[--Pos] = parse_detail::digitCharOf(static_cast<std::uint32_t>(Magnitude % Base32));
+        Buffer[--Pos] = impl::digitCharOf(static_cast<std::uint32_t>(Magnitude % Base32));
         Magnitude     = static_cast<UnsignedType>(Magnitude / Base32);
     }
     while (Magnitude != 0);
@@ -240,6 +240,6 @@ inline BasicString<char> toString(float Value) {
     return toString(static_cast<double>(Value));
 }
 } // namespace parse
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_PARSE_HPP

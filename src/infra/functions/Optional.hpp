@@ -1,9 +1,9 @@
 //
-// Optional.hpp — infra::Optional：C++23 std::optional 的完整等价实现
+// Optional.hpp — pictor::infra::Optional：C++23 std::optional 的完整等价实现
 //
 // 本文件完全自包含（仅依赖标准库头文件），可单独 #include 使用，无需任何
-// 项目内其他头文件。infra 其余代码统一使用 std::optional；本头文件保留
-// infra::Optional / nullopt / make_optional 等作为可独立使用的等价实现。
+// 项目内其他头文件。pictor::infra 其余代码统一使用 std::optional；本头文件保留
+// pictor::infra::Optional / nullopt / make_optional 等作为可独立使用的等价实现。
 //
 // API 与 C++23 标准 std::optional 完全一致 —— 类型成员、构造/赋值/观测、
 // 单子操作(transform / and_then / or_else)、全套比较运算符、swap、
@@ -33,7 +33,7 @@
 #  define INFRA_OPTIONAL_HAS_EXCEPTIONS 0
 #endif
 
-namespace infra {
+namespace pictor::infra {
 
 // --------------------------------------------------------------------------
 // nullopt_t / nullopt —— 空值标记(与 std::nullopt_t 同构: 显式私有标记构造,
@@ -59,7 +59,7 @@ public:
     [[nodiscard]] const char *what() const noexcept override { return "bad optional access"; }
 };
 
-namespace detail {
+namespace impl {
 
 // ---- 空值解引用的统一失败出口: 有异常抛 bad_optional_access, 无异常 terminate ----
 [[noreturn]] inline void throwBadOptionalAccessValue() {
@@ -126,36 +126,36 @@ struct OptionalStorage<Ty, true> {
     // 平凡析构: 不声明析构函数, 隐式析构即平凡。
 };
 
-} // namespace detail
+} // namespace impl
 
 // ========================================================================== //
 // Optional —— C++23 std::optional 的完整等价实现                              //
 // ========================================================================== //
 template <typename Ty>
-class Optional : private detail::OptionalStorage<Ty> {
+class Optional : private impl::OptionalStorage<Ty> {
     static_assert(!std::is_same_v<std::remove_cv_t<Ty>, nullopt_t>,
-                  "infra::Optional: 不能包装 nullopt_t");
+                  "pictor::infra::Optional: 不能包装 nullopt_t");
     static_assert(!std::is_same_v<std::remove_cv_t<Ty>, in_place_t>,
-                  "infra::Optional: 不能包装 in_place_t");
+                  "pictor::infra::Optional: 不能包装 in_place_t");
     static_assert(!std::is_reference_v<Ty>,
-                  "infra::Optional: 不支持引用类型");
+                  "pictor::infra::Optional: 不支持引用类型");
     static_assert(!std::is_array_v<Ty>,
-                  "infra::Optional: 不支持数组类型");
+                  "pictor::infra::Optional: 不支持数组类型");
 
 public:
     using value_type = Ty;
 
     // (1) 默认构造(空)
     constexpr Optional() noexcept
-        : detail::OptionalStorage<Ty>() {}
+        : impl::OptionalStorage<Ty>() {}
 
     // (2) 空值标记构造
     constexpr Optional(nullopt_t) noexcept
-        : detail::OptionalStorage<Ty>() {}
+        : impl::OptionalStorage<Ty>() {}
 
     // (3) 拷贝构造
     constexpr Optional(const Optional &Other)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         if (Other.HasValue) {
             construct(*Other);
             this->HasValue = true;
@@ -165,7 +165,7 @@ public:
     // (4) 移动构造(不重置源对象, 与标准一致: 源保持已置值、值为移出状态)
     constexpr Optional(Optional &&Other) noexcept(
         std::is_nothrow_move_constructible_v<Ty>)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         if (Other.HasValue) {
             construct(std::move(*Other));
             this->HasValue = true;
@@ -180,7 +180,7 @@ public:
                   !std::same_as<std::remove_cvref_t<U>, in_place_t> &&
                   std::constructible_from<Ty, U &&>)
     constexpr explicit(!std::is_convertible_v<U &&, Ty>) Optional(U &&Value)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         construct(std::forward<U>(Value));
         this->HasValue = true;
     }
@@ -190,7 +190,7 @@ public:
         requires (std::constructible_from<Ty, const U &>)
     constexpr explicit(!std::is_convertible_v<const U &, Ty>)
     Optional(const Optional<U> &Other)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         if (Other.has_value()) {
             construct(*Other);
             this->HasValue = true;
@@ -201,7 +201,7 @@ public:
         requires (std::constructible_from<Ty, U &&>)
     constexpr explicit(!std::is_convertible_v<U &&, Ty>)
     Optional(Optional<U> &&Other)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         if (Other.has_value()) {
             construct(std::move(*Other));
             this->HasValue = true;
@@ -212,7 +212,7 @@ public:
     template <typename... Args>
         requires (std::constructible_from<Ty, Args...>)
     constexpr explicit Optional(in_place_t, Args &&...Arguments)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         construct(std::forward<Args>(Arguments)...);
         this->HasValue = true;
     }
@@ -222,7 +222,7 @@ public:
         requires (std::constructible_from<Ty, std::initializer_list<U> &, Args...>)
     constexpr explicit Optional(
         in_place_t, std::initializer_list<U> List, Args &&...Arguments)
-        : detail::OptionalStorage<Ty>() {
+        : impl::OptionalStorage<Ty>() {
         construct(List, std::forward<Args>(Arguments)...);
         this->HasValue = true;
     }
@@ -390,22 +390,22 @@ public:
 
     constexpr Ty &value() & {
         if (!this->HasValue)
-            detail::throwBadOptionalAccessValue();
+            impl::throwBadOptionalAccessValue();
         return this->Value;
     }
     constexpr const Ty &value() const & {
         if (!this->HasValue)
-            detail::throwBadOptionalAccessValue();
+            impl::throwBadOptionalAccessValue();
         return this->Value;
     }
     constexpr Ty &&value() && {
         if (!this->HasValue)
-            detail::throwBadOptionalAccessValue();
+            impl::throwBadOptionalAccessValue();
         return std::move(this->Value);
     }
     constexpr const Ty &&value() const && {
         if (!this->HasValue)
-            detail::throwBadOptionalAccessValue();
+            impl::throwBadOptionalAccessValue();
         return std::move(this->Value);
     }
 
@@ -518,38 +518,38 @@ private:
 // ========================================================================== //
 // ---- optional 与 optional ----
 template <typename Ty, typename Uy>
-    requires detail::EqualityComparable<Ty, Uy>
+    requires impl::EqualityComparable<Ty, Uy>
 constexpr bool operator==(const Optional<Ty> &Lhs, const Optional<Uy> &Rhs) {
     return static_cast<bool>(Lhs) == static_cast<bool>(Rhs) &&
            (!static_cast<bool>(Lhs) || *Lhs == *Rhs);
 }
 
 template <typename Ty, typename Uy>
-    requires detail::EqualityComparable<Ty, Uy>
+    requires impl::EqualityComparable<Ty, Uy>
 constexpr bool operator!=(const Optional<Ty> &Lhs, const Optional<Uy> &Rhs) {
     return !(Lhs == Rhs);
 }
 
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Ty, Uy>
+    requires impl::LessComparable<Ty, Uy>
 constexpr bool operator<(const Optional<Ty> &Lhs, const Optional<Uy> &Rhs) {
     return static_cast<bool>(Rhs) && (!static_cast<bool>(Lhs) || *Lhs < *Rhs);
 }
 
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Uy, Ty>
+    requires impl::LessComparable<Uy, Ty>
 constexpr bool operator>(const Optional<Ty> &Lhs, const Optional<Uy> &Rhs) {
     return static_cast<bool>(Lhs) && (!static_cast<bool>(Rhs) || *Rhs < *Lhs);
 }
 
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Uy, Ty>
+    requires impl::LessComparable<Uy, Ty>
 constexpr bool operator<=(const Optional<Ty> &Lhs, const Optional<Uy> &Rhs) {
     return !(Rhs < Lhs);
 }
 
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Ty, Uy>
+    requires impl::LessComparable<Ty, Uy>
 constexpr bool operator>=(const Optional<Ty> &Lhs, const Optional<Uy> &Rhs) {
     return !(Lhs < Rhs);
 }
@@ -606,64 +606,64 @@ constexpr bool operator>=(nullopt_t, const Optional<Ty> &Rhs) noexcept {
 
 // ---- optional 与 T(双向) ----
 template <typename Ty, typename Uy>
-    requires detail::EqualityComparable<Ty, Uy>
+    requires impl::EqualityComparable<Ty, Uy>
 constexpr bool operator==(const Optional<Ty> &Lhs, const Uy &Rhs) {
     return static_cast<bool>(Lhs) && *Lhs == Rhs;
 }
 template <typename Ty, typename Uy>
-    requires detail::EqualityComparable<Uy, Ty>
+    requires impl::EqualityComparable<Uy, Ty>
 constexpr bool operator==(const Ty &Lhs, const Optional<Uy> &Rhs) {
     return static_cast<bool>(Rhs) && Lhs == *Rhs;
 }
 template <typename Ty, typename Uy>
-    requires detail::EqualityComparable<Ty, Uy>
+    requires impl::EqualityComparable<Ty, Uy>
 constexpr bool operator!=(const Optional<Ty> &Lhs, const Uy &Rhs) {
     return !(Lhs == Rhs);
 }
 template <typename Ty, typename Uy>
-    requires detail::EqualityComparable<Uy, Ty>
+    requires impl::EqualityComparable<Uy, Ty>
 constexpr bool operator!=(const Ty &Lhs, const Optional<Uy> &Rhs) {
     return !(Lhs == Rhs);
 }
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Ty, Uy>
+    requires impl::LessComparable<Ty, Uy>
 constexpr bool operator<(const Optional<Ty> &Lhs, const Uy &Rhs) {
     // 空 < 任何值(标准 [optional.comp_with_t]: !x 时为 true)
     return static_cast<bool>(Lhs) ? *Lhs < Rhs : true;
 }
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Ty, Uy>
+    requires impl::LessComparable<Ty, Uy>
 constexpr bool operator<(const Ty &Lhs, const Optional<Uy> &Rhs) {
     return static_cast<bool>(Rhs) ? Lhs < *Rhs : false;
 }
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Uy, Ty>
+    requires impl::LessComparable<Uy, Ty>
 constexpr bool operator>(const Optional<Ty> &Lhs, const Uy &Rhs) {
     return static_cast<bool>(Lhs) ? Rhs < *Lhs : false;
 }
 template <typename Ty, typename Uy>
-    requires detail::LessComparable<Uy, Ty>
+    requires impl::LessComparable<Uy, Ty>
 constexpr bool operator>(const Ty &Lhs, const Optional<Uy> &Rhs) {
     // 任何值 > 空(标准 [optional.comp_with_t]: !x 时为 true)
     return static_cast<bool>(Rhs) ? *Rhs < Lhs : true;
 }
 template <typename Ty, typename Uy>
-    requires detail::LessEqualComparable<Ty, Uy>
+    requires impl::LessEqualComparable<Ty, Uy>
 constexpr bool operator<=(const Optional<Ty> &Lhs, const Uy &Rhs) {
     return !static_cast<bool>(Lhs) || *Lhs <= Rhs;
 }
 template <typename Ty, typename Uy>
-    requires detail::LessEqualComparable<Ty, Uy>
+    requires impl::LessEqualComparable<Ty, Uy>
 constexpr bool operator<=(const Ty &Lhs, const Optional<Uy> &Rhs) {
     return static_cast<bool>(Rhs) ? Lhs <= *Rhs : false;
 }
 template <typename Ty, typename Uy>
-    requires detail::GreaterEqualComparable<Ty, Uy>
+    requires impl::GreaterEqualComparable<Ty, Uy>
 constexpr bool operator>=(const Optional<Ty> &Lhs, const Uy &Rhs) {
     return !static_cast<bool>(Lhs) || *Lhs >= Rhs;
 }
 template <typename Ty, typename Uy>
-    requires detail::GreaterEqualComparable<Ty, Uy>
+    requires impl::GreaterEqualComparable<Ty, Uy>
 constexpr bool operator>=(const Ty &Lhs, const Optional<Uy> &Rhs) {
     // 空 <= 任何值恒真(标准 [optional.comp_with_t]: !x 时为 true)
     return static_cast<bool>(Rhs) ? *Rhs >= Lhs : true;
@@ -702,7 +702,7 @@ using optional = Optional<Ty>;
 template <typename Ty>
 Optional(Ty) -> Optional<Ty>;
 
-} // namespace infra
+} // namespace pictor::infra
 
 // ========================================================================== //
 // std::hash 特化(与 C++17 标准一致: 空值哈希为固定值 0)                         //
@@ -710,9 +710,9 @@ Optional(Ty) -> Optional<Ty>;
 namespace std {
 
 template <typename Ty>
-struct hash<infra::Optional<Ty> > {
+struct hash<pictor::infra::Optional<Ty> > {
     using result_type = size_t;
-    using argument_type = infra::Optional<Ty>;
+    using argument_type = pictor::infra::Optional<Ty>;
 
     result_type operator()(const argument_type &Value) const
         noexcept(noexcept(std::hash<std::remove_const_t<Ty> >()(

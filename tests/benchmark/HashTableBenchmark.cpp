@@ -28,6 +28,8 @@
 #include <unordered_set>
 #include <vector>
 
+using namespace pictor::infra;
+
 namespace
 {
     // 规模与批量（全部取 2 的幂，旋转索引用掩码代替取模，摊薄计时框架开销）。

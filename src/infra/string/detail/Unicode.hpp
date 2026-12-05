@@ -18,7 +18,7 @@
 #include <cstdint>
 #include <span>
 
-namespace infra{
+namespace pictor::infra{
 namespace unicode{
 constexpr char32_t ReplacementCodePoint = 0xFFFD; // U+FFFD: 宽松解码的替换码点
 
@@ -517,6 +517,6 @@ inline int codepointsCompare(const CharTypeA *A,
     return 0;
 }
 } // namespace unicode
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_UNICODE_HPP

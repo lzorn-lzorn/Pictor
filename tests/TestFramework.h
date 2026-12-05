@@ -46,6 +46,14 @@ namespace PictorTest
         void (*Function)();
     };
 
+    /** @brief 返回对象自身的引用; 测试自赋值/自移动语义时, 用它触发同对象赋值
+     *  (此时编译器无从静态识别, 不再报 -Wself-assign-overloaded / -Wself-move)。 */
+    template <typename T>
+    T &selfRef(T &Value) noexcept
+    {
+        return Value;
+    }
+
     /** @brief 单条失败信息。 */
     struct Failure
     {

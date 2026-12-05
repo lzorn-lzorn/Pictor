@@ -13,7 +13,7 @@
 #include <infra/serde/SerdeTomlEngine.hpp>
 #include <infra/serde/SerdeIniEngine.hpp>
 
-namespace infra{
+namespace pictor::infra{
 inline SerdeEngine *getEngineFor(ESerdeBackend Backend) {
     static SerdeJsonEngine JsonEngine;
     static SerdeTomlEngine TomlEngine;
@@ -29,6 +29,6 @@ inline SerdeEngine *getEngineFor(ESerdeBackend Backend) {
             return nullptr;
     }
 }
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_SERDE_ENGINE_FACTORY_HPP

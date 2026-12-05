@@ -8,7 +8,7 @@
 
 namespace
 {
-    using namespace infra;
+    using namespace pictor::infra;
 
     struct CountingObserver
     {
@@ -99,7 +99,7 @@ namespace
         AllocatorConfig Invalid;
         Invalid.RefillBatchSize = 0;
         PICTOR_CHECK(!AllocatorFacade::configure(Invalid));
-        const auto& Engine = mem::MemoryAllocatorEngine::self();
+        const auto& Engine = impl::MemoryAllocatorEngine::self();
         const auto Original = Engine.getConfig().RefillBatchSize;
         PICTOR_CHECK_NE(Original, 0);
         auto Late = Engine.getConfig();
@@ -111,7 +111,7 @@ namespace
 #if INFRA_MEM_ENABLE_DEBUG_GUARDS && INFRA_MEM_ENABLE_UAF_DETECTION
     PICTOR_TEST_CASE(MemoryContractGuardedUnsizedFreeUsesQuarantine)
     {
-        auto& Engine = mem::MemoryAllocatorEngine::self();
+        auto& Engine = impl::MemoryAllocatorEngine::self();
         struct DiagnosticObserver
         {
             unsigned Issues = 0;
@@ -143,7 +143,7 @@ namespace
 
     PICTOR_TEST_CASE(MemoryContractVirtualRangesAndAccounting)
     {
-        using VM = mem::VirtualMemory;
+        using VM = impl::VirtualMemory;
         const auto Page = VM::getSystemPageSize();
         const auto Before = VM::getStatistics();
         auto Region = VM::reserve(3 * Page, false);

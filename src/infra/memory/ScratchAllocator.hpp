@@ -32,7 +32,7 @@
 
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 
 /**
  * @brief 预留的 scratch 溢出资源域(打 tag 用, 供 MemoryTracker 按域统计).
@@ -157,6 +157,6 @@ public:
     [[nodiscard]] static ScratchStats getStats() noexcept;
 };
 
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_SCRATCHALLOCATOR_HPP

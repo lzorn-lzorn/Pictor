@@ -133,10 +133,10 @@ Tree.getLowerBound(2);
 IntrusiveRBTree<Entity> A;
 
 // 不维护 size：对象更小，size() O(n)
-IntrusiveRBTree<Entity, std::less<>, rbtree_detail::Identity, false> B;
+IntrusiveRBTree<Entity, std::less<>, pictor::infra::impl::Identity, false> B;
 ```
 
-> `rbtree_detail::Identity` 是默认的「键 == 值」提取器；因模板参数按位置传递，
+> `pictor::infra::impl::Identity` 是默认的「键 == 值」提取器；因模板参数按位置传递，
 > 指定第 4 个参数时需同时写出第 3 个。
 
 ---
@@ -175,7 +175,7 @@ IntrusiveRBTree<Entity, Descending> Tree;   // 降序
 | 比较 | `==`、`!=`、`<`、`<=`、`>`、`>=`（`==` 用排序等价关系，仅要求 `operator<`） |
 | 调试 | `validate()` |
 
-模板参数：`IntrusiveRBTree<T, CompareCallable = std::less<>, KeyOfValue = rbtree_detail::Identity, ConstantTimeSize = true>`。
+模板参数：`IntrusiveRBTree<T, CompareCallable = std::less<>, KeyOfValue = pictor::infra::impl::Identity, ConstantTimeSize = true>`。
 
 类型别名：`value_type/key_type/size_type/difference_type/reference/pointer/iterator/const_iterator/reverse_iterator/key_compare/value_compare`。
 

@@ -16,7 +16,7 @@
 
 #include "infra/common/Common.hpp"
 
-namespace infra
+namespace pictor::infra
 {
 constexpr inline bool isPowerOf2(size_t N)
 {

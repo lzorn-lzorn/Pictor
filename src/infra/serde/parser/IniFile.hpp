@@ -15,6 +15,8 @@
 
 #include "infra/serde/parser/Ini.hpp"
 
+namespace pictor::infra{
+
 /**
  * @brief 把文件完整读入内存字符串。
  * @return 文件内容(已剥离 UTF-8 BOM); 打开/读取失败返回 IniError。
@@ -74,5 +76,7 @@ private:
  * @return 文件视图; 失败返回 IniError。空文件返回空视图(valid() == true)。
  */
 [[nodiscard]] std::expected<IniMappedFile, IniError> mapIniFile(std::string_view FilePath);
+
+} // namespace pictor::infra
 
 #endif //HELLOVULKAN_INI_FILE_H

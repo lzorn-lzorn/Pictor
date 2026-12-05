@@ -17,7 +17,7 @@
 #include <sstream>
 #include <infra/serde/detail/vendor/toml.hpp>
 
-namespace infra{
+namespace pictor::infra{
 // ========================= TOML 后端 =========================
 class SerdeTomlEngine : public SerdeEngine {
 public:
@@ -151,6 +151,6 @@ private:
         return SerdeADT{std::move(Obj)};
     }
 };
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_SERDE_TOML_ENGINE_HPP

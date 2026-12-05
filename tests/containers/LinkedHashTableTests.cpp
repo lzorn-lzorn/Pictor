@@ -33,6 +33,8 @@
 #include <utility>
 #include <vector>
 
+using namespace pictor::infra;
+
 namespace
 {
     // 按迭代顺序收集键（可读诊断用）。
@@ -537,8 +539,8 @@ PICTOR_TEST_CASE(LinkedHashTable_CopyIsDeepAndIndependent)
     PICTOR_CHECK_EQ(collectKeys(Assigned), "1,2,3,4,5");
     PICTOR_CHECK_EQ(Assigned.size(), 5u);
 
-    // 自赋值。
-    Assigned = Assigned;
+    // 自赋值（经 selfRef 触发同对象赋值，绕开编译器自赋值告警）。
+    Assigned = PictorTest::selfRef(Assigned);
     PICTOR_CHECK_EQ(collectKeys(Assigned), "1,2,3,4,5");
 }
 
@@ -573,8 +575,8 @@ PICTOR_TEST_CASE(LinkedHashTable_MoveLeavesSourceValidAndEmpty)
     PICTOR_CHECK_EQ(collectKeys(Assigned), "1,2,3,4,5");
     PICTOR_CHECK(Moved.empty());
 
-    // 自移动赋值。
-    Assigned = std::move(Assigned);
+    // 自移动赋值（经 selfRef 触发同对象移动赋值，绕开自移动告警）。
+    Assigned = std::move(PictorTest::selfRef(Assigned));
     PICTOR_CHECK_EQ(collectKeys(Assigned), "1,2,3,4,5");
 }
 

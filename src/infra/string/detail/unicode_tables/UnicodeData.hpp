@@ -7,7 +7,7 @@
 
 /**
  * @file UnicodeData.hpp
- * @brief Unicode 重表访问器(infra::unicode::unicode_data)——生成文件, 勿手改。
+ * @brief Unicode 重表访问器(pictor::infra::unicode::unicode_data)——生成文件, 勿手改。
  *
  * 数据源: Unicode 15.1.0 UCD(UnicodeData.txt / CaseFolding.txt /
  * SpecialCasing.txt / DerivedCoreProperties.txt / CompositionExclusions.txt),
@@ -19,9 +19,9 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace infra {
+namespace pictor::infra {
 namespace unicode {
-namespace unicode_data {
+namespace impl {
 
 /** @brief 数据所基于的 Unicode 版本 */
 constexpr char UnicodeVersion[] = "15.1.0";
@@ -68,8 +68,8 @@ bool isAssigned(char32_t CodePoint) noexcept;
 const SpecialCaseEntry *specialCaseEntries() noexcept;
 std::size_t specialCaseEntryCount() noexcept;
 
-} // namespace unicode_data
+} // namespace impl
 } // namespace unicode
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_UNICODEDATA_HPP

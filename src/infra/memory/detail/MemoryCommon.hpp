@@ -118,7 +118,7 @@ inline constexpr uint16_t InvalidSizeClass  = std::numeric_limits<uint16_t>::max
 // 直接失败), 因此超出上限的请求按 value_too_large 拒绝.
 inline constexpr size_t MaxSupportedAlignment = 1024 * 1024;
 
-namespace infra{
+namespace pictor::infra{
 inline constexpr uint64_t SmallRegionReserveBytes            = 64 * 1024 * 1024;
 inline constexpr uint64_t PageAllocatorMaxShardCount         = 64; // 页分配器分片上限
 inline constexpr size_t   PageAllocatorMinShardCount         = 8; // 页分配器分片最小值
@@ -166,8 +166,8 @@ struct AllocatorConfig {
     // ---- 元数据预算(P5 接线; 经引擎 configure 传播到 MetadataBudget) ----
     // 核心/监控元数据硬预算; 监控侧软上限(存活映射 count-only 阈值、
     // 问题上限)由 MemoryTracker 以原子配置项维护(见 MemoryVisibility.hpp).
-    size_t   MetadataCoreBudgetBytes     = mem::MetadataBudgetDefaultCoreBudgetBytes;
-    size_t   MetadataObserverBudgetBytes = mem::MetadataBudgetDefaultObserverBudgetBytes;
+    size_t   MetadataCoreBudgetBytes     = impl::MetadataBudgetDefaultCoreBudgetBytes;
+    size_t   MetadataObserverBudgetBytes = impl::MetadataBudgetDefaultObserverBudgetBytes;
     bool     MetadataBudgetEnforced      = true; // false = AccountingOnly(行为与旧版一致)
 };
 
@@ -618,7 +618,7 @@ struct AllocatorRuntimeStatsSnapshot {
     size_t RegionIndexPoolExhaustionWarningCount = 0;
 
     // P5: 元数据预算统计(与游戏内存严格分账).
-    mem::MetadataBudgetStats MetadataBudget{};
+    impl::MetadataBudgetStats MetadataBudget{};
 };
 
 // ---- 堆一致性校验(H2) ---------------------------------------------------------
@@ -691,7 +691,7 @@ struct ObserverEntry {
  * @note 与 MetadataAllocator 同构(is_always_equal + 显式 rebind), 差别仅
  *       在于 acquire/release 全程持 EventEmitScope 抑制嵌套广播.
  */
-template<typename Ty, mem::EMetadataCategory Category>
+template<typename Ty, impl::EMetadataCategory Category>
 class ObserverAllocator {
 public:
     using value_type = Ty;
@@ -716,7 +716,7 @@ public:
 
         const size_t    Bytes     = (Count == 0 ? 1 : Count) * sizeof(Ty);
         EventEmitScope  Suppress; // 护栏: 本分配及其嵌套分配不进事件总线
-        void *          Ptr       = mem::MetadataBudget::self().acquire(Category, Bytes, alignof(Ty));
+        void *          Ptr       = impl::MetadataBudget::self().acquire(Category, Bytes, alignof(Ty));
         if (!Ptr) {
             throwBadAllocException();
         }
@@ -725,7 +725,7 @@ public:
 
     void deallocate(Ty *Ptr, const size_t Count) noexcept {
         EventEmitScope Suppress;
-        mem::MetadataBudget::self().release(Category, Ptr, (Count == 0 ? 1 : Count) * sizeof(Ty));
+        impl::MetadataBudget::self().release(Category, Ptr, (Count == 0 ? 1 : Count) * sizeof(Ty));
     }
 
     template<typename Other>
@@ -861,8 +861,8 @@ public:
     }
 
 private:
-    using EntryAllocator   = ObserverAllocator<ObserverEntry, mem::EMetadataCategory::EventBus>;
-    using EntriesAllocator = ObserverAllocator<std::shared_ptr<ObserverEntry>, mem::EMetadataCategory::EventBus>;
+    using EntryAllocator   = ObserverAllocator<ObserverEntry, impl::EMetadataCategory::EventBus>;
+    using EntriesAllocator = ObserverAllocator<std::shared_ptr<ObserverEntry>, impl::EMetadataCategory::EventBus>;
     using Entries          = std::vector<std::shared_ptr<ObserverEntry>, EntriesAllocator>;
     mutable std::condition_variable Drained;
     mutable std::mutex                                               SnapshotMutex;

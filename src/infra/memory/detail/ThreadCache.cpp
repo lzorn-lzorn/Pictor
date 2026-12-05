@@ -7,7 +7,7 @@
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 thread_local ThreadCacheRegistry::ThreadLocalSlot ThreadCacheRegistry::Slot = {};
 
 void ThreadCacheRegistry::ensureLinked() noexcept {
@@ -18,7 +18,7 @@ ThreadCacheRegistry::ThreadLocalSlot::~ThreadLocalSlot() {
     recycleCurrentCache();
 }
 
-ThreadCache::ThreadCache(infra::mem::CentralPool &CentralPool, const AllocatorConfig &Config)
+ThreadCache::ThreadCache(pictor::infra::impl::CentralPool &CentralPool, const AllocatorConfig &Config)
     : CentralPool(&CentralPool)
   , MaxBytes(Config.ThreadCacheMaxBytes)
   , DeferredBudgetBytes(std::max<size_t>(

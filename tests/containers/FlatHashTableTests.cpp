@@ -36,6 +36,8 @@
 #include <utility>
 #include <vector>
 
+using namespace pictor::infra;
+
 namespace
 {
     template <typename Map>
@@ -467,8 +469,8 @@ PICTOR_TEST_CASE(FlatHashTable_CopyIsDeepAndIndependent)
     PICTOR_CHECK_EQ(Assigned.size(), 100u);
     PICTOR_CHECK_EQ(sortedKeyVector(Assigned), sortedKeyVector(Map_));
 
-    // 自赋值是空操作。
-    Assigned = Assigned;
+    // 自赋值是空操作（经 selfRef 触发同对象赋值，绕开编译器自赋值告警）。
+    Assigned = PictorTest::selfRef(Assigned);
     PICTOR_CHECK_EQ(Assigned.size(), 100u);
     PICTOR_CHECK_EQ(sortedKeyVector(Assigned), sortedKeyVector(Map_));
 }
@@ -506,8 +508,8 @@ PICTOR_TEST_CASE(FlatHashTable_MoveLeavesSourceValidAndEmpty)
     PICTOR_CHECK(Moved.empty());
     PICTOR_CHECK(Assigned.contains(0) && Assigned.contains(99));
 
-    // 自移动赋值是空操作。
-    Assigned = std::move(Assigned);
+    // 自移动赋值是空操作（经 selfRef 触发同对象移动赋值，绕开自移动告警）。
+    Assigned = std::move(PictorTest::selfRef(Assigned));
     PICTOR_CHECK_EQ(Assigned.size(), 100u);
     PICTOR_CHECK(Assigned.contains(99));
 }

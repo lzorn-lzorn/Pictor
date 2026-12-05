@@ -13,7 +13,7 @@
 #include <memory>
 #include <new>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 
 #if INFRA_MEM_OVERRIDE_GLOBAL_NEW
 void EnsureStandardNewDeleteLinked();
@@ -1784,4 +1784,4 @@ HeapIntegrityReport MemoryAllocatorEngine::checkHeapIntegrity(const HeapCheckMod
     return Report;
 }
 
-} // namespace infra::mem
+} // namespace pictor::infra::impl

@@ -38,7 +38,7 @@
 #include <infra/string/detail/Hashing.hpp>
 #include <infra/string/detail/InternedString.hpp>
 
-namespace infra{
+namespace pictor::infra{
 /**
  * @brief 全局驻留表(非可拷贝; 引擎通常持有单个全局实例)
  */
@@ -80,7 +80,7 @@ public:
         std::lock_guard<std::mutex> Lock(Sh.Mutex);
         Entry *Found = findEntryLocked(Sh, Hash, View);
         if (Found) {
-            return std::optional<InternedString>(string_detail::makeInternedString(Found->Slot, Generation));
+            return std::optional<InternedString>(impl::makeInternedString(Found->Slot, Generation));
         }
         // 未命中 → 槽位分配 + 条目单块分配
         Entry *NewEntry    = nullptr;
@@ -100,7 +100,7 @@ public:
         }
         NewEntry->Next = Sh.Heads[Hash];
         Sh.Heads[Hash] = NewEntry;
-        return std::optional<InternedString>(string_detail::makeInternedString(Slot, Generation));
+        return std::optional<InternedString>(impl::makeInternedString(Slot, Generation));
     }
 
     /**
@@ -116,7 +116,7 @@ public:
         if (!Found) {
             return std::nullopt;
         }
-        return std::optional<InternedString>(string_detail::makeInternedString(Found->Slot, Generation));
+        return std::optional<InternedString>(impl::makeInternedString(Found->Slot, Generation));
     }
 
     /**
@@ -364,6 +364,6 @@ inline InternTable &getGlobalInternTable() {
     static InternTable GGlobalInternTable;
     return GGlobalInternTable;
 }
-} // namespace infra
+} // namespace pictor::infra
 
 #endif //PICTOR_INFRA_INTERNTABLE_HPP

@@ -6,7 +6,7 @@
 
 namespace
 {
-    using namespace infra;
+    using namespace pictor::infra;
 
     PICTOR_TEST_CASE(ScratchAllocatorBumpAndAlignment)
     {

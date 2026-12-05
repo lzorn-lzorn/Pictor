@@ -9,8 +9,8 @@
 #include <infra/memory/detail/FreeList.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
 
-namespace infra::mem{
-CentralPool::CentralPool(infra::mem::PageAllocator &InPageAllocator, const size_t InEmptySpanRetainBytes)
+namespace pictor::infra::impl{
+CentralPool::CentralPool(pictor::infra::impl::PageAllocator &InPageAllocator, const size_t InEmptySpanRetainBytes)
     : PageAllocator(&InPageAllocator),
       PageSize(InPageAllocator.getPageSize()),
       ActiveBucketShardCount(determineBucketShardCount()),

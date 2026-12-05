@@ -26,7 +26,7 @@ inline constexpr bool GHasExceptionsFeature = false;
 //   有异常时等价于 try / catch(const std::exception &) / catch(...) / throw;
 //   无异常时 try 体照常执行(if (true)), catch 体成为死代码(if (false) 且仍参与
 //   编译, 因此 catch 体内对异常变量的引用依然合法), rethrow 退化为 terminate。
-// 与 nlohmann::json / toml++ 两处 vendor 库的做法一致, 供 infra 自身使用。
+// 与 nlohmann::json / toml++ 两处 vendor 库的做法一致, 供 pictor::infra 自身使用。
 // ---------------------------------------------------------------------------
 #if HAS_EXCEPTIONS
 #  define PICTOR_TRY try
@@ -40,7 +40,7 @@ inline constexpr bool GHasExceptionsFeature = false;
 #  define PICTOR_RETHROW std::terminate()
 #endif
 
-namespace global_exception_inner_detail {
+namespace pictor::infra::impl {
 
 template <typename Exception, typename... Args>
 [[noreturn]] inline void throwFormatted(
@@ -57,7 +57,7 @@ template <typename Exception, typename... Args>
 #endif
 }
 
-} // namespace global_exception_inner_detail
+} // namespace pictor::infra::impl
 
 
 // ---------------------------------------------------------------------------
@@ -92,22 +92,22 @@ tryAllocate(AllocatorT &Alloc, typename std::allocator_traits<AllocatorT>::size_
 //   无异常时 std::terminate() —— 关闭异常同样保证安全, 绝不静默破坏不变量。
 // ---------------------------------------------------------------------------
 [[noreturn]] inline void throwOverFlowException(const char *Msg = "std::overflow_error", std::source_location Loc = std::source_location::current()) {
-    global_exception_inner_detail::throwFormatted<std::overflow_error>(Loc, "{}", Msg);
+    pictor::infra::impl::throwFormatted<std::overflow_error>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwOutOfRangeException(const char *Msg = "std::out_of_range", std::source_location Loc = std::source_location::current()) {
-    global_exception_inner_detail::throwFormatted<std::out_of_range>(Loc, "{}", Msg);
+    pictor::infra::impl::throwFormatted<std::out_of_range>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwInvalidArgumentException(const char *Msg = "std::invalid_argument", std::source_location Loc = std::source_location::current()) {
-    global_exception_inner_detail::throwFormatted<std::invalid_argument>(Loc, "{}", Msg);
+    pictor::infra::impl::throwFormatted<std::invalid_argument>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwLengthErrorException(const char *Msg = "std::length_error", std::source_location Loc = std::source_location::current()) {
-    global_exception_inner_detail::throwFormatted<std::length_error>(Loc, "{}", Msg);
+    pictor::infra::impl::throwFormatted<std::length_error>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwLogicErrorException(const char *Msg = "std::logic_error", std::source_location Loc = std::source_location::current()) {
-    global_exception_inner_detail::throwFormatted<std::logic_error>(Loc, "{}", Msg);
+    pictor::infra::impl::throwFormatted<std::logic_error>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwRuntimeErrorException(const char *Msg = "std::runtime_error", std::source_location Loc = std::source_location::current()) {
-    global_exception_inner_detail::throwFormatted<std::runtime_error>(Loc, "{}", Msg);
+    pictor::infra::impl::throwFormatted<std::runtime_error>(Loc, "{}", Msg);
 }
 
 // ---- modern：format_string，编译期校验 ----
@@ -118,37 +118,37 @@ tryAllocate(AllocatorT &Alloc, typename std::allocator_traits<AllocatorT>::size_
 template <typename... Args>
 [[noreturn]] inline void throwOverFlowException(
         std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    global_exception_inner_detail::throwFormatted<std::overflow_error>(
+    pictor::infra::impl::throwFormatted<std::overflow_error>(
         std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwOutOfRangeException(
         std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    global_exception_inner_detail::throwFormatted<std::out_of_range>(
+    pictor::infra::impl::throwFormatted<std::out_of_range>(
         std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwInvalidArgumentException(
         std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    global_exception_inner_detail::throwFormatted<std::invalid_argument>(
+    pictor::infra::impl::throwFormatted<std::invalid_argument>(
         std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwLengthErrorException(
         std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    global_exception_inner_detail::throwFormatted<std::length_error>(
+    pictor::infra::impl::throwFormatted<std::length_error>(
         std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwLogicErrorException(
         std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    global_exception_inner_detail::throwFormatted<std::logic_error>(
+    pictor::infra::impl::throwFormatted<std::logic_error>(
         std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwRuntimeErrorException(
         std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    global_exception_inner_detail::throwFormatted<std::runtime_error>(
+    pictor::infra::impl::throwFormatted<std::runtime_error>(
         std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
 }
 

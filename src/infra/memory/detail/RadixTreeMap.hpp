@@ -57,7 +57,7 @@
 #include <array>
 
 
-namespace infra::mem
+namespace pictor::infra::impl
 {
 
 template <

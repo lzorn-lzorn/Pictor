@@ -2,7 +2,7 @@
 // ScratchAllocator.hpp — 帧分配器内部结构(detail).
 //
 // 本头文件仅被 ScratchAllocator.cpp 包含; 对外公开入口见
-// infra/memory/ScratchAllocator.hpp (infra::ScratchAllocator).
+// infra/memory/ScratchAllocator.hpp (pictor::infra::ScratchAllocator).
 //
 
 #ifndef PICTOR_SCRATCHALLOCATOR_DETAIL_HPP
@@ -13,7 +13,7 @@
 
 #include <infra/memory/detail/VirtualMemory.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 
 /** @brief 溢出块 tag 魔数(防御/诊断). */
 inline constexpr uint16_t ScratchOverflowMagic = 0x5CA7; // "SCAT"
@@ -73,6 +73,6 @@ struct ScratchThreadState {
 /** @brief 当前线程 TLS 状态(定义于 ScratchAllocator.cpp). */
 [[nodiscard]] ScratchThreadState &scratchTls() noexcept;
 
-} // namespace infra::mem
+} // namespace pictor::infra::impl
 
 #endif //PICTOR_SCRATCHALLOCATOR_DETAIL_HPP

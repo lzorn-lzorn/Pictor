@@ -23,22 +23,22 @@
 #include <mutex>
 #include <new>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 
 ScratchThreadState &scratchTls() noexcept {
     static thread_local ScratchThreadState State{};
     return State;
 }
 
-} // namespace infra::mem
+} // namespace pictor::infra::impl
 
-namespace infra{
+namespace pictor::infra{
 
-using mem::PageSpan;
-using mem::ScratchFrame;
-using mem::ScratchOverflowBlock;
-using mem::ScratchSlab;
-using mem::ScratchThreadState;
+using impl::PageSpan;
+using impl::ScratchFrame;
+using impl::ScratchOverflowBlock;
+using impl::ScratchSlab;
+using impl::ScratchThreadState;
 
 namespace {
 
@@ -81,10 +81,6 @@ void scratchEnsureReady() noexcept {
 
 // ---------------- 指针 / 辅助 ----------------
 
-std::byte *scratchAlignPtr(std::byte *Ptr, const size_t Alignment) noexcept {
-    return reinterpret_cast<std::byte *>(alignup(reinterpret_cast<uintptr_t>(Ptr), Alignment));
-}
-
 size_t scratchCountSlabs(const ScratchSlab *Head) noexcept {
     size_t Count = 0;
     while (Head) {
@@ -105,7 +101,7 @@ void scratchRecomputeUsedBytes(ScratchFrame &Frame) noexcept {
 // ---------------- slab 对象池(空闲池, 跨帧复用) ----------------
 
 ScratchSlab *scratchAllocSlabObject() noexcept {
-    void *Memory = mem::BootstrapArena::self().allocate(sizeof(ScratchSlab), alignof(ScratchSlab));
+    void *Memory = impl::BootstrapArena::self().allocate(sizeof(ScratchSlab), alignof(ScratchSlab));
     if (!Memory) {
         return nullptr;
     }
@@ -275,7 +271,7 @@ uint32_t ScratchAllocator::getCurrentFrame() noexcept {
 
 void ScratchAllocator::swap() noexcept {
     scratchEnsureReady();
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
     State.Active = static_cast<uint8_t>(1 - State.Active);
     State.Dirty = false;
 }
@@ -286,7 +282,7 @@ void ScratchAllocator::beginFrame(const uint32_t Frame) noexcept {
 }
 
 void ScratchAllocator::reset() noexcept {
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
     ScratchFrame &Frame = State.Frames[1 - State.Active];
 
     ScratchSlab *Slab = Frame.SlabsHead;
@@ -322,7 +318,7 @@ void *ScratchAllocator::allocate(const size_t Size, const size_t Alignment) {
         throwBadAllocException();
     }
 
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
     const ScratchAllocatorConfig &Config = getConfig();
 
     ScratchFrame &Frame = State.Frames[State.Active];
@@ -334,8 +330,8 @@ void *ScratchAllocator::allocate(const size_t Size, const size_t Alignment) {
         return scratchAllocateOverflow(Frame, Size, Alignment);
     }
 
-    // B8/B10 修复: 用整数地址运算对齐并校验容量, 避免 scratchAlignPtr 把指针
-    // 推到 slab 末尾之外(Ptr+Size 越界 UB); UsedBytes 按实际 bump 消耗(含 padding)
+    // B8/B10 修复: 用整数地址运算对齐并校验容量(不先把指针对齐再比对), 避免把
+    // 指针推到 slab 末尾之外(Ptr+Size 越界 UB); UsedBytes 按实际 bump 消耗(含 padding)
     // 记账, 与 release(mark) 的 scratchRecomputeUsedBytes 口径一致.
     ScratchSlab *Cur      = Frame.SlabsTail;
     std::byte   *Aligned  = nullptr;
@@ -377,7 +373,7 @@ void *ScratchAllocator::allocateZeroed(const size_t Size, const size_t Alignment
 
 ScratchAllocator::Mark ScratchAllocator::mark() noexcept {
     scratchEnsureReady();
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
     ScratchFrame &Frame = State.Frames[State.Active];
 
     Mark Result;
@@ -390,7 +386,7 @@ ScratchAllocator::Mark ScratchAllocator::mark() noexcept {
 }
 
 void ScratchAllocator::release(const Mark &MarkHandle) noexcept {
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
     const uint32_t Frame = scratchFrameId().load(std::memory_order_relaxed);
 
     if (MarkHandle.FrameId != Frame || MarkHandle.Active != State.Active) {
@@ -437,7 +433,7 @@ void ScratchAllocator::release(const Mark &MarkHandle) noexcept {
 }
 
 void ScratchAllocator::onThreadExit() noexcept {
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
 
     for (int Index = 0; Index < 2; ++Index) {
         ScratchFrame &Frame = State.Frames[Index];
@@ -480,7 +476,7 @@ void ScratchAllocator::onThreadExit() noexcept {
 }
 
 ScratchStats ScratchAllocator::getStats() noexcept {
-    ScratchThreadState &State = mem::scratchTls();
+    ScratchThreadState &State = impl::scratchTls();
     const ScratchFrame &Frame = State.Frames[State.Active];
 
     ScratchStats Stats;
@@ -497,4 +493,4 @@ ScratchStats ScratchAllocator::getStats() noexcept {
     return Stats;
 }
 
-} // namespace infra
+} // namespace pictor::infra

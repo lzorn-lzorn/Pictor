@@ -24,7 +24,7 @@
 
 #include <infra/memory/MemoryAllocator.hpp>
 
-namespace infra {
+namespace pictor::infra {
 
 template<typename T>
 class EncodedPtr {
@@ -131,6 +131,6 @@ void releaseEncoded(EncodedPtr<T> &Ptr, const size_t Count = 1) {
     EncodedPtrFactory::releaseArray<T>(Ptr, Count);
 }
 
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // PICTOR_ENCODEDPTR_HPP

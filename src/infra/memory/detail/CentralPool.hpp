@@ -25,7 +25,7 @@
 #include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/memory/detail/FreeList.hpp>
 
-namespace infra::mem
+namespace pictor::infra::impl
 {
 inline constexpr std::array<uint32_t, 56> SizeClasses = {
     8, 16, 24, 32, 40, 48, 56, 64,
@@ -470,7 +470,7 @@ private:
 
 };
 
-} // namespace infra::mem
+} // namespace pictor::infra::impl
 
 
 #endif //INFRA__CENTRALPOOL_H

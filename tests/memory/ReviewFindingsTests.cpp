@@ -19,9 +19,9 @@
 #include <limits>
 #include <sstream>
 
-using namespace infra;
-using mem::EMetadataCategory;
-using mem::MetadataBudget;
+using namespace pictor::infra;
+using impl::EMetadataCategory;
+using impl::MetadataBudget;
 
 namespace
 {
@@ -42,9 +42,9 @@ PICTOR_TEST_CASE(MetadataBudgetAcquireChunkAccountingSymmetry)
     MetadataBudget& Budget = MetadataBudget::self();
     const size_t    Baseline     = Budget.getUsed(EMetadataCategory::ReportScratch);
     const size_t    BulkBaseline = Budget.getBulkChunkCount(EMetadataCategory::ReportScratch);
-    const size_t    PageSize     = mem::VirtualMemory::getSystemPageSize();
+    const size_t    PageSize     = impl::VirtualMemory::getSystemPageSize();
 
-    const mem::MetadataChunk Chunk = Budget.acquireChunk(
+    const impl::MetadataChunk Chunk = Budget.acquireChunk(
         EMetadataCategory::ReportScratch, /*Bytes=*/100, /*Align=*/16);
     PICTOR_CHECK(Chunk.isValid());
     if (!Chunk.isValid())

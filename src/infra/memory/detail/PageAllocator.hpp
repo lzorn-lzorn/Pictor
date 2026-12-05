@@ -7,7 +7,7 @@
 #include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/memory/detail/RadixTreeMap.hpp>
 
-namespace infra::mem{
+namespace pictor::infra::impl{
 /**
  * @brief 页分配器：从 VirtualMemory 切出连续的 PageSpan，并按线程哈希分片。
  * @note 每个 shard 独立维护 Region 链表, RegionIndex 与 FreeSpanCache，降低页级竞争。

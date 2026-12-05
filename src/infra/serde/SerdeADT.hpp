@@ -26,7 +26,7 @@
 
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 
 // ============================================================================ //
 // 基础类型                                                                      //
@@ -298,6 +298,6 @@ private:
     }
 };
 
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_SERDE_ADT_HPP

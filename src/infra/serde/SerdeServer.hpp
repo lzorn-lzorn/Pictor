@@ -25,7 +25,7 @@
 #include <infra/serde/SerdeEngineFactory.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace infra{
+namespace pictor::infra{
 
 // ========================= 序列化的目标文件（文件的抽象） =========================
 class SerdeUnit {
@@ -246,6 +246,6 @@ private:
     std::filesystem::path Root;
 };
 
-} // namespace infra
+} // namespace pictor::infra
 
 #endif // INFRA_SERDE_SERVER_HPP
