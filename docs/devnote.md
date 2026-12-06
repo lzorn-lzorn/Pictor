@@ -47,7 +47,7 @@ enum class EState {
 ### 函数, 成员函数, lambda
 函数, 成员函数, lambda 使用小驼峰且动词, 介词, 动词短语开头, 表示动作.
 常见的情况:
-- 表示获取语义可以使用 get 开头
+- 表示获取语义可以使用 get 开头, 如果可以使用一个名词则可以省略函数名, 例如 `std::string name()` 此时 get- 可以省略
 - 表示执行语义使用 do 开头, 例如返回 `void` 或者 C 风格将返回值存入参数中的情况
 - 表示谓词使用一般疑问词开头, 例如返回 `bool`, 或是 `std::optional` 的函数, 不完全如此, 主要参考语义
 - 表示转换语义可以使用 as 开头
@@ -115,7 +115,10 @@ void doForeach(ContainerType Container) noexcept
 
 **主名称空间::系统名称空间::内部模块名称空间**
 
-引擎的根命名空间为 `pictor::`, 所有组件均以
+引擎的根命名空间为 `pictor::`, 所有组件均以其开头, 例如: infra 下的组件的 namespace 为 `pictor::infra`
+
+runtime 下由于会频繁地和开发者交互, 所以对于 runtime 下的模块, 往往直接以 `pictor::` 作为其 namespace
+所有内部是实现的名称空间统一使用 `pictor::impl::`
 
 ## 目录
 目录统一使用全小写的下划线来命名, 因为有的文件系统是不区别大小写的, 统一使用小写来防止不必

@@ -12,8 +12,8 @@ namespace {
 
 // 查找:返回下标,不存在返回 -1。须在持有锁时调用。
 template <class BusVec>
-long findByName(BusVec& Buses, std::string_view BusName) noexcept {
-    for (long I = 0; I < static_cast<long>(Buses.size()); ++I) {
+int64_t findByName(BusVec& Buses, std::string_view BusName) noexcept {
+    for (int64_t I = 0; I < static_cast<int64_t>(Buses.size()); ++I) {
         if (Buses[static_cast<size_t>(I)] && Buses[static_cast<size_t>(I)]->name() == BusName) {
             return I;
         }
@@ -25,7 +25,7 @@ long findByName(BusVec& Buses, std::string_view BusName) noexcept {
 template <class Bus, class BusVec>
 Bus& getOrCreate(BusVec& Buses, std::string_view BusName, std::mutex& Mutex) noexcept {
     std::lock_guard Lock(Mutex);
-    const long Idx = findByName(Buses, BusName);
+    const int64_t Idx = findByName(Buses, BusName);
     if (Idx >= 0) {
         return *Buses[static_cast<size_t>(Idx)];
     }
@@ -34,24 +34,26 @@ Bus& getOrCreate(BusVec& Buses, std::string_view BusName, std::mutex& Mutex) noe
 }
 
 template <class BusVec>
-void unregister(BusVec& Buses, std::string_view BusName, std::mutex& Mutex) noexcept {
+bool unregister(BusVec& Buses, std::string_view BusName, std::mutex& Mutex) noexcept {
     std::lock_guard Lock(Mutex);
-    const long Idx = findByName(Buses, BusName);
+    const int64_t Idx = findByName(Buses, BusName);
     if (Idx >= 0) {
         // 契约:该总线全部 SubscriptionHandle 必须先于 unregister 析构;
         // 在此处释放总线内存(残留事件负载由总线析构清理)。
         Buses.erase(Buses.begin() + Idx);
+        return true;
     }
+    return false;
 }
 
 } // namespace
 
-EventSystem::SingleBusVec& EventSystem::singleBuses() {
+EventSystem::SingleBusVec& EventSystem::getSingleBuses() {
     static SingleBusVec Buses;
     return Buses;
 }
 
-EventSystem::ThreadBusVec& EventSystem::threadBuses() {
+EventSystem::ThreadBusVec& EventSystem::getThreadBuses() {
     static ThreadBusVec Buses;
     return Buses;
 }
@@ -62,25 +64,25 @@ std::mutex& EventSystem::mutex() {
 }
 
 SingleThreadEventBus& EventSystem::createSingleThreadEventBus(std::string_view BusName) noexcept {
-    return getOrCreate<SingleThreadEventBus>(singleBuses(), BusName, mutex());
+    return getOrCreate<SingleThreadEventBus>(getSingleBuses(), BusName, mutex());
 }
 
 ThreadSafeEventBus& EventSystem::createThreadSafeEventBus(std::string_view BusName) noexcept {
-    return getOrCreate<ThreadSafeEventBus>(threadBuses(), BusName, mutex());
+    return getOrCreate<ThreadSafeEventBus>(getThreadBuses(), BusName, mutex());
 }
 
 SingleThreadEventBus& EventSystem::getSingleThreadEventBusByName(std::string_view BusName) noexcept {
     std::lock_guard Lock(mutex());
-    const long Idx = findByName(singleBuses(), BusName);
+    const int64_t Idx = findByName(getSingleBuses(), BusName);
     assert(Idx >= 0 && "EventSystem::getSingleThreadEventBusByName: 总线未注册");
-    return *singleBuses()[static_cast<size_t>(Idx)];
+    return *getSingleBuses()[static_cast<size_t>(Idx)];
 }
 
 ThreadSafeEventBus& EventSystem::getThreadSafeEventBusByName(std::string_view BusName) noexcept {
     std::lock_guard Lock(mutex());
-    const long Idx = findByName(threadBuses(), BusName);
+    const int64_t Idx = findByName(getThreadBuses(), BusName);
     assert(Idx >= 0 && "EventSystem::getThreadSafeEventBusByName: 总线未注册");
-    return *threadBuses()[static_cast<size_t>(Idx)];
+    return *getThreadBuses()[static_cast<size_t>(Idx)];
 }
 
 void EventSystem::registerSingleThreadEventBus(std::string_view BusName) noexcept {
@@ -91,12 +93,12 @@ void EventSystem::registerThreadSafeEventBus(std::string_view BusName) noexcept 
     (void)createThreadSafeEventBus(BusName);
 }
 
-void EventSystem::unregisterSingleThreadEventBus(std::string_view BusName) noexcept {
-    unregister(singleBuses(), BusName, mutex());
+bool EventSystem::unregisterSingleThreadEventBus(std::string_view BusName) noexcept {
+    return unregister(getSingleBuses(), BusName, mutex());
 }
 
-void EventSystem::unregisterThreadSafeEventBus(std::string_view BusName) noexcept {
-    unregister(threadBuses(), BusName, mutex());
+bool EventSystem::unregisterThreadSafeEventBus(std::string_view BusName) noexcept {
+    return unregister(getThreadBuses(), BusName, mutex());
 }
 
 } // namespace pictor::infra

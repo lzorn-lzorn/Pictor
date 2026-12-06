@@ -48,27 +48,27 @@ public:
     static void registerThreadSafeEventBus(std::string_view BusName) noexcept;
 
     // 移除并释放总线;不存在为 no-op。
-    static void unregisterSingleThreadEventBus(std::string_view BusName) noexcept;
-    static void unregisterThreadSafeEventBus(std::string_view BusName) noexcept;
+    static bool unregisterSingleThreadEventBus(std::string_view BusName) noexcept;
+    static bool unregisterThreadSafeEventBus(std::string_view BusName) noexcept;
 
-private:
-    EventSystem()                               = default;
-    ~EventSystem()                              = default;
     EventSystem(const EventSystem&)             = delete;
     EventSystem(EventSystem&&)                  = delete;
     EventSystem& operator=(const EventSystem&)  = delete;
     EventSystem& operator=(EventSystem&&)       = delete;
 
+private:
+    EventSystem()                               = default;
+    ~EventSystem()                              = default;
+
+
     // 总线不可移动(内含原子/MPMC),以 unique_ptr 持有,引用稳定。
-    using SingleBusVec =
-        std::vector<std::unique_ptr<SingleThreadEventBus>,
+    using SingleBusVec = std::vector<std::unique_ptr<SingleThreadEventBus>,
                     EngineAllocator<std::unique_ptr<SingleThreadEventBus>>>;
-    using ThreadBusVec =
-        std::vector<std::unique_ptr<ThreadSafeEventBus>,
+    using ThreadBusVec = std::vector<std::unique_ptr<ThreadSafeEventBus>,
                     EngineAllocator<std::unique_ptr<ThreadSafeEventBus>>>;
 
-    static SingleBusVec& singleBuses();
-    static ThreadBusVec& threadBuses();
+    static SingleBusVec& getSingleBuses();
+    static ThreadBusVec& getThreadBuses();
     static std::mutex& mutex();
 };
 

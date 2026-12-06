@@ -486,7 +486,9 @@ struct AllocationContext {
     AllocationResult     Result;
     AllocationStage      Stage = AllocationStage::Prepare;
 
-    constexpr void reset() noexcept {
+    // 注: 非 constexpr —— std::error_code 的默认构造/赋值在 MSVC STL 中
+    // 不是 constexpr(19.44 起 C3615 硬错误), 且本函数仅运行时调用.
+    void reset() noexcept {
         Descriptor = {};
         Layout     = {};
         Metadata   = {};

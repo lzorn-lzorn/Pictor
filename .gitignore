@@ -74,3 +74,6 @@ Testing/
 
 intermediate/*
 !intermediate/.gitkeep
+
+.map
+.csv

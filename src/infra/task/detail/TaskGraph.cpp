@@ -1,0 +1,827 @@
+//
+// TaskGraph.cpp — 任务依赖图内核实现
+//
+
+#include <infra/task/TaskGraph.hpp>
+
+#include <infra/common/Basic.hpp>
+
+#include <chrono>
+#include <cstring>
+#include <queue>
+#include <semaphore>
+#include <thread>
+#include <unordered_map>
+
+namespace pictor::infra::task {
+
+namespace {
+
+/**
+ * @brief 图代际计数器(进程级, 单调递增). G- 前缀: 全局对象.
+ */
+inline std::atomic<uint32_t> GNextGraphGeneration{1};
+
+/**
+ * @brief 失败详情记录上限.
+ */
+inline constexpr uint32_t MaxRecordedFailures = 64;
+
+/**
+ * @brief 主循环空闲时的自旋预算与睡眠间隔.
+ */
+inline constexpr uint32_t RunSyncSpinBudget = 64;
+inline constexpr auto     RunSyncSleepStep  = std::chrono::microseconds(100);
+
+/**
+ * @brief 当前时间(纳秒).
+ */
+[[nodiscard]] uint64_t nowNanoseconds() noexcept {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+/**
+ * @brief 把 ENodeState 转底层 uint32_t.
+ */
+[[nodiscard]] constexpr uint32_t stateValue(ENodeState const State) noexcept {
+    return static_cast<uint32_t>(State);
+}
+
+} // namespace
+
+namespace detail {
+
+/**
+ * @brief 单次执行中每节点的入队负载(每次执行原位重置).
+ * @note 持有执行核心的 shared_ptr: 已取消的迟到任务执行时核心仍存活,
+ *       任务入口只做一次 CAS 检查即退出, 不悬空.
+ */
+struct NodeJobData {
+    std::shared_ptr<GraphRunCore> Core;
+    NodeId Node;
+};
+
+/**
+ * @brief NodeRun[] 的释放器(携带元素个数, 经引擎分配器归还).
+ */
+struct NodeRunArrayDeleter {
+    size_t Count = 0;
+
+    void operator()(NodeRun* Ptr) const noexcept {
+        AllocatorFacade::deallocate(Ptr, Count * sizeof(NodeRun), alignof(NodeRun), TaskResourceId);
+    }
+};
+
+/**
+ * @brief 执行核心: 单次执行的全部可变状态.
+ * @note 由 GraphRun 与全部在途任务负载共享持有; 共享 GraphDef 的存储,
+ *       因此迟到任务读取节点状态/定义永远安全(与 GraphDef 对象同寿命).
+ * @note 执行状态(NodeStates)属于本核心而非 GraphStorage: 同一 GraphDef
+ *       的多个 GraphRun 并发执行互不干扰.
+ */
+struct GraphRunCore {
+    std::shared_ptr<GraphStorage const> Storage;
+
+    // 执行状态: 每次执行原位重置; 经引擎分配器零初始化分配(跨线程可写).
+    std::unique_ptr<NodeRun[], NodeRunArrayDeleter> States;
+    std::unique_ptr<NodeJobData[]> JobDatas;   // 全局 new 已被引擎分配器覆盖
+
+    std::stop_source StopSource;
+    std::atomic<uint32_t> CompletedCount{0};
+    // 终态计数即唤醒(acq_rel + release): doRunSync 空闲等待被即时唤醒,
+    // 不再依赖最长 100µs 的轮询.
+    std::counting_semaphore<1u << 30> Progress{0};
+    std::vector<TaskError> Failures;
+    mutable std::mutex FailureMutex;   // mutable: makeResult 在 const 路径持锁拷贝
+    uint32_t TruncatedFailures = 0;
+    uint64_t RunStartNs = 0;
+    std::atomic<uint32_t> CurrentRunId{0};   // 执行代际(动态依赖的迟到归还校验)
+    WorkerPool* ActivePool = nullptr;
+
+    explicit GraphRunCore(std::shared_ptr<GraphStorage const> InStorage)
+        : Storage(std::move(InStorage))
+          // 注意: 后续初始化一律经成员 Storage 读取 —— 参数 InStorage 已被移空.
+        , States(
+              static_cast<NodeRun*>(AllocatorFacade::allocate(
+                  Storage->Nodes.size() * sizeof(NodeRun), alignof(NodeRun),
+                  TaskResourceId, /*IsZeroMemory*/ true, /*IsNoThrow*/ false)),
+              NodeRunArrayDeleter{Storage->Nodes.size()})
+        , JobDatas(std::unique_ptr<NodeJobData[]>(new NodeJobData[Storage->Nodes.size()]())) {
+    }
+};
+
+} // namespace detail
+
+// ============================ 核心静态助手 ==================================
+
+namespace {
+
+/**
+ * @brief 节点执行 thunk(池任务入口; 迟到任务仅做 CAS 检查即退出).
+ */
+void invokeNodeThunk(void* Raw) noexcept;
+
+/**
+ * @brief 从失败节点出发 BFS 取消可达后继(定义在 failNodeCore 之后, 前置声明).
+ */
+void cancelUnreachableCore(detail::GraphRunCore& Core, NodeId FailedNode);
+
+/**
+ * @brief 节点失败: 记录 + 取消可达后继(定义在 failNodeCore 之后, 前置声明).
+ */
+void failNodeCore(detail::GraphRunCore& Core, NodeId Node, TaskError Error);
+
+/**
+ * @brief 按亲和分发入队一个已 Queued 的节点.
+ * @note 入队被拒绝(池停止 / 队列无驱动者等)时把节点转为 Failed 并触发
+ *       可达取消 —— 绝不把节点永久卡死在 Queued 使整图挂起.
+ */
+void enqueueCore(detail::GraphRunCore& Core, NodeId const Node) {
+    NodeDef const& Def = Core.Storage->Nodes[Node.Index];
+    Job Item{&Core.JobDatas[Node.Index], &invokeNodeThunk};
+    bool const Accepted = (Def.Affinity == ENamedThread::Any)
+        ? Core.ActivePool->submit(Item, Def.Priority)
+        : Core.ActivePool->submitNamed(Item, Def.Affinity);
+    if (!Accepted) {
+        failNodeCore(Core, Node, makeNodeFailedError(
+            "task queue rejected node (pool stopping or no driver for its affinity)"));
+    }
+}
+
+/**
+ * @brief 成功后继传播: 最后一个前置完成者触发入队.
+ */
+void propagateSuccessCore(detail::GraphRunCore& Core, uint32_t const NodeIndex) {
+    detail::GraphStorage const& Storage = *Core.Storage;
+    uint32_t const Begin = Storage.EdgeOffsets[NodeIndex];
+    uint32_t const End   = Storage.EdgeOffsets[NodeIndex + 1];
+    for (uint32_t Edge = Begin; Edge < End; ++Edge) {
+        NodeId const Successor = Storage.Edges[Edge];
+        NodeRun& State = Core.States[Successor.Index];
+        if (State.Pending.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+            continue;
+        }
+        uint32_t Expected = stateValue(ENodeState::Idle);
+        if (State.State.compare_exchange_strong(
+                Expected, stateValue(ENodeState::Queued), std::memory_order_acq_rel)) {
+            enqueueCore(Core, Successor);
+        }
+    }
+}
+
+/**
+ * @brief 节点失败: 记录 + 取消可达后继; 终态计数为最后一次访问.
+ */
+void failNodeCore(detail::GraphRunCore& Core, NodeId const Node, TaskError Error) {
+    NodeRun& State = Core.States[Node.Index];
+    State.State.store(stateValue(ENodeState::Failed), std::memory_order_release);
+    {
+        std::lock_guard Lock(Core.FailureMutex);
+        if (Core.Failures.size() < MaxRecordedFailures) {
+            Core.Failures.push_back(std::move(Error));
+        } else {
+            ++Core.TruncatedFailures;   // 截断计数, 不静默丢失信息
+        }
+    }
+    cancelUnreachableCore(Core, Node);
+    Core.CompletedCount.fetch_add(1, std::memory_order_acq_rel);
+    Core.Progress.release();
+}
+
+/**
+ * @brief 从失败节点出发 BFS 取消可达后继(Queued/Idle); Running 非抢占.
+ */
+void cancelUnreachableCore(detail::GraphRunCore& Core, NodeId const FailedNode) {
+    std::vector<uint32_t> Queue;
+    Queue.push_back(FailedNode.Index);
+
+    for (size_t Cursor = 0; Cursor < Queue.size(); ++Cursor) {
+        uint32_t const Current = Queue[Cursor];
+        detail::GraphStorage const& Storage = *Core.Storage;
+        uint32_t const Begin = Storage.EdgeOffsets[Current];
+        uint32_t const End   = Storage.EdgeOffsets[Current + 1];
+        for (uint32_t Edge = Begin; Edge < End; ++Edge) {
+            NodeId const Successor = Storage.Edges[Edge];
+            NodeRun& State = Core.States[Successor.Index];
+            uint32_t Value = State.State.load(std::memory_order_relaxed);
+            for (;;) {
+                if (Value == stateValue(ENodeState::Idle) || Value == stateValue(ENodeState::Queued)) {
+                    if (State.State.compare_exchange_weak(
+                            Value, stateValue(ENodeState::Cancelled),
+                            std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                        Core.CompletedCount.fetch_add(1, std::memory_order_acq_rel);
+                        Core.Progress.release();
+                        Queue.push_back(Successor.Index);
+                        break;
+                    }
+                } else {
+                    // Running: 自然完成后其传播对已取消后继无效;
+                    // Done/Failed/Cancelled: 已终态.
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/**
+ * @brief 节点成功完成: 置 Done, 动态依赖未归零则等待补触发, 否则传播;
+ *        终态计数为对运行状态的最后一次访问.
+ */
+void finishNodeCore(detail::GraphRunCore& Core, NodeId const Node) {
+    NodeRun& State = Core.States[Node.Index];
+    State.State.store(stateValue(ENodeState::Done), std::memory_order_release);
+
+    // 动态依赖未归零: 等待 ExtraDependency::release 补触发传播
+    if (State.ExtraDeps.load(std::memory_order_acquire) != 0) {
+        Core.CompletedCount.fetch_add(1, std::memory_order_acq_rel);
+        Core.Progress.release();
+        return;
+    }
+    if (State.Propagated.exchange(1, std::memory_order_acq_rel) == 0) {
+        propagateSuccessCore(Core, Node.Index);
+    }
+    Core.CompletedCount.fetch_add(1, std::memory_order_acq_rel);
+    Core.Progress.release();
+}
+
+/**
+ * @brief 节点执行 thunk(池任务入口).
+ * @note 迟到的已取消任务: 核心经负载 shared_ptr 保活, 首次 CAS 失败即
+ *       返回, 不再解引用核心的任何其它字段.
+ */
+void invokeNodeThunk(void* Raw) noexcept {
+    detail::NodeJobData const& Data = *static_cast<detail::NodeJobData const*>(Raw);
+    detail::GraphRunCore& Core = *Data.Core;
+    NodeRun& State = Core.States[Data.Node.Index];
+
+    uint32_t Expected = stateValue(ENodeState::Queued);
+    if (!State.State.compare_exchange_strong(
+            Expected, stateValue(ENodeState::Running), std::memory_order_acq_rel)) {
+        return;
+    }
+
+    // 不变量: 执行中的节点其全部前置必须为 Done
+    assert(State.Pending.load(std::memory_order_acquire) == 0 &&
+           "invariant violation: running node still has pending predecessors");
+
+    // 观测: 执行线程的追踪环记录本节点的 Begin/End(带节点与执行 id)
+    uint32_t const RunId = Core.CurrentRunId.load(std::memory_order_relaxed);
+    TraceEvent Event;
+    Event.Kind = ETraceEventKind::Begin;
+    Event.NodeIndex = Data.Node.Index;
+    Event.RunId = static_cast<uint16_t>(RunId);
+    Event.TimestampNs = nowNanoseconds();
+    Core.ActivePool->threadLocalTrace().push(Event);
+
+    JobContext Context{Data.Core, Data.Node};
+    std::expected<void, TaskError> Result;
+#if HAS_EXCEPTIONS
+    try {
+        Result = Core.Storage->Nodes[Data.Node.Index].Fn(Context);
+    } catch (std::exception const& Exception) {
+        Result = std::unexpected(makeNodeFailedError(Exception.what()));
+    } catch (...) {
+        Result = std::unexpected(makeNodeFailedError("node threw unknown exception"));
+    }
+#else
+    Result = Core.Storage->Nodes[Data.Node.Index].Fn(Context);
+#endif
+
+    Event.Kind = ETraceEventKind::End;
+    Event.TimestampNs = nowNanoseconds();
+    Core.ActivePool->threadLocalTrace().push(Event);
+
+    if (!Result) {
+        failNodeCore(Core, Data.Node, Result.error());
+    } else {
+        finishNodeCore(Core, Data.Node);
+    }
+}
+
+} // namespace
+
+// ============================ GraphBuilder ==================================
+
+struct GraphBuilder::Impl {
+    explicit Impl(std::string_view InDebugName)
+        : DebugName(InDebugName)
+        , Generation(GNextGraphGeneration.fetch_add(1, std::memory_order_relaxed)) {
+    }
+
+    std::string DebugName;
+    uint32_t    Generation;
+
+    std::vector<std::string>              NodeNames;       // build() 前暂存, 落位后清空
+    std::vector<NodeDef>                  Nodes;
+    std::vector<std::vector<uint32_t>>    SuccessorLists;  // 邻接表(构建期)
+
+    bool        HasBuilt   = false;
+    std::string BuildError;
+};
+
+GraphBuilder::GraphBuilder(std::string_view const DebugName)
+    : Impl_(std::make_unique<Impl>(DebugName)) {
+}
+
+GraphBuilder::~GraphBuilder() = default;
+
+NodeId GraphBuilder::addNode(std::string_view const Name, NodeJobFn const Fn, GraphNodeOptions Options) {
+    Impl& Impl = *Impl_;
+    assert(!Impl.HasBuilt && "GraphBuilder 为单次使用: build() 后不可再修改");
+    if (Impl.HasBuilt) {
+        return NodeId{};
+    }
+
+    uint32_t const Index = static_cast<uint32_t>(Impl.Nodes.size());
+    Impl.NodeNames.emplace_back(Name);
+
+    NodeDef Def;
+    Def.Name     = nullptr;   // build() 时驻留到名字域
+    Def.Fn       = Fn;
+    Def.User     = Options.User;
+    Def.Priority = Options.Priority;
+    Def.Affinity = Options.Affinity;
+    Impl.Nodes.push_back(Def);
+    Impl.SuccessorLists.emplace_back();
+
+    return NodeId{Index, Impl.Generation};
+}
+
+void GraphBuilder::addDependency(NodeId const From, NodeId const To) {
+    Impl& Impl = *Impl_;
+    assert(!Impl.HasBuilt && "GraphBuilder 为单次使用: build() 后不可再修改");
+    assert(From.Generation == Impl.Generation && To.Generation == Impl.Generation &&
+           "addDependency: 句柄不属于本构建器");
+    assert(From.Index < Impl.Nodes.size() && To.Index < Impl.Nodes.size() &&
+           "addDependency: 句柄下标越界");
+    if (Impl.HasBuilt || From.Generation != Impl.Generation || To.Generation != Impl.Generation ||
+        From.Index >= Impl.Nodes.size() || To.Index >= Impl.Nodes.size()) {
+        return;
+    }
+    Impl.SuccessorLists[From.Index].push_back(To.Index);
+}
+
+GraphDef GraphBuilder::build() {
+    Impl& Impl = *Impl_;
+
+    // 构建失败时也携带存储(仅 BuildError): 调用方可从返回的 GraphDef 读取原因
+    auto const Fail = [](std::string Message) -> GraphDef {
+        auto Storage = std::make_shared<detail::GraphStorage>();
+        Storage->BuildError = std::move(Message);
+        GraphDef Result;
+        Result.Storage_ = std::move(Storage);
+        return Result;
+    };
+
+    if (Impl.HasBuilt) {
+        assert(false && "GraphBuilder 为单次使用: build() 不可重复调用");
+        return Fail("builder already used");
+    }
+    Impl.HasBuilt = true;
+
+    size_t const NodeCount = Impl.Nodes.size();
+
+    // ① 校验: 执行函数非空
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        if (Impl.Nodes[Index].Fn == nullptr) {
+            return Fail("node '" + Impl.NodeNames[Index] + "' has null function");
+        }
+    }
+
+    // ② 校验: 名字唯一
+    {
+        std::unordered_map<std::string_view, uint32_t> NameToIndex;
+        NameToIndex.reserve(NodeCount);
+        for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+            if (!NameToIndex.emplace(Impl.NodeNames[Index], Index).second) {
+                return Fail("duplicate node name '" + Impl.NodeNames[Index] + "'");
+            }
+        }
+    }
+
+    // ③ 入度统计
+    std::vector<uint32_t> Indegrees(NodeCount, 0);
+    for (std::vector<uint32_t> const& List : Impl.SuccessorLists) {
+        for (uint32_t const Successor : List) {
+            ++Indegrees[Successor];
+        }
+    }
+    std::vector<uint32_t> const OriginalIndegrees = Indegrees;
+
+    // ④ Kahn 稳定拓扑序(名字字典序定序, 结果可复现) + 拓扑层
+    struct NameIndex {
+        std::string_view Name;
+        uint32_t         Index;
+    };
+    auto const NameGreater = [](NameIndex const& Left, NameIndex const& Right) {
+        return Left.Name > Right.Name;
+    };
+    std::priority_queue<NameIndex, std::vector<NameIndex>, decltype(NameGreater)> Queue(NameGreater);
+
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        if (Indegrees[Index] == 0) {
+            Queue.push(NameIndex{Impl.NodeNames[Index], Index});
+        }
+    }
+
+    std::vector<NodeId>   StableTopo;
+    std::vector<uint32_t> TopoDepths(NodeCount, 0);
+    StableTopo.reserve(NodeCount);
+    while (!Queue.empty()) {
+        NameIndex const Item = Queue.top();
+        Queue.pop();
+        StableTopo.push_back(NodeId{Item.Index, Impl.Generation});
+        for (uint32_t const Successor : Impl.SuccessorLists[Item.Index]) {
+            TopoDepths[Successor] = std::max(TopoDepths[Successor], TopoDepths[Item.Index] + 1);
+            if (--Indegrees[Successor] == 0) {
+                Queue.push(NameIndex{Impl.NodeNames[Successor], Successor});
+            }
+        }
+    }
+
+    if (StableTopo.size() != NodeCount) {
+        // ⑤ 环检测失败: 汇总环内节点名
+        std::string Names;
+        for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+            if (Indegrees[Index] == 0) {
+                continue;
+            }
+            if (!Names.empty()) {
+                Names += ", ";
+            }
+            Names += "'" + Impl.NodeNames[Index] + "'";
+        }
+        return Fail("cycle detected involving nodes: " + Names);
+    }
+
+    // ⑥ 扁平后继边表
+    std::vector<NodeId>   Edges;
+    std::vector<uint32_t> EdgeOffsets;
+    {
+        size_t TotalEdges = 0;
+        for (std::vector<uint32_t> const& List : Impl.SuccessorLists) {
+            TotalEdges += List.size();
+        }
+        Edges.reserve(TotalEdges);
+        EdgeOffsets.reserve(NodeCount + 1);
+        EdgeOffsets.push_back(0);
+        for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+            for (uint32_t const Successor : Impl.SuccessorLists[Index]) {
+                Edges.push_back(NodeId{Successor, Impl.Generation});
+            }
+            EdgeOffsets.push_back(static_cast<uint32_t>(Edges.size()));
+        }
+    }
+
+    // ⑦ 构建存储: 名字驻留 + 状态数组(持久分配, 每次执行原位重置)
+    auto Storage = std::make_shared<detail::GraphStorage>();
+    Storage->Generation = Impl.Generation;
+
+    size_t NameBytes = 0;
+    for (std::string const& Name : Impl.NodeNames) {
+        NameBytes += Name.size() + 1;
+    }
+    Storage->NameArena.resize(NameBytes);
+    Storage->Nodes.resize(NodeCount);
+
+    char* Cursor = Storage->NameArena.data();
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        NodeDef Def = Impl.Nodes[Index];
+        std::memcpy(Cursor, Impl.NodeNames[Index].data(), Impl.NodeNames[Index].size() + 1);
+        Def.Name      = Cursor;
+        Def.TopoDepth = TopoDepths[Index];
+        Cursor += Impl.NodeNames[Index].size() + 1;
+        Storage->Nodes[Index] = Def;
+    }
+
+    Storage->Edges       = std::move(Edges);
+    Storage->EdgeOffsets = std::move(EdgeOffsets);
+    Storage->Indegrees   = std::move(OriginalIndegrees);
+    Storage->StableTopo  = std::move(StableTopo);
+
+    GraphDef Result;
+    Result.Storage_ = std::move(Storage);
+    return Result;
+}
+
+// ============================ GraphDef ======================================
+
+std::string_view GraphDef::getBuildError() const noexcept {
+    if (!Storage_ || Storage_->BuildError.empty()) {
+        return {};
+    }
+    return Storage_->BuildError;
+}
+
+uint32_t GraphDef::getNodeCount() const noexcept {
+    return Storage_ ? static_cast<uint32_t>(Storage_->Nodes.size()) : 0;
+}
+
+uint32_t GraphDef::getGeneration() const noexcept {
+    return Storage_ ? Storage_->Generation : 0;
+}
+
+std::span<NodeId const> GraphDef::getStableTopo() const noexcept {
+    return Storage_ ? std::span<NodeId const>(Storage_->StableTopo) : std::span<NodeId const>{};
+}
+
+std::span<NodeId const> GraphDef::getSuccessors(NodeId const Node) const noexcept {
+    if (!isValidNode(Node)) {
+        return {};
+    }
+    uint32_t const Begin = Storage_->EdgeOffsets[Node.Index];
+    uint32_t const End   = Storage_->EdgeOffsets[Node.Index + 1];
+    return std::span<NodeId const>(Storage_->Edges.data() + Begin, End - Begin);
+}
+
+NodeDef const& GraphDef::getNode(NodeId const Node) const {
+    assert(isValidNode(Node));
+    return Storage_->Nodes[Node.Index];
+}
+
+std::string_view GraphDef::getNodeName(NodeId const Node) const noexcept {
+    if (!isValidNode(Node)) {
+        return {};
+    }
+    return Storage_->Nodes[Node.Index].Name;
+}
+
+bool GraphDef::isValidNode(NodeId const Node) const noexcept {
+    return Storage_ != nullptr && Node.Index < Storage_->Nodes.size() &&
+           Node.Generation == Storage_->Generation;
+}
+
+uint32_t GraphDef::getIndegree(uint32_t const Index) const noexcept {
+    assert(Storage_ && Index < Storage_->Indegrees.size());
+    return Storage_->Indegrees[Index];
+}
+
+// ============================ GraphRun ======================================
+
+GraphRun::GraphRun(GraphDef const& Def)
+    : Def_(&Def) {
+    assert(Def.isValid() && "GraphRun: 图定义必须有效");
+    if (Def.isValid()) {
+        Core_ = std::make_shared<detail::GraphRunCore>(Def.Storage_);
+    }
+}
+
+GraphRun::~GraphRun() = default;
+
+GraphRun::GraphRun(GraphRun&& Other) noexcept
+    : Def_(std::exchange(Other.Def_, nullptr))
+    , Core_(std::move(Other.Core_)) {
+}
+
+GraphRun& GraphRun::operator=(GraphRun&& Other) noexcept {
+    if (this != &Other) {
+        Def_  = std::exchange(Other.Def_, nullptr);
+        Core_ = std::move(Other.Core_);
+    }
+    return *this;
+}
+
+bool GraphRun::isFinished() const noexcept {
+    return Def_ != nullptr && Core_ != nullptr &&
+           Core_->CompletedCount.load(std::memory_order_acquire) == Def_->getNodeCount();
+}
+
+uint32_t GraphRun::getCompletedCount() const noexcept {
+    return Core_ ? Core_->CompletedCount.load(std::memory_order_acquire) : 0;
+}
+
+std::stop_token GraphRun::getStopToken() const noexcept {
+    return Core_ ? Core_->StopSource.get_token() : std::stop_token{};
+}
+
+void GraphRun::requestStop() noexcept {
+    if (Core_) {
+        Core_->StopSource.request_stop();
+    }
+}
+
+ENodeState GraphRun::getNodeState(NodeId const Node) const noexcept {
+    assert(Def_ != nullptr && Def_->isValidNode(Node));
+    if (Def_ == nullptr || !Def_->isValidNode(Node) || Core_ == nullptr) {
+        return ENodeState::Cancelled;
+    }
+    return static_cast<ENodeState>(Core_->States[Node.Index].State.load(std::memory_order_relaxed));
+}
+
+void GraphRun::doReset() {
+    detail::GraphRunCore& Core = *Core_;
+    uint32_t const NodeCount = Def_->getNodeCount();
+    Core.CompletedCount.store(0, std::memory_order_relaxed);
+    Core.Failures.clear();
+    Core.TruncatedFailures = 0;
+    Core.StopSource = std::stop_source{};
+    // 执行代际: 动态依赖句柄携带, 迟到归还按此校验丢弃
+    Core.CurrentRunId.fetch_add(1, std::memory_order_relaxed);
+
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        NodeRun& State = Core.States[Index];
+        State.Pending.store(Def_->getIndegree(Index), std::memory_order_relaxed);
+        State.State.store(stateValue(ENodeState::Idle), std::memory_order_relaxed);
+        State.ExtraDeps.store(0, std::memory_order_relaxed);
+        State.Propagated.store(0, std::memory_order_relaxed);
+        Core.JobDatas[Index] = detail::NodeJobData{Core_, NodeId{Index, Def_->getGeneration()}};
+    }
+}
+
+void GraphRun::enqueueReadyNodes() {
+    detail::GraphRunCore& Core = *Core_;
+    uint32_t const NodeCount = Def_->getNodeCount();
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        NodeRun& State = Core.States[Index];
+        if (State.Pending.load(std::memory_order_relaxed) != 0) {
+            continue;
+        }
+        uint32_t Expected = stateValue(ENodeState::Idle);
+        if (State.State.compare_exchange_strong(
+                Expected, stateValue(ENodeState::Queued), std::memory_order_acq_rel)) {
+            enqueueCore(Core, NodeId{Index, Def_->getGeneration()});
+        }
+    }
+}
+
+void GraphRun::doCancelAll() noexcept {
+    detail::GraphRunCore& Core = *Core_;
+    uint32_t const NodeCount = Def_->getNodeCount();
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        NodeRun& State = Core.States[Index];
+        uint32_t Value = State.State.load(std::memory_order_relaxed);
+        for (;;) {
+            if (Value == stateValue(ENodeState::Idle) || Value == stateValue(ENodeState::Queued)) {
+                if (State.State.compare_exchange_weak(
+                        Value, stateValue(ENodeState::Cancelled),
+                        std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    Core.CompletedCount.fetch_add(1, std::memory_order_acq_rel);
+                    Core.Progress.release();
+                    break;
+                }
+            } else {
+                // Running 自然完成后计数; 其余已终态
+                break;
+            }
+        }
+    }
+}
+
+GraphRunResult GraphRun::makeResult() const noexcept {
+    GraphRunResult Result;
+    detail::GraphRunCore const& Core = *Core_;
+    uint32_t const NodeCount = Def_->getNodeCount();
+
+    uint32_t DoneCount = 0;
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        uint32_t const Value = Core.States[Index].State.load(std::memory_order_relaxed);
+        if (Value == stateValue(ENodeState::Done) || Value == stateValue(ENodeState::Failed)) {
+            ++DoneCount;
+        } else if (Value == stateValue(ENodeState::Cancelled)) {
+            ++Result.CancelledCount;
+        }
+    }
+    Result.ExecutedCount = DoneCount;
+    Result.DurationMs = static_cast<double>(nowNanoseconds() - Core.RunStartNs) / 1000000.0;
+
+    // 失败表在互斥锁内写入: 拷贝同样持锁, 消除无锁读的形式数据竞争(TSan)
+    {
+        std::lock_guard Lock(Core.FailureMutex);
+        Result.Failures = Core.Failures;
+        Result.FailedCount = static_cast<uint32_t>(Core.Failures.size());
+        Result.TruncatedFailures = Core.TruncatedFailures;
+    }
+    Result.Succeeded = Result.FailedCount == 0 && Result.CancelledCount == 0 &&
+                       Result.ExecutedCount == NodeCount &&
+                       Core.CompletedCount.load(std::memory_order_acquire) == NodeCount;
+    return Result;
+}
+
+GraphRunResult GraphRun::doRunSync(
+    WorkerPool& Pool,
+    std::stop_token Stop,
+    std::optional<std::chrono::milliseconds> Timeout) {
+    GraphRunResult Result;
+    if (Def_ == nullptr || Core_ == nullptr) {
+        Result.Succeeded = false;
+        Result.Failures.push_back(makeGraphBuildError("run on invalid graph"));
+        return Result;
+    }
+
+    detail::GraphRunCore& Core = *Core_;
+    Core.ActivePool = &Pool;
+    doReset();
+    Core.RunStartNs = nowNanoseconds();
+    enqueueReadyNodes();
+
+    std::chrono::steady_clock::time_point const Deadline =
+        Timeout.has_value() ? std::chrono::steady_clock::now() + *Timeout
+                            : std::chrono::steady_clock::time_point::max();
+    bool TimeoutFired = false;
+
+    uint32_t SpinBudget = RunSyncSpinBudget;
+    while (!isFinished()) {
+        if (Stop.stop_requested() || (Timeout.has_value() && std::chrono::steady_clock::now() >= Deadline)) {
+            if (Timeout.has_value() && !Stop.stop_requested() && !TimeoutFired &&
+                std::chrono::steady_clock::now() >= Deadline) {
+                TimeoutFired = true;
+                // 超时诊断: 记录未终态节点名(有界), 取消全部未运行节点
+                std::string Stuck;
+                uint32_t const NodeCount = Def_->getNodeCount();
+                for (uint32_t Index = 0; Index < NodeCount && Stuck.size() < 256; ++Index) {
+                    uint32_t const Value = Core.States[Index].State.load(std::memory_order_relaxed);
+                    if (Value == stateValue(ENodeState::Idle) || Value == stateValue(ENodeState::Queued) ||
+                        Value == stateValue(ENodeState::Running)) {
+                        if (!Stuck.empty()) {
+                            Stuck += ", ";
+                        }
+                        Stuck += "'";
+                        Stuck += Core.Storage->Nodes[Index].Name;
+                        Stuck += "'";
+                    }
+                }
+                {
+                    std::lock_guard Lock(Core.FailureMutex);
+                    if (Core.Failures.size() < MaxRecordedFailures) {
+                        Core.Failures.push_back(
+                            makeTimeoutError("doRunSync timeout; non-terminal nodes: " + Stuck));
+                    } else {
+                        ++Core.TruncatedFailures;
+                    }
+                }
+            }
+            // 取消全部未运行节点, 继续循环等待 Running 排空
+            requestStop();
+            doCancelAll();
+        }
+        Pool.pumpNamed(ENamedThread::Main);
+        if (Pool.tryExecuteOne()) {
+            SpinBudget = RunSyncSpinBudget;
+            continue;
+        }
+        if (isFinished()) {
+            break;
+        }
+        if (SpinBudget != 0) {
+            --SpinBudget;
+            relax();
+            continue;
+        }
+        // 终态计数即释放 Progress 信号: 优先被即时唤醒, 超时轮询仅作兜底
+        (void)Core.Progress.try_acquire_for(RunSyncSleepStep);
+        SpinBudget = RunSyncSpinBudget;
+    }
+
+    Core.ActivePool = nullptr;
+    return makeResult();
+}
+
+// ============================ JobContext / ExtraDependency ===================
+
+std::stop_token JobContext::getStopToken() const noexcept {
+    return Core->StopSource.get_token();
+}
+
+ExtraDependency JobContext::addExtraDependency() {
+    NodeRun& State = Core->States[Node.Index];
+    assert(State.State.load(std::memory_order_acquire) == stateValue(ENodeState::Running) &&
+           "addExtraDependency: 动态依赖只能在节点 Running 期间挂载");
+    State.ExtraDeps.fetch_add(1, std::memory_order_relaxed);
+    return ExtraDependency{Core, Node.Index, Core->CurrentRunId.load(std::memory_order_acquire)};
+}
+
+void* JobContext::getUser() const noexcept {
+    return Core->Storage->Nodes[Node.Index].User;
+}
+
+ENodeState JobContext::getNodeState(NodeId const Target) const noexcept {
+    assert(Target.Index < Core->Storage->Nodes.size() &&
+           Target.Generation == Core->Storage->Generation &&
+           "JobContext::getNodeState: 句柄越界或代际不匹配");
+    return static_cast<ENodeState>(Core->States[Target.Index].State.load(std::memory_order_relaxed));
+}
+
+void ExtraDependency::release() const noexcept {
+    if (Core == nullptr) {
+        return;
+    }
+    // 代际校验: 迟到的归还(上一轮执行)不得扣减本轮复用的 ExtraDeps 计数,
+    // 否则可能把本轮节点提前推入传播路径, 破坏后继的数据依赖.
+    if (Core->CurrentRunId.load(std::memory_order_acquire) != RunId) {
+        return;
+    }
+    NodeRun& State = Core->States[NodeIndex];
+    if (State.ExtraDeps.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+        return;   // 非最后一个归还
+    }
+    // 最后一个归还且节点已完成: 补触发后继传播(认领保证恰好一次)
+    if (State.State.load(std::memory_order_acquire) == stateValue(ENodeState::Done) &&
+        State.Propagated.exchange(1, std::memory_order_acq_rel) == 0) {
+        propagateSuccessCore(*Core, NodeIndex);
+    }
+}
+
+} // namespace pictor::infra::task

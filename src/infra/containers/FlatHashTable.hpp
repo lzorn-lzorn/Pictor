@@ -23,7 +23,7 @@
 #include <infra/common/SIMDControlByte.hpp>
 #include <infra/common/Exception.hpp>
 #include <infra/containers/detail/HashTableCommon.hpp>
-
+#include <infra/memory/MemoryAllocator.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -51,7 +51,7 @@ template<
     typename T,
     typename Hash = std::hash<Key>,
     typename KeyEqual = std::equal_to<Key>,
-    typename Allocator = std::allocator<std::pair<const Key, T> > >
+    typename Allocator = EngineAllocator<std::pair<const Key, T>>>
 class FlatHashTable {
     // 槽位存放非 const 的 Key，以便向后移位删除能整体移动赋值槽位。公共
     // value_type（pair<const Key, T>）在所有支持的 ABI 上布局完全相同；迭代器
