@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// TaskGraph.hpp — 任务依赖图内核(GraphDef / GraphRun)
+// TaskGraph.hpp — 任务依赖图内核公开接口(GraphDef / GraphRun)
 // ============================================================================
 //
 // 图定义与执行分离:
@@ -26,6 +26,9 @@
 // 调度: 节点经 WorkerPool 执行; 亲和 Any 走池, Main 等命名线程走命名队列
 // (由 doRunSync 主循环 pumpNamed 驱动). 函数式节点为主, 协程任务经
 // Job::fromCoroutine 与池桥接.
+//
+// 内部实现(GraphStorage / NodeRun / GraphRunCore / 节点 thunk)位于
+// impl/TaskGraph.cpp, 命名空间 pictor::infra::task, 不对外暴露.
 
 #include <atomic>
 #include <cassert>
@@ -44,7 +47,12 @@
 #include <infra/task/TaskError.hpp>
 #include <infra/task/WorkerPool.hpp>
 
-namespace pictor::infra::task {
+namespace pictor::infra {
+
+namespace task {
+    struct GraphRunCore;
+    struct GraphStorage;
+}
 
 class GraphDef;
 class GraphRun;
@@ -72,15 +80,13 @@ enum class ENodeState : uint8_t {
     Cancelled = 5,   // 被取消(上游失败 / 外部 stop)
 };
 
-namespace detail { struct GraphRunCore; }
-
 /**
  * @brief 节点执行上下文(传给 NodeJobFn).
  * @note 持有执行核心的 shared_ptr: 节点运行期间核心必存活; 该上下文不
  *       持有 GraphRun 裸指针, 迟到的已取消任务不使用它.
  */
 struct JobContext {
-    std::shared_ptr<detail::GraphRunCore> Core;
+    std::shared_ptr<task::GraphRunCore> Core;
     NodeId Node;
 
     /**
@@ -114,7 +120,7 @@ struct JobContext {
  *       执行 id 比对, 迟到的归还不会污染下一轮 GraphRun 复用的状态.
  */
 struct ExtraDependency {
-    std::shared_ptr<detail::GraphRunCore> Core;
+    std::shared_ptr<task::GraphRunCore> Core;
     uint32_t NodeIndex = 0;
     uint32_t RunId = 0;
 
@@ -151,16 +157,6 @@ struct NodeDef {
 };
 
 /**
- * @brief 单次执行中的节点状态(持久分配, 每次执行原位重置).
- */
-struct NodeRun {
-    std::atomic<int32_t>  Pending{0};     // 剩余未完成前置
-    std::atomic<uint32_t> State{0};       // ENodeState 底层值
-    std::atomic<uint32_t> ExtraDeps{0};   // 动态依赖计数(DontCompleteUntil)
-    std::atomic<uint32_t> Propagated{0};  // 成功传播认领标记(恰好一次)
-};
-
-/**
  * @brief 一次图执行的结果汇总.
  */
 struct GraphRunResult {
@@ -182,28 +178,6 @@ struct GraphNodeOptions {
     void*        User     = nullptr;
 };
 
-namespace detail {
-
-/**
- * @brief 图存储(节点/边/名字的持有者; GraphDef 为视图).
- * @note 纯不可变数据: 执行状态(NodeRun)位于每次执行的 GraphRunCore,
- *       因此同一 GraphDef 可由多个 GraphRun 并发执行, 无数据竞争.
- *       执行核心 GraphRunCore 亦共享本存储: 迟到的已取消任务仍可安全
- *       读取节点状态与定义, 不会悬空.
- */
-struct GraphStorage {
-    uint32_t Generation = 0;
-    std::vector<NodeDef>  Nodes;
-    std::vector<NodeId>   Edges;        // 扁平后继边表
-    std::vector<uint32_t> EdgeOffsets;  // 每个节点的后继区间 [i, i+1)
-    std::vector<uint32_t> Indegrees;
-    std::vector<NodeId>   StableTopo;   // 稳定拓扑序(名字字典序定序)
-    std::vector<char>     NameArena;    // 节点名字驻留区(指针稳定)
-    std::string BuildError;             // 构建失败原因(成功时为空)
-};
-
-} // namespace detail
-
 /**
  * @brief 图构建器(单次使用: 构建后不可再修改).
  */
@@ -211,7 +185,6 @@ class GraphBuilder {
 public:
     /**
      * @brief 构造构建器.
-     * @param DebugName std::string_view  图名(诊断用).
      */
     explicit GraphBuilder(std::string_view DebugName = {});
 
@@ -222,22 +195,16 @@ public:
 
     /**
      * @brief 添加节点.
-     * @param Name std::string_view  节点名(须唯一, build 时校验).
-     * @param Fn NodeJobFn  执行函数(须非空).
-     * @param Options GraphNodeOptions  优先级/亲和/用户数据.
-     * @return NodeId  节点句柄.
      */
     [[nodiscard]] NodeId addNode(std::string_view Name, NodeJobFn Fn, GraphNodeOptions Options = {});
 
     /**
      * @brief 添加依赖边: To 依赖 From(From 完成后 To 才可运行).
-     * @param From NodeId  上游.
-     * @param To NodeId  下游.
      */
     void addDependency(NodeId From, NodeId To);
 
     /**
-     * @brief 构建图定义: 校验(环/重名/空函数) + 稳定拓扑序 + 扁平边表.
+     * @brief 构建图定义.
      * @return GraphDef  构建失败时 isValid() == false, 原因经 getBuildError() 读取.
      */
     [[nodiscard]] GraphDef build();
@@ -257,9 +224,7 @@ public:
     /**
      * @brief 谓词: 是否构建成功(构建失败时仍可经 getBuildError 读原因).
      */
-    [[nodiscard]] bool isValid() const noexcept {
-        return Storage_ != nullptr && Storage_->BuildError.empty();
-    }
+    [[nodiscard]] bool isValid() const noexcept;
 
     /**
      * @brief 构建失败原因(成功时为空).
@@ -283,7 +248,6 @@ public:
 
     /**
      * @brief 节点的后继列表.
-     * @param Node NodeId  源节点.
      */
     [[nodiscard]] std::span<NodeId const> getSuccessors(NodeId Node) const noexcept;
 
@@ -310,7 +274,7 @@ public:
 private:
     friend class GraphBuilder;
     friend class GraphRun;
-    std::shared_ptr<detail::GraphStorage const> Storage_;
+    std::shared_ptr<task::GraphStorage const> Storage_;
 };
 
 /**
@@ -323,7 +287,6 @@ class GraphRun {
 public:
     /**
      * @brief 从图定义构造执行实例.
-     * @param Def GraphDef const&  图定义(须有效).
      */
     explicit GraphRun(GraphDef const& Def);
 
@@ -374,7 +337,7 @@ public:
     /**
      * @brief 同步执行整张图(主线程等待语义: 泵 Main 命名队列 + 帮忙执行).
      * @param Pool WorkerPool&  执行线程池.
-     * @param Stop std::stop_token  外部取消(触发全图取消后等待运行中节点排空).
+     * @param Stop std::stop_token  外部取消.
      * @param Timeout std::optional<std::chrono::milliseconds>  可选超时:
      *       超时后记录失败、取消全部未运行节点并继续排空运行中节点后返回
      *       (失败详情含未终态节点名, 便于死锁诊断). 注意非抢占式模型无法
@@ -409,7 +372,7 @@ private:
     [[nodiscard]] GraphRunResult makeResult() const noexcept;
 
     GraphDef const* Def_ = nullptr;
-    std::shared_ptr<detail::GraphRunCore> Core_;
+    std::shared_ptr<task::GraphRunCore> Core_;
 };
 
-} // namespace pictor::infra::task
+} // namespace pictor::infra

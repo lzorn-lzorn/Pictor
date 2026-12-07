@@ -3,9 +3,9 @@
 # 可观测性(TraceRing/PerWorkerStats)。
 # 依赖 common(Basic/Exception)、containers(MPMCQueue)、memory(AllocatorFacade)。
 add_library(InfraTask STATIC
-    detail/WorkerPool.cpp
-    detail/TaskGraph.cpp
-    detail/TaskSmoke.cpp
+    impl/WorkerPool.cpp
+    impl/TaskGraph.cpp
+    impl/TaskSmoke.cpp
 )
 
 # Expose the src root so consumers include headers with the "infra/" prefix,

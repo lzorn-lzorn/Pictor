@@ -15,6 +15,30 @@
 
 namespace pictor::infra::task {
 
+// 每节点执行状态(持久分配, 每次执行原位重置) —— 从公开头下沉到内部实现.
+struct NodeRun {
+    std::atomic<int32_t>  Pending{0};     // 剩余未完成前置
+    std::atomic<uint32_t> State{0};       // ENodeState 底层值
+    // 动态依赖字: 高 32 位 = RunId(执行代际), 低 32 位 = 动态依赖计数.
+    // 合并进单一原子字, 使"代际比对 + 计数增减"成为一次 CAS —— 消除迟到的
+    // ExtraDependency::release 与下一轮 doReset 复用状态之间的 check-then-act
+    // 窗口(否则晚归还仍会污染新一轮计数, 导致图挂起或依赖提前满足).
+    std::atomic<uint64_t> ExtraDeps{0};
+    std::atomic<uint32_t> Propagated{0};  // 成功传播认领标记(恰好一次)
+};
+
+// 图存储(节点/边/名字的持有者; GraphDef 为视图) —— 从公开头下沉到内部实现.
+struct GraphStorage {
+    uint32_t Generation = 0;
+    std::vector<NodeDef>  Nodes;
+    std::vector<NodeId>   Edges;        // 扁平后继边表
+    std::vector<uint32_t> EdgeOffsets;  // 每个节点的后继区间 [i, i+1)
+    std::vector<uint32_t> Indegrees;
+    std::vector<NodeId>   StableTopo;   // 稳定拓扑序(名字字典序定序)
+    std::vector<char>     NameArena;    // 节点名字驻留区(指针稳定)
+    std::string BuildError;             // 构建失败原因(成功时为空)
+};
+
 namespace {
 
 /**
@@ -49,9 +73,23 @@ inline constexpr auto     RunSyncSleepStep  = std::chrono::microseconds(100);
     return static_cast<uint32_t>(State);
 }
 
+/**
+ * @brief 动态依赖原子字打包/解包: 高 32 位 RunId、低 32 位计数.
+ * @note 合并进单一 atomic<uint64_t> 使"代际比对 + 计数增减"成为一次 CAS,
+ *       消除 ExtraDependency::release 与下一轮 doReset 之间的 TOCTOU 窗口.
+ */
+[[nodiscard]] constexpr uint64_t packExtraDeps(uint32_t const RunId, uint32_t const Count) noexcept {
+    return (static_cast<uint64_t>(RunId) << 32) | static_cast<uint64_t>(Count);
+}
+[[nodiscard]] constexpr uint32_t getExtraDepsRunId(uint64_t const Word) noexcept {
+    return static_cast<uint32_t>(Word >> 32);
+}
+[[nodiscard]] constexpr uint32_t getExtraDepsCount(uint64_t const Word) noexcept {
+    return static_cast<uint32_t>(Word);
+}
+
 } // namespace
 
-namespace detail {
 
 /**
  * @brief 单次执行中每节点的入队负载(每次执行原位重置).
@@ -112,7 +150,6 @@ struct GraphRunCore {
     }
 };
 
-} // namespace detail
 
 // ============================ 核心静态助手 ==================================
 
@@ -126,19 +163,19 @@ void invokeNodeThunk(void* Raw) noexcept;
 /**
  * @brief 从失败节点出发 BFS 取消可达后继(定义在 failNodeCore 之后, 前置声明).
  */
-void cancelUnreachableCore(detail::GraphRunCore& Core, NodeId FailedNode);
+void cancelUnreachableCore(task::GraphRunCore& Core, NodeId FailedNode);
 
 /**
  * @brief 节点失败: 记录 + 取消可达后继(定义在 failNodeCore 之后, 前置声明).
  */
-void failNodeCore(detail::GraphRunCore& Core, NodeId Node, TaskError Error);
+void failNodeCore(task::GraphRunCore& Core, NodeId Node, TaskError Error);
 
 /**
  * @brief 按亲和分发入队一个已 Queued 的节点.
  * @note 入队被拒绝(池停止 / 队列无驱动者等)时把节点转为 Failed 并触发
  *       可达取消 —— 绝不把节点永久卡死在 Queued 使整图挂起.
  */
-void enqueueCore(detail::GraphRunCore& Core, NodeId const Node) {
+void enqueueCore(task::GraphRunCore& Core, NodeId const Node) {
     NodeDef const& Def = Core.Storage->Nodes[Node.Index];
     Job Item{&Core.JobDatas[Node.Index], &invokeNodeThunk};
     bool const Accepted = (Def.Affinity == ENamedThread::Any)
@@ -153,8 +190,8 @@ void enqueueCore(detail::GraphRunCore& Core, NodeId const Node) {
 /**
  * @brief 成功后继传播: 最后一个前置完成者触发入队.
  */
-void propagateSuccessCore(detail::GraphRunCore& Core, uint32_t const NodeIndex) {
-    detail::GraphStorage const& Storage = *Core.Storage;
+void propagateSuccessCore(task::GraphRunCore& Core, uint32_t const NodeIndex) {
+    task::GraphStorage const& Storage = *Core.Storage;
     uint32_t const Begin = Storage.EdgeOffsets[NodeIndex];
     uint32_t const End   = Storage.EdgeOffsets[NodeIndex + 1];
     for (uint32_t Edge = Begin; Edge < End; ++Edge) {
@@ -174,7 +211,7 @@ void propagateSuccessCore(detail::GraphRunCore& Core, uint32_t const NodeIndex) 
 /**
  * @brief 节点失败: 记录 + 取消可达后继; 终态计数为最后一次访问.
  */
-void failNodeCore(detail::GraphRunCore& Core, NodeId const Node, TaskError Error) {
+void failNodeCore(task::GraphRunCore& Core, NodeId const Node, TaskError Error) {
     NodeRun& State = Core.States[Node.Index];
     State.State.store(stateValue(ENodeState::Failed), std::memory_order_release);
     {
@@ -193,13 +230,13 @@ void failNodeCore(detail::GraphRunCore& Core, NodeId const Node, TaskError Error
 /**
  * @brief 从失败节点出发 BFS 取消可达后继(Queued/Idle); Running 非抢占.
  */
-void cancelUnreachableCore(detail::GraphRunCore& Core, NodeId const FailedNode) {
+void cancelUnreachableCore(task::GraphRunCore& Core, NodeId const FailedNode) {
     std::vector<uint32_t> Queue;
     Queue.push_back(FailedNode.Index);
 
     for (size_t Cursor = 0; Cursor < Queue.size(); ++Cursor) {
         uint32_t const Current = Queue[Cursor];
-        detail::GraphStorage const& Storage = *Core.Storage;
+        task::GraphStorage const& Storage = *Core.Storage;
         uint32_t const Begin = Storage.EdgeOffsets[Current];
         uint32_t const End   = Storage.EdgeOffsets[Current + 1];
         for (uint32_t Edge = Begin; Edge < End; ++Edge) {
@@ -230,12 +267,12 @@ void cancelUnreachableCore(detail::GraphRunCore& Core, NodeId const FailedNode) 
  * @brief 节点成功完成: 置 Done, 动态依赖未归零则等待补触发, 否则传播;
  *        终态计数为对运行状态的最后一次访问.
  */
-void finishNodeCore(detail::GraphRunCore& Core, NodeId const Node) {
+void finishNodeCore(task::GraphRunCore& Core, NodeId const Node) {
     NodeRun& State = Core.States[Node.Index];
     State.State.store(stateValue(ENodeState::Done), std::memory_order_release);
 
     // 动态依赖未归零: 等待 ExtraDependency::release 补触发传播
-    if (State.ExtraDeps.load(std::memory_order_acquire) != 0) {
+    if (getExtraDepsCount(State.ExtraDeps.load(std::memory_order_acquire)) != 0) {
         Core.CompletedCount.fetch_add(1, std::memory_order_acq_rel);
         Core.Progress.release();
         return;
@@ -253,8 +290,8 @@ void finishNodeCore(detail::GraphRunCore& Core, NodeId const Node) {
  *       返回, 不再解引用核心的任何其它字段.
  */
 void invokeNodeThunk(void* Raw) noexcept {
-    detail::NodeJobData const& Data = *static_cast<detail::NodeJobData const*>(Raw);
-    detail::GraphRunCore& Core = *Data.Core;
+    task::NodeJobData const& Data = *static_cast<task::NodeJobData const*>(Raw);
+    task::GraphRunCore& Core = *Data.Core;
     NodeRun& State = Core.States[Data.Node.Index];
 
     uint32_t Expected = stateValue(ENodeState::Queued);
@@ -302,6 +339,26 @@ void invokeNodeThunk(void* Raw) noexcept {
 }
 
 } // namespace
+
+} // namespace pictor::infra::task
+
+namespace pictor::infra {
+// 内部类型与文件级助手经 using 引入: 公开方法仍以无前缀名引用内部实现.
+using pictor::infra::task::GraphRunCore;
+using pictor::infra::task::GraphStorage;
+using pictor::infra::task::NodeRun;
+using pictor::infra::task::NodeJobData;
+using pictor::infra::task::GNextGraphGeneration;
+using pictor::infra::task::MaxRecordedFailures;
+using pictor::infra::task::RunSyncSpinBudget;
+using pictor::infra::task::RunSyncSleepStep;
+using pictor::infra::task::nowNanoseconds;
+using pictor::infra::task::stateValue;
+using pictor::infra::task::packExtraDeps;
+using pictor::infra::task::getExtraDepsRunId;
+using pictor::infra::task::getExtraDepsCount;
+using pictor::infra::task::enqueueCore;
+using pictor::infra::task::propagateSuccessCore;
 
 // ============================ GraphBuilder ==================================
 
@@ -369,7 +426,7 @@ GraphDef GraphBuilder::build() {
 
     // 构建失败时也携带存储(仅 BuildError): 调用方可从返回的 GraphDef 读取原因
     auto const Fail = [](std::string Message) -> GraphDef {
-        auto Storage = std::make_shared<detail::GraphStorage>();
+        auto Storage = std::make_shared<task::GraphStorage>();
         Storage->BuildError = std::move(Message);
         GraphDef Result;
         Result.Storage_ = std::move(Storage);
@@ -477,7 +534,7 @@ GraphDef GraphBuilder::build() {
     }
 
     // ⑦ 构建存储: 名字驻留 + 状态数组(持久分配, 每次执行原位重置)
-    auto Storage = std::make_shared<detail::GraphStorage>();
+    auto Storage = std::make_shared<task::GraphStorage>();
     Storage->Generation = Impl.Generation;
 
     size_t NameBytes = 0;
@@ -508,6 +565,10 @@ GraphDef GraphBuilder::build() {
 }
 
 // ============================ GraphDef ======================================
+
+bool GraphDef::isValid() const noexcept {
+    return Storage_ != nullptr && Storage_->BuildError.empty();
+}
 
 std::string_view GraphDef::getBuildError() const noexcept {
     if (!Storage_ || Storage_->BuildError.empty()) {
@@ -565,7 +626,7 @@ GraphRun::GraphRun(GraphDef const& Def)
     : Def_(&Def) {
     assert(Def.isValid() && "GraphRun: 图定义必须有效");
     if (Def.isValid()) {
-        Core_ = std::make_shared<detail::GraphRunCore>(Def.Storage_);
+        Core_ = std::make_shared<task::GraphRunCore>(Def.Storage_);
     }
 }
 
@@ -612,27 +673,29 @@ ENodeState GraphRun::getNodeState(NodeId const Node) const noexcept {
 }
 
 void GraphRun::doReset() {
-    detail::GraphRunCore& Core = *Core_;
+    task::GraphRunCore& Core = *Core_;
     uint32_t const NodeCount = Def_->getNodeCount();
     Core.CompletedCount.store(0, std::memory_order_relaxed);
     Core.Failures.clear();
     Core.TruncatedFailures = 0;
     Core.StopSource = std::stop_source{};
-    // 执行代际: 动态依赖句柄携带, 迟到归还按此校验丢弃
-    Core.CurrentRunId.fetch_add(1, std::memory_order_relaxed);
+    // 执行代际: 动态依赖句柄携带; 本轮 RunId 同时打入每个节点的依赖字高
+    // 32 位, 迟到归还按此校验丢弃. fetch_add 返回旧值, +1 即本轮新 id.
+    uint32_t const RunId = Core.CurrentRunId.fetch_add(1, std::memory_order_relaxed) + 1;
 
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         NodeRun& State = Core.States[Index];
         State.Pending.store(Def_->getIndegree(Index), std::memory_order_relaxed);
         State.State.store(stateValue(ENodeState::Idle), std::memory_order_relaxed);
-        State.ExtraDeps.store(0, std::memory_order_relaxed);
+        // 依赖字: RunId<<32 | 0(计数清零), 代际与计数绑定为单一原子存储.
+        State.ExtraDeps.store(packExtraDeps(RunId, 0), std::memory_order_relaxed);
         State.Propagated.store(0, std::memory_order_relaxed);
-        Core.JobDatas[Index] = detail::NodeJobData{Core_, NodeId{Index, Def_->getGeneration()}};
+        Core.JobDatas[Index] = task::NodeJobData{Core_, NodeId{Index, Def_->getGeneration()}};
     }
 }
 
 void GraphRun::enqueueReadyNodes() {
-    detail::GraphRunCore& Core = *Core_;
+    task::GraphRunCore& Core = *Core_;
     uint32_t const NodeCount = Def_->getNodeCount();
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         NodeRun& State = Core.States[Index];
@@ -648,7 +711,7 @@ void GraphRun::enqueueReadyNodes() {
 }
 
 void GraphRun::doCancelAll() noexcept {
-    detail::GraphRunCore& Core = *Core_;
+    task::GraphRunCore& Core = *Core_;
     uint32_t const NodeCount = Def_->getNodeCount();
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         NodeRun& State = Core.States[Index];
@@ -672,7 +735,7 @@ void GraphRun::doCancelAll() noexcept {
 
 GraphRunResult GraphRun::makeResult() const noexcept {
     GraphRunResult Result;
-    detail::GraphRunCore const& Core = *Core_;
+    task::GraphRunCore const& Core = *Core_;
     uint32_t const NodeCount = Def_->getNodeCount();
 
     uint32_t DoneCount = 0;
@@ -711,7 +774,7 @@ GraphRunResult GraphRun::doRunSync(
         return Result;
     }
 
-    detail::GraphRunCore& Core = *Core_;
+    task::GraphRunCore& Core = *Core_;
     Core.ActivePool = &Pool;
     doReset();
     Core.RunStartNs = nowNanoseconds();
@@ -789,8 +852,16 @@ ExtraDependency JobContext::addExtraDependency() {
     NodeRun& State = Core->States[Node.Index];
     assert(State.State.load(std::memory_order_acquire) == stateValue(ENodeState::Running) &&
            "addExtraDependency: 动态依赖只能在节点 Running 期间挂载");
-    State.ExtraDeps.fetch_add(1, std::memory_order_relaxed);
-    return ExtraDependency{Core, Node.Index, Core->CurrentRunId.load(std::memory_order_acquire)};
+    // CAS 循环: 在依赖字当前 RunId 之下递增计数(低 32 位). 句柄携带 RunId,
+    // release 侧按同一 RunId 原子地比对并递减 —— 代际与计数永不分离.
+    uint64_t Word = State.ExtraDeps.load(std::memory_order_relaxed);
+    for (;;) {
+        uint32_t const RunId = getExtraDepsRunId(Word);
+        if (State.ExtraDeps.compare_exchange_weak(
+                Word, Word + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            return ExtraDependency{Core, Node.Index, RunId};
+        }
+    }
 }
 
 void* JobContext::getUser() const noexcept {
@@ -808,20 +879,29 @@ void ExtraDependency::release() const noexcept {
     if (Core == nullptr) {
         return;
     }
-    // 代际校验: 迟到的归还(上一轮执行)不得扣减本轮复用的 ExtraDeps 计数,
-    // 否则可能把本轮节点提前推入传播路径, 破坏后继的数据依赖.
-    if (Core->CurrentRunId.load(std::memory_order_acquire) != RunId) {
-        return;
-    }
     NodeRun& State = Core->States[NodeIndex];
-    if (State.ExtraDeps.fetch_sub(1, std::memory_order_acq_rel) != 1) {
-        return;   // 非最后一个归还
-    }
-    // 最后一个归还且节点已完成: 补触发后继传播(认领保证恰好一次)
-    if (State.State.load(std::memory_order_acquire) == stateValue(ENodeState::Done) &&
-        State.Propagated.exchange(1, std::memory_order_acq_rel) == 0) {
-        propagateSuccessCore(*Core, NodeIndex);
+    // 代际比对与计数扣减合并为同一原子字上的 CAS: 迟到的归还(上一轮执行)
+    // 其 RunId 与本轮依赖字高 32 位不匹配, 直接丢弃, 绝不扣减本轮复用的计数.
+    uint64_t Word = State.ExtraDeps.load(std::memory_order_acquire);
+    for (;;) {
+        if (getExtraDepsRunId(Word) != RunId) {
+            return;   // 迟到归还: 代际不匹配, 丢弃
+        }
+        uint32_t const Count = getExtraDepsCount(Word);
+        // 防御: 计数已归零的重复归还按 no-op 处理, 不传播也不下溢.
+        uint64_t const NewWord = (Count == 0) ? Word : Word - 1;
+        if (State.ExtraDeps.compare_exchange_weak(
+                Word, NewWord, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            if (Count == 1) {
+                // 最后一个归还且节点已完成: 补触发后继传播(Propagated 认领恰好一次)
+                if (State.State.load(std::memory_order_acquire) == stateValue(ENodeState::Done) &&
+                    State.Propagated.exchange(1, std::memory_order_acq_rel) == 0) {
+                    propagateSuccessCore(*Core, NodeIndex);
+                }
+            }
+            return;
+        }
     }
 }
 
-} // namespace pictor::infra::task
+} // namespace pictor::infra

@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// TaskError.hpp — 任务系统业务层错误类型
+// TaskError.hpp — 任务系统业务层错误类型(公开接口)
 // ============================================================================
 //
 // 任务系统遵循"业务错误走值通道、基础设施错误 fatal"的约定:
@@ -10,12 +10,14 @@
 //     throwXXX / terminate 语义(-fno-exceptions 构建下终止).
 //
 // 命名: 类型大驼峰, 枚举 E- 前缀, 函数小驼峰动词开头(devnote.md).
+// 内部实现(std::error_category 单例)位于 impl/TaskErrorImpl.hpp,
+// 命名空间 pictor::infra::task, 不对外暴露.
 
 #include <cstdint>
 #include <string>
 #include <system_error>
 
-namespace pictor::infra::task {
+namespace pictor::infra {
 
 /**
  * @brief 任务系统业务错误码.
@@ -61,81 +63,42 @@ struct TaskError {
 
 /**
  * @brief 把 ETaskErrorCode 转换为 std::error_code.
- * @param Code ETaskErrorCode  业务错误码.
- * @return std::error_code  绑定 pictor.task 类别的错误码.
  */
 [[nodiscard]] std::error_code makeTaskErrorCode(ETaskErrorCode Code) noexcept;
 
 /**
  * @brief 构造取消错误.
- * @param Message std::string  上下文描述(可为空).
  */
 [[nodiscard]] TaskError makeCancelledError(std::string Message = {});
 
 /**
  * @brief 构造图节点失败错误.
- * @param Message std::string  上下文描述(可为空).
  */
 [[nodiscard]] TaskError makeNodeFailedError(std::string Message = {});
 
 /**
  * @brief 构造图构建失败错误.
- * @param Message std::string  上下文描述(可为空).
  */
 [[nodiscard]] TaskError makeGraphBuildError(std::string Message = {});
 
 /**
  * @brief 构造结构化并发作用域失败错误.
- * @param Message std::string  上下文描述(可为空).
  */
 [[nodiscard]] TaskError makeScopeFailedError(std::string Message = {});
 
 /**
  * @brief 构造超时错误.
- * @param Message std::string  上下文描述(可为空).
  */
 [[nodiscard]] TaskError makeTimeoutError(std::string Message = {});
 
-namespace detail {
+} // namespace pictor::infra
 
-/**
- * @brief pictor.task 错误类别(std::error_category).
- */
-class TaskErrorCategory final : public std::error_category {
-public:
-    /**
-     * @brief 类别名.
-     */
-    [[nodiscard]] char const* name() const noexcept override { return "pictor.task"; }
+#include <infra/task/impl/TaskErrorImpl.hpp>
 
-    /**
-     * @brief 把类别内错误码转为可读消息.
-     */
-    [[nodiscard]] std::string message(int const Value) const override {
-        switch (static_cast<ETaskErrorCode>(Value)) {
-            case ETaskErrorCode::Cancelled:   return "cancelled";
-            case ETaskErrorCode::NodeFailed:  return "node failed";
-            case ETaskErrorCode::GraphBuild:  return "graph build failed";
-            case ETaskErrorCode::ScopeFailed: return "task scope failed";
-            case ETaskErrorCode::Timeout:     return "timeout";
-            default:                          return "unknown task error";
-        }
-    }
-};
-
-/**
- * @brief 获取进程级 pictor.task 错误类别单例.
- * @note G- 前缀: 进程级全局对象(函数内静态, 首次使用时构造).
- */
-inline std::error_category const& getTaskErrorCategory() noexcept {
-    static TaskErrorCategory GTaskErrorCategory;
-    return GTaskErrorCategory;
-}
-
-} // namespace detail
+namespace pictor::infra {
 
 inline std::error_code makeTaskErrorCode(ETaskErrorCode const Code) noexcept {
-    return {static_cast<int>(Code), detail::getTaskErrorCategory()};
+    return {static_cast<int>(Code), task::getTaskErrorCategory()};
 }
 
 inline TaskError makeCancelledError(std::string Message) {
@@ -158,4 +121,4 @@ inline TaskError makeTimeoutError(std::string Message) {
     return TaskError{makeTaskErrorCode(ETaskErrorCode::Timeout), std::move(Message)};
 }
 
-} // namespace pictor::infra::task
+} // namespace pictor::infra

@@ -18,7 +18,7 @@
 
 #include <infra/common/Basic.hpp>
 
-namespace pictor::infra::task {
+namespace pictor::infra {
 
 /**
  * @brief 追踪事件类型.
@@ -102,4 +102,4 @@ private:
     TraceEvent Buffer_[Capacity];
 };
 
-} // namespace pictor::infra::task
+} // namespace pictor::infra

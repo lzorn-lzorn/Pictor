@@ -4,7 +4,7 @@
 // ============================================================================
 //
 // Job 是调度器的统一可执行单元(16 字节 POD):
-//   * 函数式任务: fromCallable —— 闭包经引擎分配器池化(Transient), 执行后归还;
+//   * 函数式任务: fromCallable —— 闭包经引擎分配器池化(默认生命周期), 执行后归还;
 //   * 协程任务:    fromCoroutine / fromDetachedCoroutine —— 零分配桥接.
 //
 // 契约:
@@ -22,7 +22,7 @@
 #include <infra/memory/MemoryAllocator.hpp>
 #include <infra/task/TaskError.hpp>
 
-namespace pictor::infra::task {
+namespace pictor::infra {
 
 /**
  * @brief 任务模块保留的分配资源域(供 MemoryTracker 按域统计).
@@ -109,6 +109,14 @@ struct Job {
                     } else {
                         throw;   // 无错误槽: 沿 noexcept 边界终止(契约)
                     }
+                } catch (...) {
+                    // 非 std 异常(如 int / 自定义非标准类型)同样经错误槽收敛,
+                    // 避免沿 noexcept 边界直接 terminate 而丢上下文.
+                    if (Self->ErrorSink != nullptr) {
+                        *Self->ErrorSink = makeScopeFailedError("task threw non-std exception");
+                    } else {
+                        throw;
+                    }
                 }
 #else
                 Self->Callable();
@@ -125,4 +133,4 @@ struct Job {
 static_assert(std::is_trivially_copyable_v<Job>);
 static_assert(sizeof(Job) == 2 * sizeof(void*));
 
-} // namespace pictor::infra::task
+} // namespace pictor::infra

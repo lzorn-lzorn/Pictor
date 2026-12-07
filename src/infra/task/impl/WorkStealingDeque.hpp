@@ -20,7 +20,7 @@
 #include <infra/memory/MemoryAllocator.hpp>
 #include <infra/task/Job.hpp>
 
-namespace pictor::infra::task::detail {
+namespace pictor::infra::task {
 
 class WorkStealingDeque {
     /**
@@ -174,4 +174,4 @@ private:
     std::vector<BufferHeader*> RetiredBuffers_;   // 仅拥有者访问; 析构统一归还
 };
 
-} // namespace pictor::infra::task::detail
+} // namespace pictor::infra::task

@@ -22,7 +22,7 @@
 #include <vector>
 
 #include <infra/serde/SerdeEngine.hpp>
-#include <infra/serde/detail/vendor/json.hpp>
+#include <infra/serde/impl/vendor/json.hpp>
 #include <infra/common/Exception.hpp>
 
 namespace pictor::infra{
@@ -101,7 +101,7 @@ inline std::optional<SerdeBinary> base64Decode(std::string_view in) {
 // 两套互不兼容的扩展（参数顺序亦不同），且 timegm 在严格 ANSI 模式（-std=c++NN）下于部分
 // libc 中不可见。这里改用整数历法运算（Howard Hinnant 算法）自行换算 UTC 日历字段，
 // 不依赖平台 API、本地时区、区域设置与全局状态，Windows / macOS / Linux 结果完全一致，且线程安全。
-namespace impl{
+namespace serde{
 
 // 公历日期 -> 自 1970-01-01 (UTC) 起的天数，支持 1970 之前的负天数
 [[nodiscard]] constexpr std::int64_t getDaysFromCivil(int Y, unsigned M, unsigned D) noexcept {
@@ -126,7 +126,7 @@ constexpr void getCivilFromDays(std::int64_t Z, int &Y, unsigned &M, unsigned &D
     D                  = Doy - (153u * Mp + 2u) / 5u + 1u;                          // [1, 31]
     Y                  = static_cast<int>(static_cast<std::int64_t>(Yoe) + Era * 400 + (M <= 2u ? 1 : 0));
 }
-} // namespace impl
+} // namespace serde
 
 inline std::string toIso8601(std::chrono::system_clock::time_point Tp) {
     // 向负无穷取整到秒 / 天：1970 之前的时间点同样正确（不依赖 to_time_t 的舍入方向）
@@ -137,7 +137,7 @@ inline std::string toIso8601(std::chrono::system_clock::time_point Tp) {
     int Y      = 0;
     unsigned M = 0;
     unsigned D = 0;
-    impl::getCivilFromDays(Days.count(), Y, M, D);
+    serde::getCivilFromDays(Days.count(), Y, M, D);
 
     const std::chrono::hours Hour  = std::chrono::duration_cast<std::chrono::hours>(Tod);
     const std::chrono::minutes Min = std::chrono::duration_cast<std::chrono::minutes>(Tod) % 60;
@@ -190,12 +190,12 @@ inline std::optional<std::chrono::system_clock::time_point> fromIso8601(std::str
         return std::nullopt;
 
     const std::int64_t Days =
-        impl::getDaysFromCivil(Y, static_cast<unsigned>(Mo), static_cast<unsigned>(D));
+        serde::getDaysFromCivil(Y, static_cast<unsigned>(Mo), static_cast<unsigned>(D));
     // 回代校验：拒绝 2 月 30 日这类历法上不存在的日期
     int Ye      = 0;
     unsigned Me = 0;
     unsigned De = 0;
-    impl::getCivilFromDays(Days, Ye, Me, De);
+    serde::getCivilFromDays(Days, Ye, Me, De);
     if (Ye != Y || Me != static_cast<unsigned>(Mo) || De != static_cast<unsigned>(D))
         return std::nullopt;
 

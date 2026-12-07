@@ -13,51 +13,51 @@
 #include <infra/task/TaskGraph.hpp>
 #include <infra/task/TaskScope.hpp>
 
-namespace pictor::infra::task::detail {
+namespace pictor::infra::task {
 
 // 显式实例化: 强制公共模板的全体非模板成员被完整编译
-template class Task<void>;
-template class Task<int>;
-template class Task<std::expected<void, TaskError>>;
+template class pictor::infra::Task<void>;
+template class pictor::infra::Task<int>;
+template class pictor::infra::Task<std::expected<void, pictor::infra::TaskError>>;
 template struct TaskAwaiter<void>;
 template struct TaskAwaiter<int>;
-template struct TaskAwaiter<std::expected<void, TaskError>>;
+template struct TaskAwaiter<std::expected<void, pictor::infra::TaskError>>;
 
 namespace {
 
-[[maybe_unused]] Task<int> smokeInt() { co_return 42; }
+[[maybe_unused]] pictor::infra::Task<int> smokeInt() { co_return 42; }
 
-[[maybe_unused]] Task<void> smokeVoid() { co_return; }
+[[maybe_unused]] pictor::infra::Task<void> smokeVoid() { co_return; }
 
-[[maybe_unused]] Task<std::expected<void, TaskError>> smokeExpected(bool const Fail) {
+[[maybe_unused]] pictor::infra::Task<std::expected<void, pictor::infra::TaskError>> smokeExpected(bool const Fail) {
     if (Fail) {
         co_return std::unexpected(makeCancelledError("smoke"));
     }
     co_return {};
 }
 
-[[maybe_unused]] Task<std::expected<void, TaskError>> smokeAwaitChain() {
+[[maybe_unused]] pictor::infra::Task<std::expected<void, pictor::infra::TaskError>> smokeAwaitChain() {
     auto First = smokeExpected(false);
-    std::expected<void, TaskError> Result = co_await std::move(First);
+    std::expected<void, pictor::infra::TaskError> Result = co_await std::move(First);
     if (!Result) {
         co_return Result;
     }
     auto Second = smokeInt();
     int const Value = co_await std::move(Second);
-    co_return (Value == 42) ? std::expected<void, TaskError>{}
+    co_return (Value == 42) ? std::expected<void, pictor::infra::TaskError>{}
                             : std::unexpected(makeScopeFailedError("smoke"));
 }
 
-[[maybe_unused]] Task<std::expected<void, TaskError>> smokeScope(WorkerPool& Pool) {
+[[maybe_unused]] pictor::infra::Task<std::expected<void, pictor::infra::TaskError>> smokeScope(WorkerPool& Pool) {
     TaskScope Scope(Pool);
-    Scope.spawn([]() -> Task<std::expected<void, TaskError>> { co_return {}; });
+    Scope.spawn([]() -> pictor::infra::Task<std::expected<void, pictor::infra::TaskError>> { co_return {}; });
     co_return co_await Scope.join();
 }
 
-[[maybe_unused]] Task<std::expected<void, TaskError>> smokeParallelFor(WorkerPool& Pool) {
+[[maybe_unused]] pictor::infra::Task<std::expected<void, pictor::infra::TaskError>> smokeParallelFor(WorkerPool& Pool) {
     co_return co_await parallelFor(Pool, 64, [](size_t) {}, 8);
 }
 
 } // namespace
 
-} // namespace pictor::infra::task::detail
+} // namespace pictor::infra::task

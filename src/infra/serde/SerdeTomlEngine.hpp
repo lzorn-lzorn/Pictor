@@ -15,7 +15,7 @@
 #include <infra/common/Exception.hpp>
 
 #include <sstream>
-#include <infra/serde/detail/vendor/toml.hpp>
+#include <infra/serde/impl/vendor/toml.hpp>
 
 namespace pictor::infra{
 // ========================= TOML 后端 =========================

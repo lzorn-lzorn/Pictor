@@ -22,9 +22,9 @@
 #include <infra/task/Job.hpp>
 #include <infra/task/TraceRing.hpp>
 
-namespace pictor::infra::task {
+namespace pictor::infra {
 
-namespace detail { struct WorkerState; }
+namespace task { struct WorkerState; }
 
 /**
  * @brief 任务优先级(0..3, 数值越大优先级越高).
@@ -167,6 +167,10 @@ public:
      *       worker —— 已接受的 detached 协程帧不会泄漏, TaskScope 的 join
      *       不会因停止而永久挂起. 停止期间新提交一律被拒绝.
      *       worker 退出前冲刷线程缓存(AllocatorFacade::onThreadExit).
+     * @note 排空在调用 requestStop 的线程上内联执行已接受的任务: 库自身各层
+     *       (CancellationPoint/spawn/enqueueCore) 已按停止语义收敛, 但用户裸
+     *       Job(fromCallable)若阻塞(等 IO/外部事件), 排空将无法返回,
+     *       requestStop/~WorkerPool 会随之挂起 —— 用户任务必须可收敛.
      */
     void requestStop() noexcept;
 
@@ -181,7 +185,7 @@ private:
     /**
      * @brief worker 线程主循环.
      */
-    void doWorkerLoop(detail::WorkerState& State, std::stop_token Stop) noexcept;
+    void doWorkerLoop(task::WorkerState& State, std::stop_token Stop) noexcept;
 
     /**
      * @brief 执行单个任务并记录追踪事件.
@@ -201,4 +205,4 @@ private:
     std::unique_ptr<Impl> Impl_;
 };
 
-} // namespace pictor::infra::task
+} // namespace pictor::infra

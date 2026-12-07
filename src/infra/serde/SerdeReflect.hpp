@@ -16,7 +16,7 @@
 
 namespace pictor::infra{
 // ========================= 类型检测（toAdt/fromAdt 用） =========================
-namespace impl{
+namespace serde{
 // 说明：std::false_type / std::true_type 的成员是 value（小写），本文件统一以 Value 暴露
 //       （与 NameOf / VariablesOf / FunctionsOf 保持一致），否则 ::Value 不是合法成员。
 template<typename Ty, typename = void>
@@ -63,13 +63,13 @@ template<typename V, typename... R>
 struct IsStringMap<std::unordered_map<std::string, V, R...> > : std::true_type {
     static constexpr bool Value = true;
 };
-} // namespace impl
+} // namespace serde
 
 // ========================= 业务类型 -> SerdeADT（反射驱动） =========================
 template<typename Ty>
 SerdeADT toAdt(const Ty &Obj);
 
-namespace impl{
+namespace serde{
 // @notice 反射成员遍历的仿函数
 template<typename Ty>
 struct ToAdtMemberCollector {
@@ -105,18 +105,18 @@ SerdeADT toAdtImpl(const Ty &Obj) {
         return SerdeADT{Obj}; // 标量
     }
 }
-} // namespace impl
+} // namespace serde
 
 template<typename Ty>
 SerdeADT toAdt(const Ty &Obj) {
-    return impl::toAdtImpl(Obj);
+    return serde::toAdtImpl(Obj);
 }
 
 // ========================= SerdeADT -> 业务类型（反射驱动） =========================
 template<typename Ty>
 std::expected<Ty, std::string> fromAdt(const SerdeADT &Value);
 
-namespace impl{
+namespace serde{
 // @notice 反射成员写回的仿函数
 //   有异常构建: 成员转换失败直接抛(由 fromAdtImpl 的 catch 转回 expected);
 //   无异常构建: 经 Error 通道把错误带回 fromAdtImpl(保持可恢复), 不再抛。
@@ -240,11 +240,11 @@ std::expected<Ty, std::string> fromAdtImpl(const SerdeADT &Value) {
         }
     }
 }
-} // namespace impl
+} // namespace serde
 
 template<typename Ty>
 std::expected<Ty, std::string> fromAdt(const SerdeADT &Value) {
-    return impl::fromAdtImpl<Ty>(Value);
+    return serde::fromAdtImpl<Ty>(Value);
 }
 
 // 抛异常版（供运行时 invoke 内部使用）

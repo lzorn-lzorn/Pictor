@@ -116,13 +116,12 @@ void doForeach(ContainerType Container) noexcept
 **主名称空间::系统名称空间::内部模块名称空间**
 
 引擎的根命名空间为 `pictor::`, 所有组件均以其开头, 例如: infra 下的组件的 namespace 为 `pictor::infra`
-
-runtime 下由于会频繁地和开发者交互, 所以对于 runtime 下的模块, 往往直接以 `pictor::` 作为其 namespace
-所有内部是实现的名称空间统一使用 `pictor::impl::`
+对于一个模块而言, 内部名称空间往往意味着内部实现, 例如 task 系统, 其对外 API 均暴露在 `pictor::infra` 下
+但对于 task 系统的内部实现都是在 `pictor::infra::task::` 下完成的, 其存放在 `infra/task/impl/` 目录下. 
+如果有更合理的语义也可以不使用 impl 作为目录名, 对外的 API 放在外层目录中, 内部实现放在内部即可.
 
 ## 目录
-目录统一使用全小写的下划线来命名, 因为有的文件系统是不区别大小写的, 统一使用小写来防止不必
-要的问题
+目录统一使用全小写的下划线来命名, 因为有的文件系统是不区别大小写的, 统一使用小写来防止不必要的问题
 
 ### intermediate
 intermediate 下存放所有中间文件, 包括个中 benchmark 的结果和 ai 输出的 reports
