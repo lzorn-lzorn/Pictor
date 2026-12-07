@@ -115,8 +115,8 @@ public:
     /**
      * @brief 提交任务到全局 injector(按优先级分队列).
      * @param Item Job  任务.
-     * @param Priority EPriority  优先级(须 < Count, debug 断言).
-     * @return bool  已入队为 true; 停止中则丢弃并返回 false.
+     * @param Priority EPriority  优先级(须 < Count; 越界返回 false).
+     * @return bool  已入队为 true; 越界或停止中则丢弃并返回 false.
      * @note 阻塞式提交: 队列满时以 relax/yield 退避重试直到成功或停止.
      *       worker 线程上的提交直接入本地 WS-deque(LIFO 缓存局部性),
      *       优先级维度仅作用于外部(非 worker)提交; 需要非阻塞语义请用
@@ -127,8 +127,8 @@ public:
     /**
      * @brief 非阻塞提交: 队列满或停止中立即返回 false.
      * @param Item Job  任务.
-     * @param Priority EPriority  优先级(须 < Count, debug 断言).
-     * @return bool  已入队为 true.
+     * @param Priority EPriority  优先级(须 < Count; 越界返回 false).
+     * @return bool  已入队为 true; 越界/停止中为 false.
      * @note worker 线程上的提交与 submit 同样走本地 WS-deque.
      */
     bool trySubmit(Job Item, EPriority Priority = EPriority::Normal);
@@ -136,8 +136,8 @@ public:
     /**
      * @brief 提交任务到命名线程队列.
      * @param Item Job  任务.
-     * @param Thread ENamedThread  目标命名线程(须在 [Main, Audio] 且 < Count).
-     * @return bool  已入队为 true; 停止中则丢弃并返回 false.
+     * @param Thread ENamedThread  目标命名线程(须在 [Main, Audio]; Any/越界返回 false).
+     * @return bool  已入队为 true; 越界或停止中则丢弃并返回 false.
      */
     bool submitNamed(Job Item, ENamedThread Thread);
 

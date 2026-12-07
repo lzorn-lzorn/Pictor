@@ -130,7 +130,11 @@ PerWorkerStats const& WorkerPool::getWorkerStats(size_t const WorkerIndex) const
 
 bool WorkerPool::trySubmit(Job Item, EPriority const Priority) {
     Impl& Impl = *Impl_;
-    assert(std::to_underlying(Priority) < 4 && "trySubmit: 优先级越界");
+    assert(std::to_underlying(Priority) < std::to_underlying(EPriority::Count) && "trySubmit: 优先级越界");
+    // 硬校验: release 下误传越界优先级同样安全失败(不索引 Injectors[Count])
+    if (std::to_underlying(Priority) >= std::to_underlying(EPriority::Count)) {
+        return false;
+    }
     if (Item.Invoke == nullptr || Impl.IsStopping.load(std::memory_order_relaxed)) {
         return false;
     }
@@ -152,7 +156,11 @@ bool WorkerPool::trySubmit(Job Item, EPriority const Priority) {
 
 bool WorkerPool::submit(Job Item, EPriority const Priority) {
     Impl& Impl = *Impl_;
-    assert(std::to_underlying(Priority) < 4 && "submit: 优先级越界");
+    assert(std::to_underlying(Priority) < std::to_underlying(EPriority::Count) && "submit: 优先级越界");
+    // 硬校验: release 下误传越界优先级同样安全失败(不索引 Injectors[Count])
+    if (std::to_underlying(Priority) >= std::to_underlying(EPriority::Count)) {
+        return false;
+    }
     if (Item.Invoke == nullptr || Impl.IsStopping.load(std::memory_order_relaxed)) {
         return false;
     }
@@ -186,6 +194,10 @@ bool WorkerPool::submitNamed(Job Item, ENamedThread const Thread) {
     Impl& Impl = *Impl_;
     assert(Thread != ENamedThread::Any && std::to_underlying(Thread) < std::to_underlying(ENamedThread::Count) &&
            "submitNamed: 命名线程越界");
+    // 硬校验: release 下误传 Any/越界同样安全失败(不索引 NamedQueues[Count])
+    if (Thread == ENamedThread::Any || std::to_underlying(Thread) >= std::to_underlying(ENamedThread::Count)) {
+        return false;
+    }
     if (Item.Invoke == nullptr || Impl.IsStopping.load(std::memory_order_relaxed)) {
         return false;
     }
