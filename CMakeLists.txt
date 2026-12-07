@@ -39,8 +39,7 @@ option(PICTOR_BUILD_TESTS "Build the InfraTests executable (unit tests + benchma
 add_subdirectory(src/infra)
 
 if(PICTOR_BUILD_APP)
-    add_subdirectory(src/runtime/platform)
-    add_subdirectory(src/runtime/renderer)
+    add_subdirectory(src/runtime)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -64,7 +63,7 @@ if(PICTOR_BUILD_APP)
         target_compile_options(Pictor PRIVATE -Wall -Wextra)
     endif()
 
-    target_link_libraries(Pictor PRIVATE Renderer GenericPlatform Infra)
+    target_link_libraries(Pictor PRIVATE Engine)
 
     # Copy the runtime DLLs of the executable's transitive dependencies (e.g.
     # SDL3.dll, supplied by the renderer module) next to it, so it runs out of the

@@ -90,9 +90,17 @@ struct WorkerPool::Impl {
     std::unique_ptr<task::WorkerState[]> Workers;
 };
 
-WorkerPool::WorkerPool(Config Config)
-    : Impl_(std::make_unique<Impl>()) {
-    Impl& Impl = *Impl_;
+WorkerPool::WorkerPool() = default;
+
+bool WorkerPool::initialize(Config Config) {
+    if (isInitialized()) {
+        // TODO: 应该打日志
+        // assert(false && "WorkerPool::initialize: 已初始化(不可重复调用)");
+        return false;
+    }
+
+    ImplPtr = std::make_unique<Impl>();
+    Impl& Impl = *ImplPtr;
     Impl.Config = Config;
 
     size_t const Hardware = std::thread::hardware_concurrency();
@@ -108,6 +116,11 @@ WorkerPool::WorkerPool(Config Config)
             doWorkerLoop(State, Stop);
         });
     }
+    return true;
+}
+
+WorkerPool::WorkerPool(Config Config) {
+    (void)initialize(Config);
 }
 
 WorkerPool::~WorkerPool() {
@@ -116,21 +129,26 @@ WorkerPool::~WorkerPool() {
 
 WorkerPool& WorkerPool::global() {
     // 有意泄漏的进程级单例: 避免静态析构顺序与分配器/追踪器的交互.
-    static WorkerPool* const GPool = new WorkerPool();
+    // 注意: 必须以显式 Config 构造(默认构造函数是延迟模式, 不启动线程).
+    static auto* const GPool = new WorkerPool(Config{});
     return *GPool;
 }
 
 size_t WorkerPool::getWorkerCount() const noexcept {
-    return Impl_->WorkerCount;
+    return ImplPtr ? ImplPtr->WorkerCount : 0;
 }
 
 PerWorkerStats const& WorkerPool::getWorkerStats(size_t const WorkerIndex) const {
-    assert(WorkerIndex < Impl_->WorkerCount);
-    return Impl_->Stats[WorkerIndex];
+    assert(ImplPtr && "WorkerPool::getWorkerStats: 池未初始化");
+    assert(WorkerIndex < ImplPtr->WorkerCount);
+    return ImplPtr->Stats[WorkerIndex];
 }
 
 bool WorkerPool::trySubmit(Job Item, EPriority const Priority) {
-    Impl& Impl = *Impl_;
+    if (!isInitialized()) {
+        return false;   // 未初始化(延迟模式): 池不可用, 拒绝提交
+    }
+    Impl& Impl = *ImplPtr;
     assert(std::to_underlying(Priority) < std::to_underlying(EPriority::Count) && "trySubmit: 优先级越界");
     // 硬校验: release 下误传越界优先级同样安全失败(不索引 Injectors[Count])
     if (std::to_underlying(Priority) >= std::to_underlying(EPriority::Count)) {
@@ -159,7 +177,10 @@ bool WorkerPool::trySubmit(Job Item, EPriority const Priority) {
 }
 
 bool WorkerPool::submit(Job Item, EPriority const Priority) {
-    Impl& Impl = *Impl_;
+    if (!ImplPtr) {
+        return false;   // 未初始化(延迟模式): 池不可用, 拒绝提交
+    }
+    Impl& Impl = *ImplPtr;
     assert(std::to_underlying(Priority) < std::to_underlying(EPriority::Count) && "submit: 优先级越界");
     // 硬校验: release 下误传越界优先级同样安全失败(不索引 Injectors[Count])
     if (std::to_underlying(Priority) >= std::to_underlying(EPriority::Count)) {
@@ -198,7 +219,10 @@ bool WorkerPool::submit(Job Item, EPriority const Priority) {
 }
 
 bool WorkerPool::submitNamed(Job Item, ENamedThread const Thread) {
-    Impl& Impl = *Impl_;
+    if (!ImplPtr) {
+        return false;   // 未初始化(延迟模式): 池不可用, 拒绝提交
+    }
+    Impl& Impl = *ImplPtr;
     assert(Thread != ENamedThread::Any && std::to_underlying(Thread) < std::to_underlying(ENamedThread::Count) &&
            "submitNamed: 命名线程越界");
     // 硬校验: release 下误传 Any/越界同样安全失败(不索引 NamedQueues[Count])
@@ -226,14 +250,19 @@ bool WorkerPool::submitNamed(Job Item, ENamedThread const Thread) {
 }
 
 bool WorkerPool::isStopping() const noexcept {
-    return Impl_->IsStopping.load(std::memory_order_relaxed);
+    // 未初始化视为"不再接受新任务": 与停止态同语义, 使 CancellationPoint
+    // 等依赖本谓词的收敛路径在延迟模式下同样安全.
+    return ImplPtr == nullptr || ImplPtr->IsStopping.load(std::memory_order_relaxed);
 }
 
 void WorkerPool::pumpNamed(ENamedThread const Thread) {
     if (Thread == ENamedThread::Any) {
         return;
     }
-    Impl& Impl = *Impl_;
+    if (!ImplPtr) {
+        return;   // 未初始化(延迟模式): 无队列可消费
+    }
+    Impl& Impl = *ImplPtr;
     auto& Queue = Impl.NamedQueues[std::to_underlying(Thread)];
 
     task::WorkerState* const Worker = task::GCurrentWorkerState;
@@ -251,7 +280,10 @@ void WorkerPool::pumpNamed(ENamedThread const Thread) {
 }
 
 bool WorkerPool::tryExecuteOne() {
-    Impl& Impl = *Impl_;
+    if (!ImplPtr) {
+        return false;   // 未初始化(延迟模式): 无可执行任务
+    }
+    Impl& Impl = *ImplPtr;
     task::WorkerState* const Worker = task::GCurrentWorkerState;
     PerWorkerStats& Stats = Worker != nullptr ? Impl.Stats[Worker->Index] : Impl.HelperStats;
 
@@ -280,7 +312,7 @@ bool WorkerPool::tryExecuteOne() {
 }
 
 bool WorkerPool::tryPopInjector(Job& OutItem) {
-    Impl& Impl = *Impl_;
+    Impl& Impl = *ImplPtr;
 
     // 反饥饿: 连续被跳过超过阈值的低优先级队列强制取件
     for (uint32_t Priority = 0; Priority < 4; ++Priority) {
@@ -319,7 +351,7 @@ bool WorkerPool::tryPopInjector(Job& OutItem) {
 }
 
 bool WorkerPool::trySteal(Job& OutItem, PerWorkerStats& Stats) {
-    Impl& Impl = *Impl_;
+    Impl& Impl = *ImplPtr;
     size_t const Count = Impl.WorkerCount;
     if (Count == 0) {
         return false;
@@ -360,11 +392,11 @@ void WorkerPool::doRunJob(Job Item, PerWorkerStats& Stats) noexcept {
 }
 
 void WorkerPool::doWorkerLoop(task::WorkerState& State, std::stop_token Stop) noexcept {
-    Impl& Impl = *Impl_;
+    Impl& Impl = *ImplPtr;
     task::GCurrentWorkerState = &State;
 
     // 预热线程缓存(可选): worker 首次分配即命中, 消除运行期冷启动
-    if (Impl.Config.PrewarmThreadCache) {
+    if (Impl.Config.EnablePrewarmThreadCache) {
         AllocatorWarmupPlan Plan;
         Plan.BlocksPerThreadCache = 8;
         (void)AllocatorFacade::warmupThreadCache(Plan);
@@ -408,31 +440,31 @@ void WorkerPool::doWorkerLoop(task::WorkerState& State, std::stop_token Stop) no
 }
 
 void WorkerPool::requestStop() noexcept {
-    if (!Impl_) {
+    if (!ImplPtr) {
         return;
     }
-    if (Impl_->IsStopping.exchange(true, std::memory_order_relaxed)) {
+    if (ImplPtr->IsStopping.exchange(true, std::memory_order_relaxed)) {
         return;
     }
-    for (size_t Index = 0; Index < Impl_->WorkerCount; ++Index) {
-        Impl_->Workers[Index].Thread.request_stop();
+    for (size_t Index = 0; Index < ImplPtr->WorkerCount; ++Index) {
+        ImplPtr->Workers[Index].Thread.request_stop();
     }
-    for (size_t Index = 0; Index < Impl_->WorkerCount; ++Index) {
-        Impl_->IdleSemaphore.release();
+    for (size_t Index = 0; Index < ImplPtr->WorkerCount; ++Index) {
+        ImplPtr->IdleSemaphore.release();
     }
 
     // 排空语义: 执行 injector 与命名队列中已接受的任务(worker 各自排空
     // 本地队列) —— detached 协程帧不会泄漏; 排空期间的新提交被 IsStopping
     // 拒绝, 故本循环必然终止. 任务内提交失败由各层(CancellationPoint/
     // TaskGraph enqueue)按停止语义收敛.
-    for (auto& Queue : Impl_->Injectors) {
+    for (auto& Queue : ImplPtr->Injectors) {
         while (std::optional<Job> const Item = Queue.tryPop()) {
             if (Item->Invoke != nullptr) {
                 Item->Invoke(Item->Data);
             }
         }
     }
-    for (auto& Queue : Impl_->NamedQueues) {
+    for (auto& Queue : ImplPtr->NamedQueues) {
         while (std::optional<Job> const Item = Queue.tryPop()) {
             if (Item->Invoke != nullptr) {
                 Item->Invoke(Item->Data);

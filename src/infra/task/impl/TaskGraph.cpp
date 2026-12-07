@@ -124,19 +124,19 @@ struct GraphRunCore {
 
     // 执行状态: 每次执行原位重置; 经引擎分配器零初始化分配(跨线程可写).
     std::unique_ptr<NodeRun[], NodeRunArrayDeleter> States;
-    std::unique_ptr<NodeJobData[]> JobDatas;   // 全局 new 已被引擎分配器覆盖
+    std::unique_ptr<NodeJobData[]>                  JobDatas; // 全局 new 已被引擎分配器覆盖
 
-    std::stop_source StopSource;
+    std::stop_source      StopSource;
     std::atomic<uint32_t> CompletedCount{0};
     // 终态计数即唤醒(acq_rel + release): doRunSync 空闲等待被即时唤醒,
     // 不再依赖最长 100µs 的轮询.
     std::counting_semaphore<1u << 30> Progress{0};
-    std::vector<TaskError> Failures;
-    mutable std::mutex FailureMutex;   // mutable: makeResult 在 const 路径持锁拷贝
-    uint32_t TruncatedFailures = 0;
-    uint64_t RunStartNs = 0;
-    std::atomic<uint32_t> CurrentRunId{0};   // 执行代际(动态依赖的迟到归还校验)
-    WorkerPool* ActivePool = nullptr;
+    std::vector<TaskError>            Failures;
+    mutable std::mutex                FailureMutex; // mutable: makeResult 在 const 路径持锁拷贝
+    uint32_t                          TruncatedFailures = 0;
+    uint64_t                          RunStartNs        = 0;
+    std::atomic<uint32_t>             CurrentRunId{0}; // 执行代际(动态依赖的迟到归还校验)
+    WorkerPool*                       ActivePool = nullptr;
 
     explicit GraphRunCore(std::shared_ptr<GraphStorage const> InStorage)
         : Storage(std::move(InStorage))
@@ -429,7 +429,7 @@ GraphDef GraphBuilder::build() {
         auto Storage = std::make_shared<task::GraphStorage>();
         Storage->BuildError = std::move(Message);
         GraphDef Result;
-        Result.Storage_ = std::move(Storage);
+        Result.InnerStorage = std::move(Storage);
         return Result;
     };
 
@@ -560,121 +560,121 @@ GraphDef GraphBuilder::build() {
     Storage->StableTopo  = std::move(StableTopo);
 
     GraphDef Result;
-    Result.Storage_ = std::move(Storage);
+    Result.InnerStorage = std::move(Storage);
     return Result;
 }
 
 // ============================ GraphDef ======================================
 
 bool GraphDef::isValid() const noexcept {
-    return Storage_ != nullptr && Storage_->BuildError.empty();
+    return InnerStorage != nullptr && InnerStorage->BuildError.empty();
 }
 
 std::string_view GraphDef::getBuildError() const noexcept {
-    if (!Storage_ || Storage_->BuildError.empty()) {
+    if (!InnerStorage || InnerStorage->BuildError.empty()) {
         return {};
     }
-    return Storage_->BuildError;
+    return InnerStorage->BuildError;
 }
 
 uint32_t GraphDef::getNodeCount() const noexcept {
-    return Storage_ ? static_cast<uint32_t>(Storage_->Nodes.size()) : 0;
+    return InnerStorage ? static_cast<uint32_t>(InnerStorage->Nodes.size()) : 0;
 }
 
 uint32_t GraphDef::getGeneration() const noexcept {
-    return Storage_ ? Storage_->Generation : 0;
+    return InnerStorage ? InnerStorage->Generation : 0;
 }
 
 std::span<NodeId const> GraphDef::getStableTopo() const noexcept {
-    return Storage_ ? std::span<NodeId const>(Storage_->StableTopo) : std::span<NodeId const>{};
+    return InnerStorage ? std::span<NodeId const>(InnerStorage->StableTopo) : std::span<NodeId const>{};
 }
 
 std::span<NodeId const> GraphDef::getSuccessors(NodeId const Node) const noexcept {
     if (!isValidNode(Node)) {
         return {};
     }
-    uint32_t const Begin = Storage_->EdgeOffsets[Node.Index];
-    uint32_t const End   = Storage_->EdgeOffsets[Node.Index + 1];
-    return std::span<NodeId const>(Storage_->Edges.data() + Begin, End - Begin);
+    uint32_t const Begin = InnerStorage->EdgeOffsets[Node.Index];
+    uint32_t const End   = InnerStorage->EdgeOffsets[Node.Index + 1];
+    return std::span<NodeId const>(InnerStorage->Edges.data() + Begin, End - Begin);
 }
 
 NodeDef const& GraphDef::getNode(NodeId const Node) const {
     assert(isValidNode(Node));
-    return Storage_->Nodes[Node.Index];
+    return InnerStorage->Nodes[Node.Index];
 }
 
 std::string_view GraphDef::getNodeName(NodeId const Node) const noexcept {
     if (!isValidNode(Node)) {
         return {};
     }
-    return Storage_->Nodes[Node.Index].Name;
+    return InnerStorage->Nodes[Node.Index].Name;
 }
 
 bool GraphDef::isValidNode(NodeId const Node) const noexcept {
-    return Storage_ != nullptr && Node.Index < Storage_->Nodes.size() &&
-           Node.Generation == Storage_->Generation;
+    return InnerStorage != nullptr && Node.Index < InnerStorage->Nodes.size() &&
+           Node.Generation == InnerStorage->Generation;
 }
 
 uint32_t GraphDef::getIndegree(uint32_t const Index) const noexcept {
-    assert(Storage_ && Index < Storage_->Indegrees.size());
-    return Storage_->Indegrees[Index];
+    assert(InnerStorage && Index < InnerStorage->Indegrees.size());
+    return InnerStorage->Indegrees[Index];
 }
 
 // ============================ GraphRun ======================================
 
 GraphRun::GraphRun(GraphDef const& Def)
-    : Def_(&Def) {
+    : Define(&Def) {
     assert(Def.isValid() && "GraphRun: 图定义必须有效");
     if (Def.isValid()) {
-        Core_ = std::make_shared<task::GraphRunCore>(Def.Storage_);
+        RunCore = std::make_shared<task::GraphRunCore>(Def.InnerStorage);
     }
 }
 
 GraphRun::~GraphRun() = default;
 
 GraphRun::GraphRun(GraphRun&& Other) noexcept
-    : Def_(std::exchange(Other.Def_, nullptr))
-    , Core_(std::move(Other.Core_)) {
+    : Define(std::exchange(Other.Define, nullptr))
+    , RunCore(std::move(Other.RunCore)) {
 }
 
 GraphRun& GraphRun::operator=(GraphRun&& Other) noexcept {
     if (this != &Other) {
-        Def_  = std::exchange(Other.Def_, nullptr);
-        Core_ = std::move(Other.Core_);
+        Define  = std::exchange(Other.Define, nullptr);
+        RunCore = std::move(Other.RunCore);
     }
     return *this;
 }
 
 bool GraphRun::isFinished() const noexcept {
-    return Def_ != nullptr && Core_ != nullptr &&
-           Core_->CompletedCount.load(std::memory_order_acquire) == Def_->getNodeCount();
+    return Define != nullptr && RunCore != nullptr &&
+           RunCore->CompletedCount.load(std::memory_order_acquire) == Define->getNodeCount();
 }
 
 uint32_t GraphRun::getCompletedCount() const noexcept {
-    return Core_ ? Core_->CompletedCount.load(std::memory_order_acquire) : 0;
+    return RunCore ? RunCore->CompletedCount.load(std::memory_order_acquire) : 0;
 }
 
 std::stop_token GraphRun::getStopToken() const noexcept {
-    return Core_ ? Core_->StopSource.get_token() : std::stop_token{};
+    return RunCore ? RunCore->StopSource.get_token() : std::stop_token{};
 }
 
 void GraphRun::requestStop() noexcept {
-    if (Core_) {
-        Core_->StopSource.request_stop();
+    if (RunCore) {
+        RunCore->StopSource.request_stop();
     }
 }
 
 ENodeState GraphRun::getNodeState(NodeId const Node) const noexcept {
-    assert(Def_ != nullptr && Def_->isValidNode(Node));
-    if (Def_ == nullptr || !Def_->isValidNode(Node) || Core_ == nullptr) {
+    assert(Define != nullptr && Define->isValidNode(Node));
+    if (Define == nullptr || !Define->isValidNode(Node) || RunCore == nullptr) {
         return ENodeState::Cancelled;
     }
-    return static_cast<ENodeState>(Core_->States[Node.Index].State.load(std::memory_order_relaxed));
+    return static_cast<ENodeState>(RunCore->States[Node.Index].State.load(std::memory_order_relaxed));
 }
 
 void GraphRun::doReset() {
-    task::GraphRunCore& Core = *Core_;
-    uint32_t const NodeCount = Def_->getNodeCount();
+    task::GraphRunCore& Core = *RunCore;
+    uint32_t const NodeCount = Define->getNodeCount();
     Core.CompletedCount.store(0, std::memory_order_relaxed);
     Core.Failures.clear();
     Core.TruncatedFailures = 0;
@@ -685,18 +685,18 @@ void GraphRun::doReset() {
 
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         NodeRun& State = Core.States[Index];
-        State.Pending.store(Def_->getIndegree(Index), std::memory_order_relaxed);
+        State.Pending.store(Define->getIndegree(Index), std::memory_order_relaxed);
         State.State.store(stateValue(ENodeState::Idle), std::memory_order_relaxed);
         // 依赖字: RunId<<32 | 0(计数清零), 代际与计数绑定为单一原子存储.
         State.ExtraDeps.store(packExtraDeps(RunId, 0), std::memory_order_relaxed);
         State.Propagated.store(0, std::memory_order_relaxed);
-        Core.JobDatas[Index] = task::NodeJobData{Core_, NodeId{Index, Def_->getGeneration()}};
+        Core.JobDatas[Index] = task::NodeJobData{RunCore, NodeId{Index, Define->getGeneration()}};
     }
 }
 
 void GraphRun::enqueueReadyNodes() {
-    task::GraphRunCore& Core = *Core_;
-    uint32_t const NodeCount = Def_->getNodeCount();
+    task::GraphRunCore& Core = *RunCore;
+    uint32_t const NodeCount = Define->getNodeCount();
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         NodeRun& State = Core.States[Index];
         if (State.Pending.load(std::memory_order_relaxed) != 0) {
@@ -705,14 +705,14 @@ void GraphRun::enqueueReadyNodes() {
         uint32_t Expected = stateValue(ENodeState::Idle);
         if (State.State.compare_exchange_strong(
                 Expected, stateValue(ENodeState::Queued), std::memory_order_acq_rel)) {
-            enqueueCore(Core, NodeId{Index, Def_->getGeneration()});
+            enqueueCore(Core, NodeId{Index, Define->getGeneration()});
         }
     }
 }
 
 void GraphRun::doCancelAll() noexcept {
-    task::GraphRunCore& Core = *Core_;
-    uint32_t const NodeCount = Def_->getNodeCount();
+    task::GraphRunCore& Core = *RunCore;
+    uint32_t const NodeCount = Define->getNodeCount();
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         NodeRun& State = Core.States[Index];
         uint32_t Value = State.State.load(std::memory_order_relaxed);
@@ -735,8 +735,8 @@ void GraphRun::doCancelAll() noexcept {
 
 GraphRunResult GraphRun::makeResult() const noexcept {
     GraphRunResult Result;
-    task::GraphRunCore const& Core = *Core_;
-    uint32_t const NodeCount = Def_->getNodeCount();
+    task::GraphRunCore const& Core = *RunCore;
+    uint32_t const NodeCount = Define->getNodeCount();
 
     uint32_t DoneCount = 0;
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
@@ -768,13 +768,13 @@ GraphRunResult GraphRun::doRunSync(
     std::stop_token Stop,
     std::optional<std::chrono::milliseconds> Timeout) {
     GraphRunResult Result;
-    if (Def_ == nullptr || Core_ == nullptr) {
+    if (Define == nullptr || RunCore == nullptr) {
         Result.Succeeded = false;
         Result.Failures.push_back(makeGraphBuildError("run on invalid graph"));
         return Result;
     }
 
-    task::GraphRunCore& Core = *Core_;
+    task::GraphRunCore& Core = *RunCore;
     Core.ActivePool = &Pool;
     doReset();
     Core.RunStartNs = nowNanoseconds();
@@ -793,7 +793,7 @@ GraphRunResult GraphRun::doRunSync(
                 TimeoutFired = true;
                 // 超时诊断: 记录未终态节点名(有界), 取消全部未运行节点
                 std::string Stuck;
-                uint32_t const NodeCount = Def_->getNodeCount();
+                uint32_t const NodeCount = Define->getNodeCount();
                 for (uint32_t Index = 0; Index < NodeCount && Stuck.size() < 256; ++Index) {
                     uint32_t const Value = Core.States[Index].State.load(std::memory_order_relaxed);
                     if (Value == stateValue(ENodeState::Idle) || Value == stateValue(ENodeState::Queued) ||

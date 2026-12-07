@@ -384,7 +384,7 @@ public:
     /**
      * @brief 释放由 allocatePersistent() 分配的内存.
      * @param
-     *     - Ptr         void*         allocatePersistent() 返回的指针.
+     *     - Ptr         void*     allocatePersistent() 返回的指针.
      *     - Size        size_t   最初请求的 Size.
      *     - Alignment   size_t   最初的 Alignment.
      *     - ResourceId  uint32_t 可选的资源分组 id.

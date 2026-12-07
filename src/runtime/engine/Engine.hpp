@@ -1,34 +1,62 @@
+#pragma once
+// ============================================================================
+// Engine.hpp — 引擎外壳(单例)与启动配置
+// ============================================================================
 //
-// Created by Administrator on 2026/12/6.
-//
+// Engine 只负责持有 Initializer 并暴露 启动 / 帧 / 关闭 三个入口;
+// 全部初始化逻辑在 Initializer 中实现.
 
-#ifndef PICTOR_ENGINE_HPP
-#define PICTOR_ENGINE_HPP
+#include <cstddef>
+#include <expected>
+#include <memory>
+#include <string>
 
-namespace pictor {
+#include <infra/task/TaskError.hpp>
+#include <infra/task/WorkerPool.hpp>
+
+namespace pictor::runtime {
+
+class Initializer;
+
+// 引擎启动配置(命令行 / ini 解析结果)
 struct EngineConfig final {
-
+    std::string Title = "Pictor";
+    int         WindowWidth = 1280;
+    int         WindowHeight = 720;
+    size_t      WorkerCount = 0;   // 0 = 硬件并发数
+    // TODO: 日志级别 / 资源根目录 / 音频设备 / 渲染校验层开关 ...
 };
 
+// 引擎运行期共享上下文(注入到各子系统)
 struct EngineContext {
-
+    infra::WorkerPool* TaskPool = nullptr;
+    // TODO: 文件系统 / 资产流 / 事件总线 / 日志 等共享服务指针
 };
+
+// 引擎外壳
 class Engine {
 public:
-    static Engine& self() noexcept {
-        static Engine Pictor;
-        return Pictor;
-    }
+    static Engine& self() noexcept;
 
     Engine(Engine const&) = delete;
-    Engine(Engine &&) = delete;
-    Engine operator=(Engine const&) = delete;
-    Engine operator=(Engine &&) = delete;
+    Engine& operator=(Engine const&) = delete;
+
+    // 完整启动: PreInitialize(引导) → Initialize(图驱动初始化)
+    std::expected<void, infra::TaskError> initialize(EngineConfig const& Config);
+
+    // 主循环单帧; 返回 false 表示请求退出
+    bool tick();
+
+    // 逆拓扑关闭 + 停止线程池(幂等)
+    void shutdown() noexcept;
+
+    [[nodiscard]] infra::WorkerPool& taskPool() noexcept;
+
 private:
     Engine() = default;
+    ~Engine();   // 定义在 cpp: 保证 unique_ptr<Initializer> 的完整类型
+
+    std::unique_ptr<Initializer> InitializerPtr;
 };
 
-}
-
-
-#endif //PICTOR_ENGINE_HPP
+} // namespace pictor::runtime

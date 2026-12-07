@@ -69,24 +69,37 @@ struct alignas(CacheLineSize) PerWorkerStats {
  * @brief 线程池运行时配置.
  */
 struct WorkerPoolConfig {
-    size_t   WorkerCount        = 0;    // 0 = 硬件并发数
-    bool     PrewarmThreadCache = false; // worker 启动时预热线程缓存
-    uint32_t SpinCount          = 64;   // 睡眠前的自旋预算
+    size_t   WorkerCount              = 0;    // 0 = 硬件并发数
+    bool     EnablePrewarmThreadCache = false; // worker 启动时预热线程缓存
+    uint32_t SpinCount                = 64;   // 睡眠前的自旋预算
 };
 
 /**
  * @brief work-stealing 线程池.
  * @note 不可拷贝; 析构时停止派发并 join 全部 worker.
+ * @note 默认构造为"延迟模式": 未初始化、不启动任何线程, 期间所有提交
+ *       被拒绝、isStopping() 为 true; 经 initialize(Config) 启动后一次性
+ *       生效(不可重复初始化, 停止后不可重启).
  */
 class WorkerPool {
 public:
     using Config = WorkerPoolConfig;
 
     /**
-     * @brief 构造线程池并启动 worker 线程.
-     * @param Config Config  运行时配置.
+     * @brief 默认构造: 未初始化状态(延迟模式, 不启动任何 worker 线程).
+     * @note 供"先创建成员/对象、后按解析出的配置启动"的引导流程使用;
+     *       初始化前提交一律被拒绝, pumpNamed/tryExecuteOne 为无操作.
+     * @note 定义位于 impl/WorkerPool.cpp(Impl 为不完整类型, 内联 defaulted
+     *       构造会在使用点实例化 unique_ptr<Impl> 的析构清理路径).
      */
-    explicit WorkerPool(Config Config = {});
+    WorkerPool();
+
+    /**
+     * @brief 构造线程池并立即启动 worker 线程.
+     * @param Config Config  运行时配置.
+     * @note 等价于默认构造后调用 initialize(Config).
+     */
+    explicit WorkerPool(Config Config);
 
     ~WorkerPool();
 
@@ -102,13 +115,29 @@ public:
     [[nodiscard]] static WorkerPool& global();
 
     /**
+     * @brief 以给定配置启动线程池(延迟模式的唯一启动入口; 一次性).
+     * @param Config Config  运行时配置(WorkerCount 为 0 时取硬件并发数).
+     * @return bool  启动成功为 true; 已初始化(重复调用)时返回 false.
+     * @note 须在首次提交之前调用(引导期单线程); 默认构造 + initialize
+     *       支持"先创建池对象、后按解析结果设置配置"的延迟启动模式.
+     */
+    [[nodiscard]] bool initialize(Config Config);
+
+    /**
+     * @brief 谓词: 是否已初始化(已启动 worker 线程).
+     */
+    [[nodiscard]] bool isInitialized() const noexcept { return ImplPtr != nullptr; }
+
+    /**
      * @brief worker 数量.
+     * @return size_t  已启动的 worker 数; 未初始化时为 0.
      */
     [[nodiscard]] size_t getWorkerCount() const noexcept;
 
     /**
      * @brief 读取某 worker 的统计.
      * @param WorkerIndex size_t  下标(< getWorkerCount()).
+     * @note 前置条件: 池已初始化(debug 断言).
      */
     [[nodiscard]] PerWorkerStats const& getWorkerStats(size_t WorkerIndex) const;
 
@@ -116,7 +145,7 @@ public:
      * @brief 提交任务到全局 injector(按优先级分队列).
      * @param Item Job  任务.
      * @param Priority EPriority  优先级(须 < Count; 越界返回 false).
-     * @return bool  已入队为 true; 越界或停止中则丢弃并返回 false.
+     * @return bool  已入队为 true; 越界、未初始化或停止中则丢弃并返回 false.
      * @note 阻塞式提交: 队列满时以 relax/yield 退避重试直到成功或停止.
      *       worker 线程上的提交直接入本地 WS-deque(LIFO 缓存局部性),
      *       优先级维度仅作用于外部(非 worker)提交; 需要非阻塞语义请用
@@ -128,7 +157,7 @@ public:
      * @brief 非阻塞提交: 队列满或停止中立即返回 false.
      * @param Item Job  任务.
      * @param Priority EPriority  优先级(须 < Count; 越界返回 false).
-     * @return bool  已入队为 true; 越界/停止中为 false.
+     * @return bool  已入队为 true; 越界、未初始化或停止中为 false.
      * @note worker 线程上的提交与 submit 同样走本地 WS-deque.
      */
     bool trySubmit(Job Item, EPriority Priority = EPriority::Normal);
@@ -137,7 +166,7 @@ public:
      * @brief 提交任务到命名线程队列.
      * @param Item Job  任务.
      * @param Thread ENamedThread  目标命名线程(须在 [Main, Audio]; Any/越界返回 false).
-     * @return bool  已入队为 true; 越界或停止中则丢弃并返回 false.
+     * @return bool  已入队为 true; 越界、未初始化或停止中则丢弃并返回 false.
      */
     bool submitNamed(Job Item, ENamedThread Thread);
 
@@ -145,18 +174,22 @@ public:
      * @brief 驱动某命名线程队列(消费并执行, 有界排水防活锁).
      * @param Thread ENamedThread  目标命名线程.
      * @note 主线程等待语义: 循环中调用本函数 + tryExecuteOne.
+     * @note 未初始化时为空操作(无队列可消费).
      */
     void pumpNamed(ENamedThread Thread);
 
     /**
      * @brief 尽力执行一个任务(worker 循环与"帮忙执行"共用).
-     * @return bool  执行了一个任务为 true.
+     * @return bool  执行了一个任务为 true; 未初始化时为 false.
      * @note 顺序: 本地 LIFO → injector(优先级 + aging) → 窃取.
      */
     bool tryExecuteOne();
 
     /**
-     * @brief 谓词: 池是否已进入停止状态(停止后提交一律被拒绝).
+     * @brief 谓词: 池是否不再接受新任务(未初始化或已进入停止状态).
+     * @note 默认构造后未 initialize 时返回 true; 两种状态下提交类接口
+     *       均返回 false, 依赖本谓词的收敛路径(CancellationPoint 等)在
+     *       延迟模式下同样安全.
      */
     [[nodiscard]] bool isStopping() const noexcept;
 
@@ -202,7 +235,7 @@ private:
      */
     bool trySteal(Job& OutItem, PerWorkerStats& Stats);
 
-    std::unique_ptr<Impl> Impl_;
+    std::unique_ptr<Impl> ImplPtr;
 };
 
 } // namespace pictor::infra

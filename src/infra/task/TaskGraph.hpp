@@ -274,7 +274,7 @@ public:
 private:
     friend class GraphBuilder;
     friend class GraphRun;
-    std::shared_ptr<task::GraphStorage const> Storage_;
+    std::shared_ptr<task::GraphStorage const> InnerStorage;
 };
 
 /**
@@ -303,8 +303,8 @@ public:
      *       均为契约违反(debug 断言).
      */
     [[nodiscard]] GraphDef const& getDef() const noexcept {
-        assert(Def_ != nullptr && "moved-from GraphRun");
-        return *Def_;
+        assert(Define != nullptr && "moved-from GraphRun");
+        return *Define;
     }
 
     /**
@@ -371,8 +371,8 @@ private:
      */
     [[nodiscard]] GraphRunResult makeResult() const noexcept;
 
-    GraphDef const* Def_ = nullptr;
-    std::shared_ptr<task::GraphRunCore> Core_;
+    GraphDef const* Define = nullptr;
+    std::shared_ptr<task::GraphRunCore> RunCore;
 };
 
 } // namespace pictor::infra

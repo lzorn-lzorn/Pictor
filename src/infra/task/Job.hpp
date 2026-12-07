@@ -4,7 +4,9 @@
 // ============================================================================
 //
 // Job 是调度器的统一可执行单元(16 字节 POD):
-//   * 函数式任务: fromCallable —— 闭包经引擎分配器池化(默认生命周期), 执行后归还;
+//   * 函数式任务: fromCallable —— 闭包经引擎分配器池化(默认生命周期),
+//     恰好执行一次、闭包恰好析构一次; 重复提交(含拷贝出的副本)是安全的
+//     空操作(认领协议, 外壳内存保留至资源域退出时整域回收);
 //   * 协程任务:    fromCoroutine / fromDetachedCoroutine —— 零分配桥接.
 //
 // 契约:
@@ -68,38 +70,46 @@ struct Job {
     }
 
     /**
-     * @brief 从可调用对象构造任务(闭包池化分配, 执行后自动归还).
+     * @brief 从可调用对象构造任务(闭包池化分配, 恰好执行一次).
      * @tparam CallableType 可调用对象(无参数).
      * @param Func CallableType&&  任务体.
      * @param ErrorSink TaskError*  可选错误槽: 异常构建下任务体抛出时把
      *       异常转写为 TaskError 存入槽位(供需要值通道的调用方); 为空时
      *       任务体异常沿 noexcept 边界终止(与原契约一致).
-     * @note 任务体在 invoke 时调用一次, 随后闭包被销毁并归还内存.
-     *       闭包内存经 AllocatorFacade 默认生命周期分配, 执行线程释放 ——
-     *       跨线程释放安全(ThreadCache 回流经 CentralPool::returnBatch 按
-     *       span 分组归还属主分片).
+     * @return Job  可重复提交的票据: 同一 Job(或它的平凡拷贝)被提交多次时,
+     *        任务体仍恰好执行一次, 其余进入均为安全空操作.
+     * @note 重复提交安全: 载荷内置原子认领标志, 首个进入者认领并执行,
+     *       重复/迟到票据只做一次原子认领检查即返回 —— 绝不触碰已析构
+     *       的闭包, 不存在重复执行、重复析构与 double-deallocate.
+     * @note 外壳保留: 认领检查必须对任意迟到的副本落在存活内存上, 因此
+     *       外壳内存不在执行线程归还, 而是随 TaskResourceId 资源域在
+     *       进程/引擎退出时整域回收(内存追踪器可见为滞留, 属有意保留).
+     *       该代价换来平凡可拷贝 Job 的重复提交安全; 高频任务路径请使用
+     *       协程 Task/TaskScope(帧独立释放), fromCallable 定位为引导期
+     *       与低频路径.
      */
     template <typename CallableType>
         requires std::invocable<CallableType>
     [[nodiscard]] static Job fromCallable(CallableType&& Func, TaskError* ErrorSink = nullptr) {
         using StoredType = std::decay_t<CallableType>;
         struct Payload {
+            std::atomic<uint32_t> Claimed{0};   // 恰好一次认领标志(位于闭包之前)
             StoredType Callable;
             TaskError* ErrorSink;
         };
         void* const Storage = AllocatorFacade::allocate(
             sizeof(Payload), alignof(Payload), TaskResourceId, false, false);
         try {
-            return Job{new (Storage) Payload{StoredType(std::forward<CallableType>(Func)), ErrorSink},
+            return Job{new (Storage) Payload{
+                           .Callable  = StoredType(std::forward<CallableType>(Func)),
+                           .ErrorSink = ErrorSink},
                        [](void* Raw) noexcept {
                 Payload* const Self = static_cast<Payload*>(Raw);
-                struct CleanupGuard {
-                    Payload* Ptr;
-                    ~CleanupGuard() {
-                        Ptr->~Payload();
-                        AllocatorFacade::deallocate(Ptr, sizeof(Payload), alignof(Payload), TaskResourceId);
-                    }
-                } Guard{Self};
+                // 恰好一次: 首个进入者认领; 重复/迟到票据直接返回, 除认领
+                // 标志外不解引用任何载荷字段(闭包可能已被就地析构).
+                if (Self->Claimed.exchange(1, std::memory_order_acq_rel) != 0) {
+                    return;
+                }
 #if HAS_EXCEPTIONS
                 try {
                     Self->Callable();
@@ -121,9 +131,12 @@ struct Job {
 #else
                 Self->Callable();
 #endif
+                // 闭包由认领者就地析构(资源恰好释放一次); 外壳本身不在此
+                // 归还 —— 见 @note 外壳保留.
+                Self->Callable.~StoredType();
             }};
         } catch (...) {
-            // placement-new 抛异常: 归还已分配内存, 不泄漏
+            // placement-new 抛异常: 票据尚未发布, 归还已分配内存, 不泄漏
             AllocatorFacade::deallocate(Storage, sizeof(Payload), alignof(Payload), TaskResourceId);
             throw;
         }
