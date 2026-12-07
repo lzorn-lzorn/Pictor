@@ -2,99 +2,165 @@
 
 #include <cmath>
 
-#include "Vector.hpp"
-#include "Matrix.hpp"
 #include "MathCommon.hpp"
-namespace infra
+#include "Vector.hpp"
+
+namespace pictor::infra
 {
 
+/**
+ * @brief 四元数(存储顺序为 (x, y, z, w), 默认构造为单位四元数)
+ * @note 旋转等运算要求单位四元数; rotate/fromAxisAngle 内部会归一化以确保正确性
+ */
 struct Quaternion
 {
-    Vec4f Self; // (x, y, z, w)
+    Vec4f Data; // (x, y, z, w)
 
-    float x() const noexcept { return Self.x(); }
-    float y() const noexcept { return Self.y(); }
-    float z() const noexcept { return Self.z(); }
-    float w() const noexcept { return Self.w(); }
+    [[nodiscard]] float x() const noexcept { return Data.x(); }
+    [[nodiscard]] float y() const noexcept { return Data.y(); }
+    [[nodiscard]] float z() const noexcept { return Data.z(); }
+    [[nodiscard]] float w() const noexcept { return Data.w(); }
 
-    Quaternion() noexcept : Self(0.f, 0.f, 0.f, 1.f) {}
-    Quaternion(float x, float y, float z, float w) noexcept : Self(x, y, z, w) {}
+    constexpr Quaternion() noexcept : Data(0.0f, 0.0f, 0.0f, 1.0f) {}
 
-    static Quaternion axis_angle(const Vec3f& Axis, float Radians) {
-        float half = Radians * 0.5f;
-        float s = std::sin(half);
-        return Quaternion(std::cos(half), Axis.x()*s, Axis.y()*s, Axis.z()*s);
+    constexpr Quaternion(float InX, float InY, float InZ, float InW) noexcept
+        : Data(InX, InY, InZ, InW)
+    {
     }
 
-    Quaternion operator*(const Quaternion& Q) const {
+    /**
+     * @brief 从轴角构造单位四元数
+     * @param Axis 旋转轴; 内部会归一化
+     * @param Radians 旋转角(弧度)
+     * @return 表示绕 Axis 旋转 Radians 的单位四元数
+     */
+    static Quaternion fromAxisAngle(Vec3f const& Axis, float Radians) noexcept
+    {
+        Vec3f const NormalizedAxis = Axis.normalized();
+        float const HalfAngle = Radians * 0.5f;
+        float const SinHalf = std::sin(HalfAngle);
         return Quaternion(
-            Self.w()*Q.w() - Self.x()*Q.x() - Self.y()*Q.y() - Self.z()*Q.z(),
-            Self.w()*Q.x() + Self.x()*Q.w() + Self.y()*Q.z() - Self.z()*Q.y(),
-            Self.w()*Q.y() - Self.x()*Q.z() + Self.y()*Q.w() + Self.z()*Q.x(),
-            Self.w()*Q.z() + Self.x()*Q.y() - Self.y()*Q.x() + Self.z()*Q.w()
-        );
+            NormalizedAxis.x() * SinHalf,
+            NormalizedAxis.y() * SinHalf,
+            NormalizedAxis.z() * SinHalf,
+            std::cos(HalfAngle));
     }
 
-    // @brief 共轭: 对于单位四元数, 共轭等价于逆. 共轭四元数表示相反的旋转.
-    Quaternion conj() const { return Quaternion(w(), -x(), -y(), -z()); }
-
-        // 旋转向量
-    Vec3f rotate(const Vec3f& V) const 
+    /**
+     * @brief 四元数乘法(汉密尔顿积)
+     * @param Other 右操作数
+     */
+    [[nodiscard]] Quaternion operator*(Quaternion const& Other) const noexcept
     {
-        // v' = q * v * q^{-1}，单位四元数时 q^{-1} = conj(q)
-        Quaternion qv(0, V.x(), V.y(), V.z());
-        Quaternion result = (*this) * qv * this->conj();
-        return Vec3f(result.x(), result.y(), result.z());
+        return Quaternion(
+            w() * Other.x() + x() * Other.w() + y() * Other.z() - z() * Other.y(),
+            w() * Other.y() - x() * Other.z() + y() * Other.w() + z() * Other.x(),
+            w() * Other.z() + x() * Other.y() - y() * Other.x() + z() * Other.w(),
+            w() * Other.w() - x() * Other.x() - y() * Other.y() - z() * Other.z());
     }
 
-    // 归一化
-    void normalize() 
+    /**
+     * @brief 共轭(对单位四元数等价于逆, 表示相反的旋转)
+     */
+    [[nodiscard]] Quaternion conjugate() const noexcept
     {
-        float len = std::sqrt(w()*w() + x()*x() + y()*y() + z()*z());
-        if (len > Tiny) 
-        {
-            Self = Vec4f(x()/len, y()/len, z()/len, w()/len);
+        return Quaternion(-x(), -y(), -z(), w());
+    }
+
+    /**
+     * @brief 旋转向量: v' = q * v * q^{-1}
+     * @param Value 待旋转向量
+     * @return 旋转后的向量
+     * @note 内部先归一化四元数, 保证非单位四元数下结果亦正确
+     */
+    [[nodiscard]] Vec3f rotate(Vec3f const& Value) const noexcept
+    {
+        Quaternion const Unit = normalized();
+        Quaternion const Pure(Value.x(), Value.y(), Value.z(), 0.0f);
+        Quaternion const Result = Unit * Pure * Unit.conjugate();
+        return Vec3f(Result.x(), Result.y(), Result.z());
+    }
+
+    /**
+     * @brief 模的平方
+     */
+    [[nodiscard]] float lengthSquared() const noexcept
+    {
+        return w() * w() + x() * x() + y() * y() + z() * z();
+    }
+
+    /**
+     * @brief 原地归一化
+     * @return *this; 退化(模过小)时保持原值
+     */
+    Quaternion& normalize() noexcept
+    {
+        float const Length = std::sqrt(lengthSquared());
+        if (Length > Tiny) {
+            Data = Vec4f(x() / Length, y() / Length, z() / Length, w() / Length);
         }
+        return *this;
     }
 
-    // 点积
-    float dot(const Quaternion& Q) const 
+    /**
+     * @brief 返回归一化副本
+     * @return 单位四元数; 退化(模过小)时返回单位四元数(identity)
+     */
+    [[nodiscard]] Quaternion normalized() const noexcept
     {
-        return w()*Q.w() + x()*Q.x() + y()*Q.y() + z()*Q.z();
+        float const Length = std::sqrt(lengthSquared());
+        if (Length <= Tiny) {
+            return Quaternion {};
+        }
+        return Quaternion(x() / Length, y() / Length, z() / Length, w() / Length);
     }
 
-    // 球面线性插值
-    static Quaternion slerp(const Quaternion& A, const Quaternion& B, float T) 
+    /**
+     * @brief 四元数点积
+     * @param Other 另一四元数
+     */
+    [[nodiscard]] float dot(Quaternion const& Other) const noexcept
     {
-        float cos_omega = A.dot(B);
-        Quaternion end = B;
-        // 如果点积为负，取相反路径以确保最短弧
-        if (cos_omega < 0.0f) 
-        {
-            end = Quaternion(-B.w(), -B.x(), -B.y(), -B.z());
-            cos_omega = -cos_omega;
+        return w() * Other.w() + x() * Other.x() + y() * Other.y() + z() * Other.z();
+    }
+
+    /**
+     * @brief 球面线性插值
+     * @param A 起始四元数(单位)
+     * @param B 终止四元数(单位)
+     * @param T 插值因子, 有效范围 [0, 1]
+     * @return 单位四元数
+     * @note 内部处理最短弧方向并对结果归一化
+     */
+    static Quaternion slerp(Quaternion const& A, Quaternion const& B, float T) noexcept
+    {
+        float CosOmega = std::clamp(A.dot(B), -1.0f, 1.0f);
+        Quaternion End = B;
+        if (CosOmega < 0.0f) {
+            End = Quaternion(-B.x(), -B.y(), -B.z(), -B.w());
+            CosOmega = -CosOmega;
         }
 
-        float k0, k1;
-        if (cos_omega > 0.9999f) { // 线性插值
-            k0 = 1.0f - T;
-            k1 = T;
+        float K0;
+        float K1;
+        if (CosOmega > 0.9995f) {
+            // 角度过小退化为线性插值, 结果仍需归一化
+            K0 = 1.0f - T;
+            K1 = T;
         } else {
-            float sin_omega = std::sqrt(1.0f - cos_omega*cos_omega);
-            float omega = std::atan2(sin_omega, cos_omega);
-            float inv_sin = 1.0f / sin_omega;
-            k0 = std::sin((1.0f - T)*omega) * inv_sin;
-            k1 = std::sin(T*omega) * inv_sin;
+            float const SinOmega = std::sqrt(1.0f - CosOmega * CosOmega);
+            float const Omega = std::atan2(SinOmega, CosOmega);
+            float const InvSin = 1.0f / SinOmega;
+            K0 = std::sin((1.0f - T) * Omega) * InvSin;
+            K1 = std::sin(T * Omega) * InvSin;
         }
+
         return Quaternion(
-            k0*A.w() + k1*end.w(),
-            k0*A.x() + k1*end.x(),
-            k0*A.y() + k1*end.y(),
-            k0*A.z() + k1*end.z()
-        );
+            K0 * A.x() + K1 * End.x(),
+            K0 * A.y() + K1 * End.y(),
+            K0 * A.z() + K1 * End.z(),
+            K0 * A.w() + K1 * End.w()).normalized();
     }
 };
 
-
-
-}
+} // namespace pictor::infra

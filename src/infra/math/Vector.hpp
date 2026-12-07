@@ -3,34 +3,50 @@
 #include "MathCommon.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
-namespace infra
+namespace pictor::infra
 {
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 struct Vector;
 
+/**
+ * @brief Vector 的类型特征提取
+ * @tparam VectorType 向量类型
+ */
 template <typename VectorType>
-struct vector_traits;
+struct VectorTraits;
 
-template <arithmetic Ty, std::size_t Dimensions>
-struct vector_traits<Vector<Ty, Dimensions>>
+template <Arithmetic Ty, size_t Dimensions>
+struct VectorTraits<Vector<Ty, Dimensions>>
 {
     using value_type = Ty;
-    static constexpr std::size_t dimensions = Dimensions;
+    static constexpr size_t dimensions = Dimensions;
 };
 
-template <arithmetic Ty, std::size_t Dimensions>
+/**
+ * @brief 定长数值向量
+ * @tparam Ty 分量类型(整型或浮点型)
+ * @tparam Dimensions 维度数, 至少为 1
+ * @note 分量按连续内存存储, 布局与 Ty[Dimensions] 兼容;
+ *       operator[] 不进行越界检查(性能优先)
+ */
+template <Arithmetic Ty, size_t Dimensions>
 struct Vector
 {
     static_assert(Dimensions > 0, "A vector must have at least one component.");
 
     using value_type = Ty;
     using reference = value_type&;
-    using const_reference = const value_type&;
-    using size_type = std::size_t;
+    using const_reference = value_type const&;
+    using size_type = size_t;
+    // 长度/归一化使用的实类型: 浮点向量取自身, 整型向量提升为 float
+    using real_type = std::common_type_t<value_type, float>;
 
     static constexpr size_type dimensions = Dimensions;
 
@@ -38,33 +54,52 @@ struct Vector
 
     constexpr Vector() = default;
 
+    /**
+     * @brief 用单个值填充全部分量
+     * @param Value 填充值
+     */
     explicit constexpr Vector(value_type Value)
     {
         Coordinates.fill(Value);
     }
 
-    template <arithmetic Other>
+    /**
+     * @brief 从 std::array 构造(允许其它算术类型, 隐式转换)
+     * @tparam Other 源分量类型
+     * @param Values 源分量数组
+     */
+    template <Arithmetic Other>
         requires std::convertible_to<Other, value_type>
-    constexpr Vector(const std::array<Other, dimensions>& Values)
+    constexpr Vector(std::array<Other, dimensions> const& Values)
     {
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            Coordinates[_index] = static_cast<value_type>(Values[_index]);
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Coordinates[Index] = static_cast<value_type>(Values[Index]);
         }
     }
 
-    template <arithmetic Other>
+    /**
+     * @brief 从 C 数组构造(允许其它算术类型, 隐式转换)
+     * @tparam Other 源分量类型
+     * @param Values 源分量数组
+     */
+    template <Arithmetic Other>
         requires std::convertible_to<Other, value_type>
-    constexpr Vector(const Other (&Values)[dimensions])
+    constexpr Vector(Other const (&Values)[dimensions])
     {
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            Coordinates[_index] = static_cast<value_type>(Values[_index]);
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Coordinates[Index] = static_cast<value_type>(Values[Index]);
         }
     }
 
-    template <typename... Values>
-        requires (sizeof...(Values) == dimensions) && (std::convertible_to<Values, value_type> && ...)
-    constexpr Vector(Values&&... InValues)
-        : Coordinates {static_cast<value_type>(std::forward<Values>(InValues))...}
+    /**
+     * @brief 从逐分量参数构造, 参数个数必须等于维度数
+     * @tparam Components 分量参数类型(均可转换为 value_type)
+     * @param Values 各分量值
+     */
+    template <typename... Components>
+        requires (sizeof...(Components) == dimensions) && (std::convertible_to<Components, value_type> && ...)
+    constexpr Vector(Components&&... Values)
+        : Coordinates {static_cast<value_type>(std::forward<Components>(Values))...}
     {
     }
 
@@ -78,96 +113,69 @@ struct Vector
         return Coordinates[Index];
     }
 
-    [[nodiscard]] constexpr reference x() noexcept
-        requires (dimensions >= 1)
-    {
-        return Coordinates[0];
-    }
+    [[nodiscard]] constexpr reference x() noexcept requires (dimensions >= 1) { return Coordinates[0]; }
+    [[nodiscard]] constexpr const_reference x() const noexcept requires (dimensions >= 1) { return Coordinates[0]; }
+    [[nodiscard]] constexpr reference y() noexcept requires (dimensions >= 2) { return Coordinates[1]; }
+    [[nodiscard]] constexpr const_reference y() const noexcept requires (dimensions >= 2) { return Coordinates[1]; }
+    [[nodiscard]] constexpr reference z() noexcept requires (dimensions >= 3) { return Coordinates[2]; }
+    [[nodiscard]] constexpr const_reference z() const noexcept requires (dimensions >= 3) { return Coordinates[2]; }
+    [[nodiscard]] constexpr reference w() noexcept requires (dimensions >= 4) { return Coordinates[3]; }
+    [[nodiscard]] constexpr const_reference w() const noexcept requires (dimensions >= 4) { return Coordinates[3]; }
 
-    [[nodiscard]] constexpr const_reference x() const noexcept
-        requires (dimensions >= 1)
-    {
-        return Coordinates[0];
-    }
-
-    [[nodiscard]] constexpr reference y() noexcept
-        requires (dimensions >= 2)
-    {
-        return Coordinates[1];
-    }
-
-    [[nodiscard]] constexpr const_reference y() const noexcept
-        requires (dimensions >= 2)
-    {
-        return Coordinates[1];
-    }
-
-    [[nodiscard]] constexpr reference z() noexcept
-        requires (dimensions >= 3)
-    {
-        return Coordinates[2];
-    }
-
-    [[nodiscard]] constexpr const_reference z() const noexcept
-        requires (dimensions >= 3)
-    {
-        return Coordinates[2];
-    }
-
-    [[nodiscard]] constexpr reference w() noexcept
-        requires (dimensions >= 4)
-    {
-        return Coordinates[3];
-    }
-
-    [[nodiscard]] constexpr const_reference w() const noexcept
-        requires (dimensions >= 4)
-    {
-        return Coordinates[3];
-    }
-
-    // 兼容旧 API；新代码使用小写访问器. 
-    [[nodiscard]] constexpr reference X() noexcept requires (dimensions >= 1) { return x(); }
-    [[nodiscard]] constexpr const_reference X() const noexcept requires (dimensions >= 1) { return x(); }
-    [[nodiscard]] constexpr reference Y() noexcept requires (dimensions >= 2) { return y(); }
-    [[nodiscard]] constexpr const_reference Y() const noexcept requires (dimensions >= 2) { return y(); }
-    [[nodiscard]] constexpr reference Z() noexcept requires (dimensions >= 3) { return z(); }
-    [[nodiscard]] constexpr const_reference Z() const noexcept requires (dimensions >= 3) { return z(); }
-    [[nodiscard]] constexpr reference W() noexcept requires (dimensions >= 4) { return w(); }
-    [[nodiscard]] constexpr const_reference W() const noexcept requires (dimensions >= 4) { return w(); }
-
+    /**
+     * @brief 用单个值填充的向量
+     * @param Value 填充值
+     * @return 全部分量为 Value 的向量
+     */
     [[nodiscard]] static constexpr Vector fill(value_type Value) noexcept
     {
         return Vector(Value);
     }
 
+    /**
+     * @brief 零向量
+     */
     [[nodiscard]] static constexpr Vector zero() noexcept
     {
         return Vector(value_type {});
     }
 
+    /**
+     * @brief 全 1 向量
+     */
     [[nodiscard]] static constexpr Vector one() noexcept
     {
         return Vector(value_type {1});
     }
 
+    /**
+     * @brief 全分量为该类型最小值的向量
+     */
     [[nodiscard]] static constexpr Vector min() noexcept
     {
         return Vector(std::numeric_limits<value_type>::lowest());
     }
 
+    /**
+     * @brief 全分量为该类型最大值的向量
+     */
     [[nodiscard]] static constexpr Vector max() noexcept
     {
         return Vector(std::numeric_limits<value_type>::max());
     }
 
+    /**
+     * @brief 指定轴的单位向量(仅该轴分量为 Magnitude)
+     * @param Axis 轴索引; 越界时返回零向量
+     * @param Magnitude 该轴分量值; 默认 1
+     */
     [[nodiscard]] static constexpr Vector axis(size_type Axis, value_type Magnitude = value_type {1}) noexcept
     {
-        Vector _result {};
+        Vector Result {};
         if (Axis < dimensions) {
-            _result[Axis] = Magnitude;
+            Result[Axis] = Magnitude;
         }
-        return _result;
+        return Result;
     }
 
     [[nodiscard]] static constexpr Vector axisX() noexcept requires (dimensions >= 1) { return axis(0); }
@@ -182,131 +190,160 @@ struct Vector
 
     [[nodiscard]] constexpr Vector operator-() const noexcept
     {
-        Vector _result {};
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            _result[_index] = -Coordinates[_index];
+        Vector Result {};
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Result[Index] = -Coordinates[Index];
         }
-        return _result;
+        return Result;
     }
 
-    constexpr Vector& operator+=(const Vector& Other) noexcept
+    constexpr Vector& operator+=(Vector const& Other) noexcept
     {
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            Coordinates[_index] += Other[_index];
-        }
-        return *this;
-    }
-
-    constexpr Vector& operator-=(const Vector& Other) noexcept
-    {
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            Coordinates[_index] -= Other[_index];
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Coordinates[Index] += Other[Index];
         }
         return *this;
     }
 
-    constexpr Vector& operator*=(const Vector& Other) noexcept
+    constexpr Vector& operator-=(Vector const& Other) noexcept
     {
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            Coordinates[_index] *= Other[_index];
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Coordinates[Index] -= Other[Index];
         }
         return *this;
     }
 
-    constexpr Vector& operator/=(const Vector& Other) noexcept
+    constexpr Vector& operator*=(Vector const& Other) noexcept
     {
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            Coordinates[_index] /= Other[_index];
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Coordinates[Index] *= Other[Index];
+        }
+        return *this;
+    }
+
+    constexpr Vector& operator/=(Vector const& Other) noexcept
+    {
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Coordinates[Index] /= Other[Index];
         }
         return *this;
     }
 
     constexpr Vector& operator+=(value_type Value) noexcept
     {
-        for (value_type& _component : Coordinates) {
-            _component += Value;
+        for (value_type& Component : Coordinates) {
+            Component += Value;
         }
         return *this;
     }
 
     constexpr Vector& operator-=(value_type Value) noexcept
     {
-        for (value_type& _component : Coordinates) {
-            _component -= Value;
+        for (value_type& Component : Coordinates) {
+            Component -= Value;
         }
         return *this;
     }
 
     constexpr Vector& operator*=(value_type Value) noexcept
     {
-        for (value_type& _component : Coordinates) {
-            _component *= Value;
+        for (value_type& Component : Coordinates) {
+            Component *= Value;
         }
         return *this;
     }
 
     constexpr Vector& operator/=(value_type Value) noexcept
     {
-        for (value_type& _component : Coordinates) {
-            _component /= Value;
+        for (value_type& Component : Coordinates) {
+            Component /= Value;
         }
         return *this;
     }
 
-    [[nodiscard]] constexpr value_type square() const noexcept
+    /**
+     * @brief 长度的平方(各分量平方和)
+     */
+    [[nodiscard]] constexpr value_type lengthSquared() const noexcept
     {
-        value_type _result {};
-        for (const value_type _component : Coordinates) {
-            _result += _component * _component;
+        value_type Result {};
+        for (value_type const Component : Coordinates) {
+            Result += Component * Component;
         }
-        return _result;
+        return Result;
     }
 
-    [[nodiscard]] constexpr value_type dot(const Vector& Other) const noexcept
+    /**
+     * @brief 点积
+     * @param Other 另一向量
+     */
+    [[nodiscard]] constexpr value_type dot(Vector const& Other) const noexcept
     {
-        value_type _result {};
-        for (size_type _index = 0; _index < dimensions; ++_index) {
-            _result += Coordinates[_index] * Other[_index];
+        value_type Result {};
+        for (size_type Index = 0; Index < dimensions; ++Index) {
+            Result += Coordinates[Index] * Other[Index];
         }
-        return _result;
+        return Result;
     }
 
-    [[nodiscard]] float length() const noexcept
+    /**
+     * @brief 向量长度(模)
+     * @return 浮点/整型分别返回对应实类型的长度
+     */
+    [[nodiscard]] constexpr real_type length() const noexcept
     {
-        return std::sqrt(static_cast<float>(square()));
+        return std::sqrt(static_cast<real_type>(lengthSquared()));
     }
 
-    [[nodiscard]] Vector normalized(const Vector& Fallback = Vector {}) const noexcept
+    /**
+     * @brief 返回归一化副本
+     * @param Fallback 长度过小时(退化向量)返回的回退值; 默认零向量
+     * @return 单位向量; 退化时返回 Fallback
+     */
+    [[nodiscard]] constexpr Vector normalized(Vector const& Fallback = Vector {}) const noexcept
         requires std::floating_point<value_type>
     {
-        const float _length = length();
-        if (_length <= Tiny) {
+        real_type const Length = length();
+        if (Length <= Tiny) {
             return Fallback;
         }
-        return *this / static_cast<value_type>(_length);
+        return *this / static_cast<value_type>(Length);
     }
 
+    /**
+     * @brief 原地归一化
+     * @return *this; 退化时保持原值
+     */
     constexpr Vector& normalize() noexcept
         requires std::floating_point<value_type>
     {
-        const float _length = length();
-        if (_length > Tiny) {
-            *this /= static_cast<value_type>(_length);
+        real_type const Length = length();
+        if (Length > Tiny) {
+            *this /= static_cast<value_type>(Length);
         }
         return *this;
     }
 
+    /**
+     * @brief 转换为元组
+     */
     [[nodiscard]] constexpr auto asTuple() const noexcept
     {
-        return std::apply([](const auto&... Components) { return std::make_tuple(Components...); }, Coordinates);
+        return std::apply([](auto const&... Components) { return std::make_tuple(Components...); }, Coordinates);
     }
 
-    [[nodiscard]] static constexpr value_type dot(const Vector& Left, const Vector& Right) noexcept
+    /**
+     * @brief 点积(自由函数形式)
+     */
+    [[nodiscard]] static constexpr value_type dot(Vector const& Left, Vector const& Right) noexcept
     {
         return Left.dot(Right);
     }
 
-    [[nodiscard]] static constexpr Vector cross(const Vector& Left, const Vector& Right) noexcept
+    /**
+     * @brief 三维叉积
+     */
+    [[nodiscard]] static constexpr Vector cross(Vector const& Left, Vector const& Right) noexcept
         requires (dimensions == 3)
     {
         return Vector {
@@ -316,155 +353,144 @@ struct Vector
         };
     }
 
-    [[nodiscard]] static constexpr value_type cross(const Vector& Left, const Vector& Right) noexcept
+    /**
+     * @brief 二维叉积(返回标量 z 分量)
+     */
+    [[nodiscard]] static constexpr value_type cross(Vector const& Left, Vector const& Right) noexcept
         requires (dimensions == 2)
     {
         return Left[0] * Right[1] - Left[1] * Right[0];
     }
-
-    // 兼容先前公开 API. 
-    [[nodiscard]] constexpr value_type Square() const noexcept { return square(); }
-    [[nodiscard]] constexpr value_type Dot(const Vector& Other) const noexcept { return dot(Other); }
-    [[nodiscard]] float Length() const noexcept { return length(); }
-    [[nodiscard]] Vector Normalized(const Vector& Fallback = Vector {}) const noexcept requires std::floating_point<value_type> { return normalized(Fallback); }
-    constexpr Vector& Normalize() noexcept requires std::floating_point<value_type> { return normalize(); }
-    [[nodiscard]] static constexpr Vector Fill(value_type Value) noexcept { return fill(Value); }
-    [[nodiscard]] static constexpr Vector ZeroVector() noexcept { return zero(); }
-    [[nodiscard]] static constexpr Vector OneVector() noexcept { return one(); }
-    [[nodiscard]] static constexpr Vector XAxisVector() noexcept requires (dimensions >= 1) { return axisX(); }
-    [[nodiscard]] static constexpr Vector YAxisVector() noexcept requires (dimensions >= 2) { return axisY(); }
-    [[nodiscard]] static constexpr Vector ZAxisVector() noexcept requires (dimensions >= 3) { return axisZ(); }
 };
 
-template <arithmetic First, arithmetic... Rest>
+template <Arithmetic First, Arithmetic... Rest>
 Vector(First, Rest...) -> Vector<std::common_type_t<First, Rest...>, 1 + sizeof...(Rest)>;
 
-template <arithmetic Ty, std::size_t Dimensions>
-Vector(const std::array<Ty, Dimensions>&) -> Vector<Ty, Dimensions>;
+template <Arithmetic Ty, size_t Dimensions>
+Vector(std::array<Ty, Dimensions> const&) -> Vector<Ty, Dimensions>;
 
-template <arithmetic Ty, std::size_t Dimensions>
-Vector(const Ty (&)[Dimensions]) -> Vector<Ty, Dimensions>;
+template <Arithmetic Ty, size_t Dimensions>
+Vector(Ty const (&)[Dimensions]) -> Vector<Ty, Dimensions>;
 
-template <arithmetic Ty, std::size_t Dimensions>
-[[nodiscard]] constexpr bool operator==(const Vector<Ty, Dimensions>& Left, const Vector<Ty, Dimensions>& Right) noexcept
+template <Arithmetic Ty, size_t Dimensions>
+[[nodiscard]] constexpr bool operator==(Vector<Ty, Dimensions> const& Left, Vector<Ty, Dimensions> const& Right) noexcept
 {
     return Left.Coordinates == Right.Coordinates;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
-[[nodiscard]] constexpr Vector<Ty, Dimensions> operator+(Vector<Ty, Dimensions> Left, const Vector<Ty, Dimensions>& Right) noexcept
+template <Arithmetic Ty, size_t Dimensions>
+[[nodiscard]] constexpr Vector<Ty, Dimensions> operator+(Vector<Ty, Dimensions> Left, Vector<Ty, Dimensions> const& Right) noexcept
 {
     return Left += Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
-[[nodiscard]] constexpr Vector<Ty, Dimensions> operator-(Vector<Ty, Dimensions> Left, const Vector<Ty, Dimensions>& Right) noexcept
+template <Arithmetic Ty, size_t Dimensions>
+[[nodiscard]] constexpr Vector<Ty, Dimensions> operator-(Vector<Ty, Dimensions> Left, Vector<Ty, Dimensions> const& Right) noexcept
 {
     return Left -= Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
-[[nodiscard]] constexpr Vector<Ty, Dimensions> operator*(Vector<Ty, Dimensions> Left, const Vector<Ty, Dimensions>& Right) noexcept
+template <Arithmetic Ty, size_t Dimensions>
+[[nodiscard]] constexpr Vector<Ty, Dimensions> operator*(Vector<Ty, Dimensions> Left, Vector<Ty, Dimensions> const& Right) noexcept
 {
     return Left *= Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
-[[nodiscard]] constexpr Vector<Ty, Dimensions> operator/(Vector<Ty, Dimensions> Left, const Vector<Ty, Dimensions>& Right) noexcept
+template <Arithmetic Ty, size_t Dimensions>
+[[nodiscard]] constexpr Vector<Ty, Dimensions> operator/(Vector<Ty, Dimensions> Left, Vector<Ty, Dimensions> const& Right) noexcept
 {
     return Left /= Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator+(Vector<Ty, Dimensions> Left, Ty Right) noexcept
 {
     return Left += Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator+(Ty Left, Vector<Ty, Dimensions> Right) noexcept
 {
     return Right += Left;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator-(Vector<Ty, Dimensions> Left, Ty Right) noexcept
 {
     return Left -= Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator-(Ty Left, Vector<Ty, Dimensions> Right) noexcept
 {
-    for (std::size_t _index = 0; _index < Dimensions; ++_index) {
-        Right[_index] = Left - Right[_index];
+    for (size_t Index = 0; Index < Dimensions; ++Index) {
+        Right[Index] = Left - Right[Index];
     }
     return Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator*(Vector<Ty, Dimensions> Left, Ty Right) noexcept
 {
     return Left *= Right;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator*(Ty Left, Vector<Ty, Dimensions> Right) noexcept
 {
     return Right *= Left;
 }
 
-template <arithmetic Ty, std::size_t Dimensions>
+template <Arithmetic Ty, size_t Dimensions>
 [[nodiscard]] constexpr Vector<Ty, Dimensions> operator/(Vector<Ty, Dimensions> Left, Ty Right) noexcept
 {
     return Left /= Right;
 }
 
-template <arithmetic Ty>
-using Vec1D = Vector<Ty, 1>;
-template <arithmetic Ty>
-using Vec2D = Vector<Ty, 2>;
-template <arithmetic Ty>
-using Vec3D = Vector<Ty, 3>;
-template <arithmetic Ty>
-using Vec4D = Vector<Ty, 4>;
-
-template <arithmetic Ty>
-using Vector1D = Vector<Ty, 1>;
-template <arithmetic Ty>
-using Vector2D = Vector<Ty, 2>;
-template <arithmetic Ty>
-using Vector3D = Vector<Ty, 3>;
-template <arithmetic Ty>
-using Vector4D = Vector<Ty, 4>;
-
 using Vec1f = Vector<float, 1>;
 using Vec2f = Vector<float, 2>;
 using Vec3f = Vector<float, 3>;
 using Vec4f = Vector<float, 4>;
-using Vec1i = Vector<std::int32_t, 1>;
-using Vec2i = Vector<std::int32_t, 2>;
-using Vec3i = Vector<std::int32_t, 3>;
-using Vec4i = Vector<std::int32_t, 4>;
+using Vec1i = Vector<int32_t, 1>;
+using Vec2i = Vector<int32_t, 2>;
+using Vec3i = Vector<int32_t, 3>;
+using Vec4i = Vector<int32_t, 4>;
 
-[[nodiscard]] inline bool isParallel(const Vec3f& Left, const Vec3f& Right, float Tolerance = Tiny) noexcept
+/**
+ * @brief 判断两个三维向量是否近似平行(缩放不变)
+ * @param Left 左向量
+ * @param Right 右向量
+ * @param Tolerance 相对容差(角度判据); 默认 Tiny
+ * @note 判据 |cross(Left,Right)| <= Tolerance * |Left| * |Right|
+ */
+[[nodiscard]] inline bool isParallel(Vec3f const& Left, Vec3f const& Right, float Tolerance = Tiny) noexcept
 {
-    return equalZeroNearly(Vec3f::cross(Left, Right).length(), Tolerance);
+    return Vec3f::cross(Left, Right).length() <= Tolerance * Left.length() * Right.length();
 }
 
-[[nodiscard]] inline bool isParallel(const Vec2f& Left, const Vec2f& Right, float Tolerance = Tiny) noexcept
+/**
+ * @brief 判断两个二维向量是否近似平行(缩放不变)
+ */
+[[nodiscard]] inline bool isParallel(Vec2f const& Left, Vec2f const& Right, float Tolerance = Tiny) noexcept
 {
-    return equalZeroNearly(Vec2f::cross(Left, Right), Tolerance);
+    return std::abs(Vec2f::cross(Left, Right)) <= Tolerance * Left.length() * Right.length();
 }
 
-[[nodiscard]] inline bool isVertical(const Vec3f& Left, const Vec3f& Right, float Tolerance = Tiny) noexcept
+/**
+ * @brief 判断两个三维向量是否近似垂直(缩放不变)
+ * @note 判据 |dot(Left,Right)| <= Tolerance * |Left| * |Right|
+ */
+[[nodiscard]] inline bool isVertical(Vec3f const& Left, Vec3f const& Right, float Tolerance = Tiny) noexcept
 {
-    return equalZeroNearly(Left.dot(Right), Tolerance);
+    return std::abs(Left.dot(Right)) <= Tolerance * Left.length() * Right.length();
 }
 
-[[nodiscard]] inline bool isVertical(const Vec2f& Left, const Vec2f& Right, float Tolerance = Tiny) noexcept
+/**
+ * @brief 判断两个二维向量是否近似垂直(缩放不变)
+ */
+[[nodiscard]] inline bool isVertical(Vec2f const& Left, Vec2f const& Right, float Tolerance = Tiny) noexcept
 {
-    return equalZeroNearly(Left.dot(Right), Tolerance);
+    return std::abs(Left.dot(Right)) <= Tolerance * Left.length() * Right.length();
 }
 
-} // namespace infra
+} // namespace pictor::infra

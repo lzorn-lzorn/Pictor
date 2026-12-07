@@ -278,8 +278,10 @@ uint64_t foldCaseAscii(BasicStringView<CharType> View) noexcept {
         }
         Value ^= Unit & 0xFFu;
         Value *= FnvPrime64;
-        Value ^= (Unit >> 8) & 0xFFu;
-        Value *= FnvPrime64;
+        if constexpr (sizeof(CharType) >= 2) {
+            Value ^= (Unit >> 8) & 0xFFu;
+            Value *= FnvPrime64;
+        }
         if constexpr (sizeof(CharType) == 4) {
             Value ^= (Unit >> 16) & 0xFFu;
             Value *= FnvPrime64;

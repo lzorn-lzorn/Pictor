@@ -1,14 +1,24 @@
 #pragma once
+
 #include "MathCommon.hpp"
 #include "Vector.hpp"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
-namespace infra
+namespace pictor::infra
 {
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns = Rows>
+/**
+ * @brief 行优先存储的定长矩阵
+ * @tparam Ty 元素类型(整型或浮点型)
+ * @tparam Rows 行数, 至少为 1
+ * @tparam Columns 列数, 默认等于行数(方阵), 至少为 1
+ * @note 存储为 std::array<std::array<Ty, Columns>, Rows>, 行优先;
+ *       operator[] 返回整行, 不进行越界检查(性能优先)
+ */
+template <Arithmetic Ty, size_t Rows, size_t Columns = Rows>
 struct Matrix
 {
     static_assert(Rows > 0 && Columns > 0, "A matrix must have at least one row and one column.");
@@ -17,61 +27,69 @@ struct Matrix
     using row_type = std::array<value_type, Columns>;
     using storage_type = std::array<row_type, Rows>;
 
-    static constexpr std::size_t rows = Rows;
-    static constexpr std::size_t columns = Columns;
-    static constexpr std::size_t cols = Columns;
+    static constexpr size_t rows = Rows;
+    static constexpr size_t columns = Columns;
 
-    storage_type M {};
+    storage_type Elements {};
 
-    [[nodiscard]] constexpr row_type& operator[](std::size_t Row) noexcept
+    [[nodiscard]] constexpr row_type& operator[](size_t Row) noexcept
     {
-        return M[Row];
+        return Elements[Row];
     }
 
-    [[nodiscard]] constexpr const row_type& operator[](std::size_t Row) const noexcept
+    [[nodiscard]] constexpr row_type const& operator[](size_t Row) const noexcept
     {
-        return M[Row];
+        return Elements[Row];
     }
 
+    /**
+     * @brief 零矩阵
+     */
     [[nodiscard]] static constexpr Matrix zero() noexcept
     {
         return Matrix {};
     }
 
+    /**
+     * @brief 全 1 矩阵
+     */
     [[nodiscard]] static constexpr Matrix one() noexcept
     {
-        Matrix _result {};
-        for (row_type& _row : _result.M) {
-            _row.fill(value_type {1});
+        Matrix Result {};
+        for (row_type& Row : Result.Elements) {
+            Row.fill(value_type {1});
         }
-        return _result;
+        return Result;
     }
 
+    /**
+     * @brief 单位矩阵(仅方阵可用)
+     */
     [[nodiscard]] static constexpr Matrix identity() noexcept
         requires (Rows == Columns)
     {
-        Matrix _result {};
-        for (std::size_t _index = 0; _index < Rows; ++_index) {
-            _result.M[_index][_index] = value_type {1};
+        Matrix Result {};
+        for (size_t Index = 0; Index < Rows; ++Index) {
+            Result.Elements[Index][Index] = value_type {1};
         }
-        return _result;
+        return Result;
     }
 
-    constexpr Matrix& operator+=(const Matrix& Other) noexcept
+    constexpr Matrix& operator+=(Matrix const& Other) noexcept
     {
-        for (std::size_t _row = 0; _row < Rows; ++_row) {
-            for (std::size_t _column = 0; _column < Columns; ++_column) {
-                M[_row][_column] += Other.M[_row][_column];
+        for (size_t Row = 0; Row < Rows; ++Row) {
+            for (size_t Column = 0; Column < Columns; ++Column) {
+                Elements[Row][Column] += Other.Elements[Row][Column];
             }
         }
         return *this;
     }
 
-    constexpr Matrix& operator-=(const Matrix& Other) noexcept
+    constexpr Matrix& operator-=(Matrix const& Other) noexcept
     {
-        for (std::size_t _row = 0; _row < Rows; ++_row) {
-            for (std::size_t _column = 0; _column < Columns; ++_column) {
-                M[_row][_column] -= Other.M[_row][_column];
+        for (size_t Row = 0; Row < Rows; ++Row) {
+            for (size_t Column = 0; Column < Columns; ++Column) {
+                Elements[Row][Column] -= Other.Elements[Row][Column];
             }
         }
         return *this;
@@ -79,9 +97,9 @@ struct Matrix
 
     constexpr Matrix& operator*=(value_type Scalar) noexcept
     {
-        for (row_type& _row : M) {
-            for (value_type& _value : _row) {
-                _value *= Scalar;
+        for (row_type& Row : Elements) {
+            for (value_type& Value : Row) {
+                Value *= Scalar;
             }
         }
         return *this;
@@ -89,56 +107,52 @@ struct Matrix
 
     constexpr Matrix& operator/=(value_type Scalar) noexcept
     {
-        for (row_type& _row : M) {
-            for (value_type& _value : _row) {
-                _value /= Scalar;
+        for (row_type& Row : Elements) {
+            for (value_type& Value : Row) {
+                Value /= Scalar;
             }
         }
         return *this;
     }
 
-    [[nodiscard]] constexpr Matrix transpose() const noexcept
+    /**
+     * @brief 转置(支持非方阵, 返回行列互换的新矩阵)
+     */
+    [[nodiscard]] constexpr Matrix<Ty, Columns, Rows> transpose() const noexcept
     {
-        Matrix _result {};
-        if constexpr (Rows == Columns) {
-            for (std::size_t _row = 0; _row < Rows; ++_row) {
-                for (std::size_t _column = 0; _column < Columns; ++_column) {
-                    _result.M[_row][_column] = M[_column][_row];
-                }
+        Matrix<Ty, Columns, Rows> Result {};
+        for (size_t Row = 0; Row < Rows; ++Row) {
+            for (size_t Column = 0; Column < Columns; ++Column) {
+                Result.Elements[Column][Row] = Elements[Row][Column];
             }
         }
-        return _result;
+        return Result;
     }
-
-    // 兼容旧 API. 
-    [[nodiscard]] static constexpr Matrix ZeroMatrix() noexcept { return zero(); }
-    [[nodiscard]] static constexpr Matrix OneMatrix() noexcept { return one(); }
-    [[nodiscard]] static constexpr Matrix Identity() noexcept requires (Rows == Columns) { return identity(); }
 };
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
-[[nodiscard]] constexpr bool operator==(const Matrix<Ty, Rows, Columns>& Left, const Matrix<Ty, Rows, Columns>& Right) noexcept
+template <Arithmetic Ty, size_t Rows, size_t Columns>
+[[nodiscard]] constexpr bool operator==(Matrix<Ty, Rows, Columns> const& Left, Matrix<Ty, Rows, Columns> const& Right) noexcept
 {
-    return Left.M == Right.M;
+    return Left.Elements == Right.Elements;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> operator+(
     Matrix<Ty, Rows, Columns> Left,
-    const Matrix<Ty, Rows, Columns>& Right) noexcept
+    Matrix<Ty, Rows, Columns> const& Right) noexcept
 {
     return Left += Right;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> operator-(
     Matrix<Ty, Rows, Columns> Left,
-    const Matrix<Ty, Rows, Columns>& Right) noexcept
+    Matrix<Ty, Rows, Columns> const& Right) noexcept
 {
     return Left -= Right;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> operator*(
     Matrix<Ty, Rows, Columns> Left,
     Ty Scalar) noexcept
@@ -146,7 +160,7 @@ template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
     return Left *= Scalar;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> operator*(
     Ty Scalar,
     Matrix<Ty, Rows, Columns> Right) noexcept
@@ -154,7 +168,7 @@ template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
     return Right *= Scalar;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> operator/(
     Matrix<Ty, Rows, Columns> Left,
     Ty Scalar) noexcept
@@ -162,70 +176,73 @@ template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
     return Left /= Scalar;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Middle, std::size_t Columns>
+/**
+ * @brief 矩阵乘法: (Rows x Middle) * (Middle x Columns) -> (Rows x Columns)
+ */
+template <Arithmetic Ty, size_t Rows, size_t Middle, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> multiply(
-    const Matrix<Ty, Rows, Middle>& Left,
-    const Matrix<Ty, Middle, Columns>& Right) noexcept
+    Matrix<Ty, Rows, Middle> const& Left,
+    Matrix<Ty, Middle, Columns> const& Right) noexcept
 {
-    Matrix<Ty, Rows, Columns> _result {};
-    for (std::size_t _row = 0; _row < Rows; ++_row) {
-        for (std::size_t _middle = 0; _middle < Middle; ++_middle) {
-            for (std::size_t _column = 0; _column < Columns; ++_column) {
-                _result.M[_row][_column] += Left.M[_row][_middle] * Right.M[_middle][_column];
+    Matrix<Ty, Rows, Columns> Result {};
+    for (size_t Row = 0; Row < Rows; ++Row) {
+        for (size_t Middle = 0; Middle < Middle; ++Middle) {
+            for (size_t Column = 0; Column < Columns; ++Column) {
+                Result.Elements[Row][Column] += Left.Elements[Row][Middle] * Right.Elements[Middle][Column];
             }
         }
     }
-    return _result;
+    return Result;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Middle, std::size_t Columns>
+template <Arithmetic Ty, size_t Rows, size_t Middle, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> operator*(
-    const Matrix<Ty, Rows, Middle>& Left,
-    const Matrix<Ty, Middle, Columns>& Right) noexcept
+    Matrix<Ty, Rows, Middle> const& Left,
+    Matrix<Ty, Middle, Columns> const& Right) noexcept
 {
     return multiply(Left, Right);
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+/**
+ * @brief 矩阵乘列向量: (Rows x Columns) * Vector<Columns> -> Vector<Rows>
+ */
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Vector<Ty, Rows> operator*(
-    const Matrix<Ty, Rows, Columns>& Left,
-    const Vector<Ty, Columns>& Right) noexcept
+    Matrix<Ty, Rows, Columns> const& Left,
+    Vector<Ty, Columns> const& Right) noexcept
 {
-    Vector<Ty, Rows> _result {};
-    for (std::size_t _row = 0; _row < Rows; ++_row) {
-        for (std::size_t _column = 0; _column < Columns; ++_column) {
-            _result[_row] += Left.M[_row][_column] * Right[_column];
+    Vector<Ty, Rows> Result {};
+    for (size_t Row = 0; Row < Rows; ++Row) {
+        for (size_t Column = 0; Column < Columns; ++Column) {
+            Result[Row] += Left.Elements[Row][Column] * Right[Column];
         }
     }
-    return _result;
+    return Result;
 }
 
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns>
+/**
+ * @brief 行向量乘矩阵: Vector<Rows> * (Rows x Columns) -> Vector<Columns>
+ */
+template <Arithmetic Ty, size_t Rows, size_t Columns>
 [[nodiscard]] constexpr Vector<Ty, Columns> operator*(
-    const Vector<Ty, Rows>& Left,
-    const Matrix<Ty, Rows, Columns>& Right) noexcept
+    Vector<Ty, Rows> const& Left,
+    Matrix<Ty, Rows, Columns> const& Right) noexcept
 {
-    Vector<Ty, Columns> _result {};
-    for (std::size_t _column = 0; _column < Columns; ++_column) {
-        for (std::size_t _row = 0; _row < Rows; ++_row) {
-            _result[_column] += Left[_row] * Right.M[_row][_column];
+    Vector<Ty, Columns> Result {};
+    for (size_t Column = 0; Column < Columns; ++Column) {
+        for (size_t Row = 0; Row < Rows; ++Row) {
+            Result[Column] += Left[Row] * Right.Elements[Row][Column];
         }
     }
-    return _result;
+    return Result;
 }
 
-namespace details
-{
-template <arithmetic Ty, std::size_t Rows, std::size_t Columns = Rows>
-using TMatrix = Matrix<Ty, Rows, Columns>;
-}
-
-using Mat2i = Matrix<std::int32_t, 2>;
+using Mat2i = Matrix<int32_t, 2>;
 using Mat2f = Matrix<float, 2>;
-using Mat3i = Matrix<std::int32_t, 3>;
+using Mat3i = Matrix<int32_t, 3>;
 using Mat3f = Matrix<float, 3>;
-using Mat4i = Matrix<std::int32_t, 4>;
+using Mat4i = Matrix<int32_t, 4>;
 using Mat4f = Matrix<float, 4>;
 using Matrix4x4 = Mat4f;
 
-} // namespace infra
+} // namespace pictor::infra
