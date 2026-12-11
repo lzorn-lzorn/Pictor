@@ -47,9 +47,9 @@
 #include <type_traits>
 #include <utility>
 
-#include <infra/string/detail/Allocator.hpp>
-#include <infra/string/detail/Policies.hpp>
-#include <infra/string/detail/StringView.hpp>
+#include <infra/string/impl/storage/Allocator.hpp>
+#include <infra/string/impl/storage/Policies.hpp>
+#include <infra/string/StringView.hpp>
 #include <infra/common/Exception.hpp>
 
 // 大端平台不支持末字节判别技巧

@@ -19,8 +19,12 @@
  * 完整 Unicode 表驱动版本属于独立重表模块(见 devnote 里程碑 M6)。
  */
 
+#include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <stdexcept>
@@ -28,8 +32,8 @@
 #include <utility>
 #include <vector>
 
-#include <infra/string/detail/BasicString.hpp>
-#include <infra/string/detail/StringView.hpp>
+#include <infra/string/BasicString.hpp>
+#include <infra/string/StringView.hpp>
 #include <infra/common/Exception.hpp>
 
 namespace pictor::infra{
@@ -421,18 +425,362 @@ inline PartitionResult<CharType> rpartition(BasicStringView<CharType> View,
 }
 
 // ---------------------------------------------------------------------------
-// split(惰性视图 + 输出迭代器物化)
-// ---------------------------------------------------------------------------
+// split(通用 Delimiter 契约 + 三层输出形态: 惰性视图 / 直写迭代器 / 物化)
 
 /**
- * @brief 惰性分割视图(零分配): 与 Python str.split(sep) 语义对齐
+ * @brief 分隔符的一次匹配: 起点偏移 + 匹配宽度(码元数, 用于跳过)
+ */
+struct SplitMatch {
+    size_t Offset = 0;
+    size_t Width  = 0;
+};
+
+/**
+ * @brief 切分选项: 聚合全部 Python 语义
+ * @param KeepEmpty 是否保留空段(默认 true, 与 Python str.split(sep) 一致)
+ * @param MaxSplit 最大分割次数; <0 表示不限
+ * @param FromRight true 等价 rsplit: MaxSplit 从右计, 结果仍从左到右
+ */
+struct SplitOptions {
+    bool KeepEmpty = true;
+    int32_t MaxSplit = -1;
+    bool FromRight = false;
+};
+
+/**
+ * @brief 分隔符契约: 在 View 内定位下一次/上一次匹配
+ * @tparam DelimiterType 分隔符类型(见 bySubstring/byAnyOf/byWhitespace/byPredicate)
  * @tparam CharType 底层字符类型
- * @note 多字符分隔符不拥有数据, 调用者保证其生命周期;
- *       单字符模式把分隔符内联在视图对象内; 视图可复制(单字符分隔符在
- *       getSeparatorView() 中按需构造, 不存在自引用)
+ * @note find/rfind 返回 std::nullopt 表示无匹配; 引擎只消费 {Offset, Width},
+ *       码点正确性由各适配器负责
+ */
+template<typename DelimiterType, typename CharType>
+concept Delimiter =
+    requires(const DelimiterType &Delim, BasicStringView<CharType> View) {
+        { Delim.find(View) } -> std::convertible_to<std::optional<SplitMatch>>;
+        { Delim.rfind(View) } -> std::convertible_to<std::optional<SplitMatch>>;
+    };
+
+namespace impl{
+
+// 前向声明: 从右切分在无限次时退化为从左切分
+template<typename CharType, Delimiter<CharType> DelimiterType, typename SinkType>
+    requires std::invocable<SinkType &, BasicStringView<CharType>>
+void splitForEach(BasicStringView<CharType> View, const DelimiterType &Delim,
+                  SinkType Sink, SplitOptions Options = {});
+
+/** @brief 查找首个命中谓词的码点(码点级扫描; 引擎的通用匹配原语) */
+template<typename CharType, typename MatcherType>
+std::optional<SplitMatch> findFirstMatchingCodePoint(BasicStringView<CharType> View,
+                                                     const MatcherType &Matcher) {
+    size_t Offset = 0;
+    while (Offset < View.size()) {
+        uint32_t Units = 0;
+        const char32_t CodePoint = unicode::Decoder<CharType>::decode(View.data() + Offset, &Units);
+        if (Matcher(CodePoint)) {
+            return SplitMatch{Offset, Units};
+        }
+        Offset += Units;
+    }
+    return std::nullopt;
+}
+
+/** @brief 查找末个命中谓词的码点(自右向左码点级扫描) */
+template<typename CharType, typename MatcherType>
+std::optional<SplitMatch> findLastMatchingCodePoint(BasicStringView<CharType> View,
+                                                    const MatcherType &Matcher) {
+    const CharType *Cursor = View.data() + View.size();
+    while (Cursor > View.data()) {
+        const CharType *Prev = unicode::Advance<CharType>::prev(View.data(), Cursor);
+        uint32_t Units = 0;
+        const char32_t CodePoint = unicode::Decoder<CharType>::decode(Prev, &Units);
+        if (Matcher(CodePoint)) {
+            return SplitMatch{static_cast<size_t>(Prev - View.data()), Units};
+        }
+        Cursor = Prev;
+    }
+    return std::nullopt;
+}
+
+/**
+ * @brief 从右切分的核心: 两阶段(先自右向左收集右侧片段, 再按从左到右发射)
+ * @note rsplit 天然需要缓冲(至多 MaxSplit 段); 其余情况零分配
+ */
+template<typename CharType, Delimiter<CharType> DelimiterType, typename SinkType>
+    requires std::invocable<SinkType &, BasicStringView<CharType>>
+void splitForEachFromRight(BasicStringView<CharType> View, const DelimiterType &Delim,
+                           SinkType Sink, SplitOptions Options) {
+    if (Options.MaxSplit < 0) {
+        splitForEach(View, Delim, Sink, SplitOptions{Options.KeepEmpty, Options.MaxSplit, false});
+        return;
+    }
+    std::vector<BasicStringView<CharType>> RightPieces;
+    BasicStringView<CharType> Region = View;
+    int32_t SplitCount = 0;
+    while (SplitCount < Options.MaxSplit) {
+        const std::optional<SplitMatch> Match = Delim.rfind(Region);
+        if (!Match.has_value()) {
+            break;
+        }
+        RightPieces.push_back(Region.subview(Match->Offset + Match->Width));
+        Region = Region.subview(0, Match->Offset);
+        ++SplitCount;
+    }
+    if (Options.KeepEmpty || !Region.isEmpty()) {
+        Sink(Region);
+    }
+    for (auto Piece = RightPieces.rbegin(); Piece != RightPieces.rend(); ++Piece) {
+        if (Options.KeepEmpty || !Piece->isEmpty()) {
+            Sink(*Piece);
+        }
+    }
+}
+
+/**
+ * @brief 切分核心: 逐段向 Sink 发射视图(零分配, 零临时; KeepEmpty 内联判定)
+ * @param Sink 逐段回调(BasicStringView<CharType>)
+ * @note 覆盖空源/尾随空段/连续分隔符折叠; MaxSplit 用尽后剩余原文(含分隔符)
+ *       整体并入末段, 与 Python 一致
+ */
+template<typename CharType, Delimiter<CharType> DelimiterType, typename SinkType>
+    requires std::invocable<SinkType &, BasicStringView<CharType>>
+void splitForEach(BasicStringView<CharType> View, const DelimiterType &Delim,
+                  SinkType Sink, SplitOptions Options) {
+    if (Options.FromRight) {
+        splitForEachFromRight(View, Delim, Sink, Options);
+        return;
+    }
+    BasicStringView<CharType> Remaining = View;
+    int32_t SplitCount = 0;
+    for (;;) {
+        const std::optional<SplitMatch> Match = Delim.find(Remaining);
+        const bool ShouldSplit = Match.has_value() &&
+                                 (Options.MaxSplit < 0 || SplitCount < Options.MaxSplit);
+        const BasicStringView<CharType> Segment =
+            ShouldSplit ? Remaining.subview(0, Match->Offset) : Remaining;
+        if (Options.KeepEmpty || !Segment.isEmpty()) {
+            Sink(Segment);
+        }
+        if (!ShouldSplit) {
+            break;
+        }
+        Remaining = Remaining.subview(Match->Offset + Match->Width);
+        ++SplitCount;
+    }
+}
+
+} // namespace impl
+
+/**
+ * @brief 单字符分隔符(单元级 char_traits 快路径)
  */
 template<typename CharType>
-class SplitView {
+struct SingleCharDelimiter {
+    CharType Separator;
+
+    std::optional<SplitMatch> find(BasicStringView<CharType> View) const noexcept {
+        const size_t Pos = View.find(Separator);
+        if (Pos == BasicStringView<CharType>::NPos) {
+            return std::nullopt;
+        }
+        return SplitMatch{Pos, 1};
+    }
+
+    std::optional<SplitMatch> rfind(BasicStringView<CharType> View) const noexcept {
+        const size_t Pos = View.rfind(Separator);
+        if (Pos == BasicStringView<CharType>::NPos) {
+            return std::nullopt;
+        }
+        return SplitMatch{Pos, 1};
+    }
+};
+
+/**
+ * @brief 子串分隔符(多字符)
+ * @note 不拥有 Separator, 调用者保证其生命周期覆盖遍历
+ */
+template<typename CharType>
+struct SubstringDelimiter {
+    BasicStringView<CharType> Separator;
+
+    std::optional<SplitMatch> find(BasicStringView<CharType> View) const {
+        if (Separator.isEmpty()) {
+            throwInvalidArgumentException("SubstringDelimiter: 分隔符不能为空");
+        }
+        const size_t Pos = View.find(Separator);
+        if (Pos == BasicStringView<CharType>::NPos) {
+            return std::nullopt;
+        }
+        return SplitMatch{Pos, Separator.size()};
+    }
+
+    std::optional<SplitMatch> rfind(BasicStringView<CharType> View) const {
+        if (Separator.isEmpty()) {
+            throwInvalidArgumentException("SubstringDelimiter: 分隔符不能为空");
+        }
+        const size_t Pos = View.rfind(Separator);
+        if (Pos == BasicStringView<CharType>::NPos) {
+            return std::nullopt;
+        }
+        return SplitMatch{Pos, Separator.size()};
+    }
+};
+
+/**
+ * @brief 字符集合分隔符(任一命中即切; 复用 CharSetMatcher: ASCII 位表 + 非 ASCII 码点)
+ * @note 不拥有 Chars, 调用者保证其生命周期覆盖遍历(字面量无此顾虑)
+ */
+template<typename CharType>
+struct CharSetDelimiter {
+    CharSetMatcher<CharType> Matcher;
+
+    std::optional<SplitMatch> find(BasicStringView<CharType> View) const noexcept {
+        return impl::findFirstMatchingCodePoint(View, [this](char32_t CodePoint) {
+            return Matcher.matches(CodePoint);
+        });
+    }
+
+    std::optional<SplitMatch> rfind(BasicStringView<CharType> View) const noexcept {
+        return impl::findLastMatchingCodePoint(View, [this](char32_t CodePoint) {
+            return Matcher.matches(CodePoint);
+        });
+    }
+};
+
+/**
+ * @brief 变参字符集合分隔符(分隔符内联存储, 自含无生命周期要求)
+ * @tparam CharType 底层字符类型(与全部变参同型)
+ * @tparam CharTypes 变参字符类型
+ */
+template<typename CharType, typename... CharTypes>
+    requires (std::same_as<CharTypes, CharType> && ...)
+struct VariadicCharSetDelimiter {
+    CharType Separators[1 + sizeof...(CharTypes)];
+
+    std::optional<SplitMatch> find(BasicStringView<CharType> View) const noexcept {
+        return impl::findFirstMatchingCodePoint(View, [this](char32_t CodePoint) {
+            for (CharType const Separator : Separators) {
+                if (CodePoint == static_cast<char32_t>(
+                                     static_cast<std::make_unsigned_t<CharType>>(Separator))) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    std::optional<SplitMatch> rfind(BasicStringView<CharType> View) const noexcept {
+        return impl::findLastMatchingCodePoint(View, [this](char32_t CodePoint) {
+            for (CharType const Separator : Separators) {
+                if (CodePoint == static_cast<char32_t>(
+                                     static_cast<std::make_unsigned_t<CharType>>(Separator))) {
+                    return true;
+                }
+            }
+            return false;
+        });
+    }
+};
+
+/**
+ * @brief 码点谓词分隔符(任意自定义逻辑的兜底)
+ * @tparam PredicateType 谓词类型(char32_t -> bool, 须 const 可调用)
+ */
+template<typename CharType, typename PredicateType>
+struct PredicateDelimiter {
+    PredicateType Pred;
+
+    std::optional<SplitMatch> find(BasicStringView<CharType> View) const {
+        return impl::findFirstMatchingCodePoint(View, Pred);
+    }
+
+    std::optional<SplitMatch> rfind(BasicStringView<CharType> View) const {
+        return impl::findLastMatchingCodePoint(View, Pred);
+    }
+};
+
+/** @brief Unicode 空白分隔符(Python str.split() 无参数语义) */
+template<typename CharType>
+using WhitespaceDelimiter = PredicateDelimiter<CharType, bool (*)(char32_t) noexcept>;
+
+/**
+ * @brief 构造单字符分隔符(裸 CharType 语法糖的直接形式)
+ */
+template<typename CharType>
+SingleCharDelimiter<CharType> byChar(CharType Separator) noexcept {
+    return SingleCharDelimiter<CharType>{Separator};
+}
+
+/**
+ * @brief 构造子串分隔符
+ * @param Separator 分隔子串; 不能为空(否则抛 std::invalid_argument)
+ */
+template<typename CharType>
+SubstringDelimiter<CharType> bySubstring(BasicStringView<CharType> Separator) {
+    if (Separator.isEmpty()) {
+        throwInvalidArgumentException("string::bySubstring: 分隔符不能为空");
+    }
+    return SubstringDelimiter<CharType>{Separator};
+}
+
+/**
+ * @brief 构造字符集合分隔符(不拥有 Chars, 生命周期须覆盖遍历)
+ */
+template<typename CharType>
+CharSetDelimiter<CharType> byAnyOf(BasicStringView<CharType> Chars) noexcept {
+    return CharSetDelimiter<CharType>{CharSetMatcher<CharType>::fromChars(Chars)};
+}
+
+/**
+ * @brief 构造字符集合分隔符(C 串形态, 语义同视图形态)
+ */
+template<typename CharType>
+CharSetDelimiter<CharType> byAnyOf(const CharType *Chars) noexcept {
+    return byAnyOf(BasicStringView<CharType>(Chars));
+}
+
+/**
+ * @brief 构造字符集合分隔符(变参形态, 字符内联存储)
+ * @note 例: byAnyOf(',', ';'); 多字符集合请用视图形态 byAnyOf(",;"_sv)
+ */
+template<typename FirstCharType, typename... RestCharTypes>
+    requires (std::same_as<RestCharTypes, FirstCharType> && ...) &&
+             (std::same_as<FirstCharType, char> || std::same_as<FirstCharType, char16_t> ||
+              std::same_as<FirstCharType, char32_t>)
+VariadicCharSetDelimiter<FirstCharType, RestCharTypes...> byAnyOf(FirstCharType First,
+                                                                  RestCharTypes... Rest) noexcept {
+    return VariadicCharSetDelimiter<FirstCharType, RestCharTypes...>{{First, Rest...}};
+}
+
+/**
+ * @brief 构造 Unicode 空白分隔符
+ * @tparam CharType 底层字符类型(与切分视图一致; 默认 char)
+ */
+template<typename CharType = char>
+WhitespaceDelimiter<CharType> byWhitespace() noexcept {
+    return WhitespaceDelimiter<CharType>{&unicode::isWhitespace};
+}
+
+/**
+ * @brief 构造码点谓词分隔符
+ * @tparam CharType 底层字符类型(默认 char; 非 char 视图请显式指定)
+ * @param Pred 码点谓词(char32_t -> bool, 须 const 可调用)
+ */
+template<typename CharType = char, std::predicate<char32_t> PredicateType>
+PredicateDelimiter<CharType, PredicateType> byPredicate(PredicateType Pred) {
+    return PredicateDelimiter<CharType, PredicateType>{std::move(Pred)};
+}
+
+/**
+ * @brief 惰性分割视图(零分配; 通用 Delimiter 驱动)
+ * @tparam CharType 底层字符类型
+ * @tparam DelimiterType 分隔符类型(满足 Delimiter 契约)
+ * @note 视图可复制; FromRight 且 MaxSplit>=0 时迭代器内部缓冲(rsplit 天然需要);
+ *       含视图成员的分隔符(bySubstring/byAnyOf 视图形态)不拥有数据,
+ *       调用者保证其生命周期覆盖遍历
+ */
+template<typename CharType, Delimiter<CharType> DelimiterType>
+class SplitByView {
 public:
     class Iterator {
     public:
@@ -444,11 +792,13 @@ public:
 
         Iterator() noexcept
             : Owner(nullptr),
-              RemainingText(),
+              Remaining(),
               CurrentSegment(),
+              StepCount(0),
               SplitCount(0),
-              PendingTrailingEmpty(false),
-              ConsumedAll(false),
+              Buffered(),
+              BufferedMode(false),
+              Exhausted(false),
               Finished(true) {
         }
 
@@ -457,6 +807,20 @@ public:
         }
 
         Iterator &operator++() {
+            if (Finished) {
+                return *this;
+            }
+            if (BufferedMode) {
+                ++StepCount;
+                if (StepCount <= Buffered.size()) {
+                    // 末段保持 Finished=false, 下一次推进才置位(保证末段可被解引用)
+                    CurrentSegment = Buffered[StepCount - 1];
+                }
+                else {
+                    Finished = true;
+                }
+                return *this;
+            }
             computeNext();
             return *this;
         }
@@ -471,9 +835,7 @@ public:
             if (L.Finished != R.Finished) {
                 return false;
             }
-            return L.Finished || (L.Owner == R.Owner && L.SplitCount == R.SplitCount &&
-                                  L.RemainingText.data() == R.RemainingText.data() &&
-                                  L.RemainingText.size() == R.RemainingText.size());
+            return L.Finished || (L.Owner == R.Owner && L.StepCount == R.StepCount);
         }
 
         friend bool operator!=(const Iterator &L, const Iterator &R) noexcept {
@@ -481,113 +843,84 @@ public:
         }
 
     private:
-        friend class SplitView;
+        friend class SplitByView;
 
-        // 状态: RemainingText 未消费部分; PendingTrailingEmpty 源以分隔符结尾时补一个空段;
-        //       ConsumedAll 内容已全部消费(区分"空源"与"已消费完");
-        //       SplitCount 已分割次数; Finished 仅在无法再产出段时置位
+        // 流式模式: 推进到下一个"将被发射"的段(KeepEmpty=false 时跳过空段);
+        // 末段发射后保持 Finished=false, 下一次推进才置位(保证末段可被解引用)
         void computeNext() {
             if (Finished) {
                 return;
             }
-            const BasicStringView<CharType> Separator = Owner->getSeparatorView();
-            const int SplitLimit                       = Owner->MaxSplit;
-            const bool RetainEmptySegments             = Owner->KeepEmpty;
+            const SplitOptions Options = Owner->Options;
             for (;;) {
-                if (PendingTrailingEmpty) {
-                    PendingTrailingEmpty = false;
-                    ConsumedAll          = true;
-                    CurrentSegment       = BasicStringView<CharType>();
-                    if (RetainEmptySegments) {
-                        return;
-                    }
-                    continue; // 空段被跳过 → 下一轮结束
-                }
-                if (RemainingText.isEmpty()) {
-                    if (!ConsumedAll) {
-                        // 空源: 产出一个空段(Python: "".split(sep) == [""])
-                        ConsumedAll    = true;
-                        CurrentSegment = BasicStringView<CharType>();
-                        if (RetainEmptySegments) {
-                            return;
-                        }
-                        continue;
-                    }
+                if (Exhausted) {
                     Finished = true;
                     return;
                 }
-                const std::size_t Pos = RemainingText.find(Separator);
-                if (Pos != BasicStringView<CharType>::NPos && (SplitLimit < 0 || SplitCount < SplitLimit)) {
-                    CurrentSegment = RemainingText.subview(0, Pos);
-                    RemainingText  = RemainingText.subview(Pos + Separator.size());
-                    ++SplitCount;
-                    if (RemainingText.isEmpty()) {
-                        PendingTrailingEmpty = true;
-                    }
+                const std::optional<SplitMatch> Match = Owner->Delim.find(Remaining);
+                const bool ShouldSplit = Match.has_value() &&
+                                         (Options.MaxSplit < 0 || SplitCount < Options.MaxSplit);
+                if (!ShouldSplit) {
+                    CurrentSegment = Remaining;
+                    Remaining      = BasicStringView<CharType>();
+                    Exhausted      = true;
                 }
                 else {
-                    CurrentSegment = RemainingText;
-                    RemainingText  = BasicStringView<CharType>();
-                    ConsumedAll    = true;
+                    CurrentSegment = Remaining.subview(0, Match->Offset);
+                    Remaining      = Remaining.subview(Match->Offset + Match->Width);
+                    ++SplitCount;
                 }
-                if (CurrentSegment.isEmpty() && !RetainEmptySegments) {
-                    continue;
+                if (Options.KeepEmpty || !CurrentSegment.isEmpty()) {
+                    ++StepCount;
+                    return;
                 }
-                return;
+                // 空段被跳过 → 继续
             }
         }
 
-        const SplitView *Owner;
-        BasicStringView<CharType> RemainingText;
+        const SplitByView *Owner;
+        BasicStringView<CharType> Remaining;
         BasicStringView<CharType> CurrentSegment;
-        std::size_t SplitCount;
-        bool PendingTrailingEmpty;
-        bool ConsumedAll;
+        size_t StepCount;
+        int32_t SplitCount;
+        std::vector<BasicStringView<CharType>> Buffered;
+        bool BufferedMode;
+        bool Exhausted;
         bool Finished;
     };
 
     using iterator = Iterator;
 
     /**
-     * @brief 构造分割视图(由 splitView 工厂创建)
      * @param InSource 被分割内容(不拥有)
-     * @param InSeparator 分隔符(不拥有; 生命周期须覆盖遍历)
-     * @param InKeepEmpty 是否保留空段(默认 true, 与 Python split 一致)
-     * @param InMaxSplit 最大分割次数; <0 表示不限
+     * @param InDelim 分隔符(按值存储; 含视图成员时生命周期须覆盖遍历)
+     * @param InOptions 切分选项
      */
-    SplitView(BasicStringView<CharType> InSource,
-              BasicStringView<CharType> InSeparator,
-              bool InKeepEmpty,
-              int InMaxSplit)
+    SplitByView(BasicStringView<CharType> InSource, DelimiterType InDelim, SplitOptions InOptions)
         : Source(InSource),
-          MultiSeparator(InSeparator),
-          SingleSeparator(),
-          SingleMode(false),
-          KeepEmpty(InKeepEmpty),
-          MaxSplit(InMaxSplit) {
-        if (InSeparator.isEmpty()) {
-            throwInvalidArgumentException("SplitView: 分隔符不能为空");
-        }
-    }
-
-    /** @brief 单字符分隔符模式(字符内联于视图) */
-    SplitView(BasicStringView<CharType> InSource, CharType InSeparator, bool InKeepEmpty, int InMaxSplit)
-        : Source(InSource),
-          MultiSeparator(),
-          SingleSeparator(InSeparator),
-          SingleMode(true),
-          KeepEmpty(InKeepEmpty),
-          MaxSplit(InMaxSplit) {
+          Delim(std::move(InDelim)),
+          Options(InOptions) {
     }
 
     iterator begin() const {
         Iterator It;
-        It.Owner              = this;
-        It.RemainingText      = Source;
-        It.SplitCount         = 0;
-        It.PendingTrailingEmpty = false;
-        It.ConsumedAll        = false;
-        It.Finished           = false;
+        It.Owner = this;
+        if (Options.FromRight && Options.MaxSplit >= 0) {
+            impl::splitForEachFromRight(Source, Delim,
+                                        [&It](BasicStringView<CharType> Segment) {
+                                            It.Buffered.push_back(Segment);
+                                        },
+                                        Options);
+            It.BufferedMode = true;
+            if (!It.Buffered.empty()) {
+                It.CurrentSegment = It.Buffered[0];
+                It.StepCount      = 1;
+                It.Finished       = false;
+            }
+            return It;
+        }
+        It.Remaining = Source;
+        It.Finished  = false;
         It.computeNext();
         return It;
     }
@@ -597,63 +930,65 @@ public:
     }
 
 private:
-    // 按需构造单字符分隔符视图(避免把自引用存进对象, 保持可复制)
-    BasicStringView<CharType> getSeparatorView() const noexcept {
-        return SingleMode ? BasicStringView<CharType>(&SingleSeparator, 1) : MultiSeparator;
-    }
-
     BasicStringView<CharType> Source;
-    BasicStringView<CharType> MultiSeparator;
-    CharType SingleSeparator;
-    bool SingleMode;
-    bool KeepEmpty;
-    int MaxSplit;
+    DelimiterType Delim;
+    SplitOptions Options;
 };
 
 /**
- * @brief 惰性分割视图工厂(零分配)
- * @param View 被分割内容
- * @param Separator 分隔符(生命周期须覆盖遍历)
- * @param KeepEmpty 是否保留空段(默认 true, 与 Python split 一致)
- * @param MaxSplit 最大分割次数; <0 表示不限
+ * @brief 惰性分割视图工厂(零分配; 通用 Delimiter)
  */
-template<typename CharType>
-inline SplitView<CharType> splitView(BasicStringView<CharType> View,
-                                     BasicStringView<CharType> Separator,
-                                     bool KeepEmpty = true,
-                                     int MaxSplit   = -1) {
-    return SplitView<CharType>(View, Separator, KeepEmpty, MaxSplit);
-}
-
-/** @brief 单字符分隔符的惰性分割视图工厂(零分配; 分隔符内联, 无生命周期要求) */
-template<typename CharType>
-inline SplitView<CharType> splitView(BasicStringView<CharType> View,
-                                     CharType Separator,
-                                     bool KeepEmpty = true,
-                                     int MaxSplit   = -1) {
-    return SplitView<CharType>(View, Separator, KeepEmpty, MaxSplit);
+template<typename CharType, Delimiter<CharType> DelimiterType>
+SplitByView<CharType, DelimiterType> splitView(BasicStringView<CharType> View,
+                                               DelimiterType Delim,
+                                               SplitOptions Options = {}) {
+    return SplitByView<CharType, DelimiterType>(View, std::move(Delim), Options);
 }
 
 /**
- * @brief 立即分割并写入输出迭代器(零临时)
- * @param View 被分割内容
- * @param Separator 分隔符
+ * @brief 惰性分割视图工厂(零分配; 单字符语法糖)
+ */
+template<typename CharType>
+auto splitView(BasicStringView<CharType> View, CharType Separator,
+               bool KeepEmpty = true, int32_t MaxSplit = -1) {
+    return splitView(View, SingleCharDelimiter<CharType>{Separator},
+                     SplitOptions{KeepEmpty, MaxSplit, false});
+}
+
+/**
+ * @brief 惰性分割视图工厂(零分配; 子串语法糖)
+ */
+template<typename CharType>
+auto splitView(BasicStringView<CharType> View, BasicStringView<CharType> Separator,
+               bool KeepEmpty = true, int32_t MaxSplit = -1) {
+    return splitView(View, bySubstring(Separator), SplitOptions{KeepEmpty, MaxSplit, false});
+}
+
+/**
+ * @brief 立即分割并写入输出迭代器(零分配; 通用 Delimiter)
  * @param Out 输出迭代器(*Out++ = BasicStringView<CharType>)
- * @param KeepEmpty 是否保留空段
- * @param MaxSplit 最大分割次数; <0 表示不限
  * @return 推进后的输出迭代器
  */
-template<typename CharType, typename OutputIt>
-inline OutputIt splitInto(BasicStringView<CharType> View,
-                          BasicStringView<CharType> Separator,
-                          OutputIt Out,
-                          bool KeepEmpty = true,
-                          int MaxSplit   = -1) {
-    const SplitView<CharType> Parts = splitView(View, Separator, KeepEmpty, MaxSplit);
-    for (const auto &Segment : Parts) {
+template<typename CharType, Delimiter<CharType> DelimiterType,
+         std::output_iterator<BasicStringView<CharType>> OutputIteratorType>
+OutputIteratorType splitInto(BasicStringView<CharType> View, const DelimiterType &Delim,
+                             OutputIteratorType Out, SplitOptions Options = {}) {
+    impl::splitForEach(View, Delim, [&Out](BasicStringView<CharType> Segment) {
         *Out++ = Segment;
-    }
+    }, Options);
     return Out;
+}
+
+/**
+ * @brief 立即分割并写入输出迭代器(零分配; 子串语法糖)
+ */
+template<typename CharType, std::output_iterator<BasicStringView<CharType>> OutputIteratorType>
+OutputIteratorType splitInto(BasicStringView<CharType> View,
+                             BasicStringView<CharType> Separator,
+                             OutputIteratorType Out,
+                             bool KeepEmpty = true,
+                             int32_t MaxSplit = -1) {
+    return splitInto(View, bySubstring(Separator), Out, SplitOptions{KeepEmpty, MaxSplit, false});
 }
 
 /**
@@ -770,51 +1105,47 @@ inline SplitLinesView<CharType> splitLines(BasicStringView<CharType> View) {
 // split 族(立即物化: 一次 vector 分配, 元素为零拷贝视图)
 //   与惰性 splitView / 输出迭代器 splitInto 构成三层:
 //   split/splitView(返回前先看需要哪种) / splitInto(直写目标)
-// ---------------------------------------------------------------------------
+//   分隔符选择: 裸 CharType(单字符) / 裸 BasicStringView(子串) /
+//   byChar / bySubstring / byAnyOf / byWhitespace / byPredicate
 
 /**
- * @brief 立即分割(物化视图列表, 一次 vector 分配, 元素零拷贝)
+ * @brief 立即分割(物化视图列表, 一次 vector 分配, 元素零拷贝; 通用 Delimiter)
  * @param View 被分割内容
- * @param Separator 分隔符
- * @param KeepEmpty 是否保留空段(默认 true, 与 Python split 一致)
- * @param MaxSplit 最大分割次数(从左计); <0 表示不限
+ * @param Delim 分隔符(见 bySubstring/byAnyOf/byWhitespace/byPredicate)
+ * @param Options 切分选项(KeepEmpty/MaxSplit/FromRight)
  * @return 段视图列表; 视图指向 View, 生命周期随 View
  */
-template<typename CharType>
-inline std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> View,
-                                                    BasicStringView<CharType> Separator,
-                                                    bool KeepEmpty = true,
-                                                    int MaxSplit   = -1) {
-    const SplitView<CharType> Parts = splitView(View, Separator, KeepEmpty, MaxSplit);
-    std::size_t Count               = 0;
-    for (const auto &Segment : Parts) {
-        ++Count;
-    }
+template<typename CharType, Delimiter<CharType> DelimiterType>
+std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> View,
+                                             const DelimiterType &Delim,
+                                             SplitOptions Options = {}) {
+    size_t Count = 0;
+    impl::splitForEach(View, Delim, [&Count](BasicStringView<CharType>) { ++Count; }, Options);
     std::vector<BasicStringView<CharType>> Result;
     Result.reserve(Count);
-    for (const auto &Segment : Parts) {
+    impl::splitForEach(View, Delim, [&Result](BasicStringView<CharType> Segment) {
         Result.push_back(Segment);
-    }
+    }, Options);
     return Result;
 }
 
-/** @brief 单字符分隔符的立即分割(语义同多字符版) */
+/** @brief 单字符分隔符的立即分割(语义同通用版) */
 template<typename CharType>
-inline std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> View,
-                                                    CharType Separator,
-                                                    bool KeepEmpty = true,
-                                                    int MaxSplit   = -1) {
-    const SplitView<CharType> Parts = splitView(View, Separator, KeepEmpty, MaxSplit);
-    std::size_t Count               = 0;
-    for (const auto &Segment : Parts) {
-        ++Count;
-    }
-    std::vector<BasicStringView<CharType>> Result;
-    Result.reserve(Count);
-    for (const auto &Segment : Parts) {
-        Result.push_back(Segment);
-    }
-    return Result;
+std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> View,
+                                             CharType Separator,
+                                             bool KeepEmpty = true,
+                                             int32_t MaxSplit = -1) {
+    return split(View, SingleCharDelimiter<CharType>{Separator},
+                 SplitOptions{KeepEmpty, MaxSplit, false});
+}
+
+/** @brief 子串分隔符的立即分割(语义同通用版) */
+template<typename CharType>
+std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> View,
+                                             BasicStringView<CharType> Separator,
+                                             bool KeepEmpty = true,
+                                             int32_t MaxSplit = -1) {
+    return split(View, bySubstring(Separator), SplitOptions{KeepEmpty, MaxSplit, false});
 }
 
 /**
@@ -824,55 +1155,23 @@ inline std::vector<BasicStringView<CharType>> split(BasicStringView<CharType> Vi
  * @param KeepEmpty 是否保留空段(默认 true)
  * @param MaxSplit 最大分割次数(从右计); <0 表示不限(等价 split)
  * @return 段视图列表
- * @note 多字符版在前: 单字符版转发到本重载(两阶段查找要求被调用者先声明)
  */
 template<typename CharType>
-inline std::vector<BasicStringView<CharType>> rsplit(BasicStringView<CharType> View,
-                                                     BasicStringView<CharType> Separator,
-                                                     bool KeepEmpty = true,
-                                                     int MaxSplit   = -1) {
-    if (MaxSplit < 0) {
-        return split(View, Separator, KeepEmpty, MaxSplit);
-    }
-    // 从右向左定位至多 MaxSplit 个切点; RightPieces 逆序收集右侧片段
-    std::vector<BasicStringView<CharType>> RightPieces;
-    std::size_t RegionEnd = View.size(); // 未处理区域的右界(排除)
-    int SplitCount        = 0;
-    while (SplitCount < MaxSplit && RegionEnd >= Separator.size()) {
-        const std::size_t Pos = View.rfind(Separator, RegionEnd - Separator.size());
-        if (Pos == BasicStringView<CharType>::NPos) {
-            break;
-        }
-        RightPieces.push_back(View.subview(Pos + Separator.size(), RegionEnd - Pos - Separator.size()));
-        RegionEnd = Pos;
-        ++SplitCount;
-    }
-    std::vector<BasicStringView<CharType>> Result;
-    Result.reserve(RightPieces.size() + 1);
-    Result.push_back(View.subview(0, RegionEnd)); // 头段(未被分割的剩余)
-    for (const auto &Piece : std::views::reverse(RightPieces)) {
-        Result.push_back(Piece);
-    }
-    if (KeepEmpty) {
-        return Result;
-    }
-    std::vector<BasicStringView<CharType>> Filtered;
-    Filtered.reserve(Result.size());
-    for (const auto &Piece : Result) {
-        if (!Piece.isEmpty()) {
-            Filtered.push_back(Piece);
-        }
-    }
-    return Filtered;
+std::vector<BasicStringView<CharType>> rsplit(BasicStringView<CharType> View,
+                                              BasicStringView<CharType> Separator,
+                                              bool KeepEmpty = true,
+                                              int32_t MaxSplit = -1) {
+    return split(View, bySubstring(Separator), SplitOptions{KeepEmpty, MaxSplit, true});
 }
 
 /** @brief 单字符分隔符的从右分割(语义同多字符版) */
 template<typename CharType>
-inline std::vector<BasicStringView<CharType>> rsplit(BasicStringView<CharType> View,
-                                                     CharType Separator,
-                                                     bool KeepEmpty = true,
-                                                     int MaxSplit   = -1) {
-    return rsplit(View, BasicStringView<CharType>(&Separator, 1), KeepEmpty, MaxSplit);
+std::vector<BasicStringView<CharType>> rsplit(BasicStringView<CharType> View,
+                                              CharType Separator,
+                                              bool KeepEmpty = true,
+                                              int32_t MaxSplit = -1) {
+    return split(View, SingleCharDelimiter<CharType>{Separator},
+                 SplitOptions{KeepEmpty, MaxSplit, true});
 }
 
 /**
@@ -881,46 +1180,13 @@ inline std::vector<BasicStringView<CharType>> rsplit(BasicStringView<CharType> V
  * @param View 被分割内容
  * @param MaxSplit 最大分割次数(从左计); <0 表示不限
  * @return 段视图列表
- * @note MaxSplit 用尽后, 剩余原文(含内部空白)整体并入末段, 与 Python 一致
+ * @note MaxSplit 用尽后, 剩余原文(含内部空白)整体并入末段, 与 Python 一致;
+ *       等价 split(View, byWhitespace<CharType>(), {KeepEmpty=false, MaxSplit})
  */
 template<typename CharType>
-inline std::vector<BasicStringView<CharType>> splitWhitespace(BasicStringView<CharType> View,
-                                                              int MaxSplit = -1) {
-    std::vector<BasicStringView<CharType>> Result;
-    const CharType *Data = View.data();
-    const std::size_t N  = View.size();
-    std::size_t I        = 0;
-    while (I < N) {
-        // 跳过空白连续段
-        while (I < N) {
-            std::uint32_t Units = 0;
-            const char32_t Cp   = unicode::Decoder<CharType>::decode(Data + I, &Units);
-            if (!unicode::isWhitespace(Cp)) {
-                break;
-            }
-            I += Units;
-        }
-        if (I >= N) {
-            break;
-        }
-        const std::size_t SegmentStart = I;
-        // 扫描到下一个空白
-        while (I < N) {
-            std::uint32_t Units = 0;
-            const char32_t Cp   = unicode::Decoder<CharType>::decode(Data + I, &Units);
-            if (unicode::isWhitespace(Cp)) {
-                break;
-            }
-            I += Units;
-        }
-        Result.push_back(View.subview(SegmentStart, I - SegmentStart));
-        if (MaxSplit >= 0 && static_cast<int>(Result.size()) > MaxSplit) {
-            // 已做满 MaxSplit 次分割: 剩余原文(含内部空白)整体并入末段
-            Result.back() = View.subview(SegmentStart, N - SegmentStart);
-            break;
-        }
-    }
-    return Result;
+std::vector<BasicStringView<CharType>> splitWhitespace(BasicStringView<CharType> View,
+                                                       int32_t MaxSplit = -1) {
+    return split(View, byWhitespace<CharType>(), SplitOptions{false, MaxSplit, false});
 }
 
 /**

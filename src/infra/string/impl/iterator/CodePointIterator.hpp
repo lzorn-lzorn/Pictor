@@ -22,7 +22,7 @@
 #include <iterator>
 #include <ranges>
 
-#include <infra/string/detail/Unicode.hpp>
+#include <infra/string/Unicode.hpp>
 
 namespace pictor::infra{
 /**

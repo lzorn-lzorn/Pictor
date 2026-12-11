@@ -1,41 +1,46 @@
 # string — string library:
 #   String.hpp is the single public entry (U8String/U16String/U32String aliases,
-#   literals, and the full API map); all implementation headers live in detail/.
+#   literals, and the full API map). Public headers live at this directory level;
+#   internal implementation lives in impl/ split by function:
+#     impl/storage/    Allocator / Policies (allocation & storage policies)
+#     impl/iterator/   CodePointIterator (code point iteration, honest categories)
+#     impl/tables/     unicode_tables (Unicode heavy table data, cold TU)
 #   BasicString (24B tri-state owning string: SSO / unique heap / COW heap)
-#   StringView / CodePointIterator (non-owning views, honest iterator categories)
-#   StringAlgo (Python-aligned algorithms + concatenate, zero implicit allocation)
+#   StringView (non-owning view, char_traits fast paths)
 #   FixedString (compile-time fixed capacity, constexpr friendly)
 #   InternTable / InternedString (global interning, index comparison)
+#   StringAlgo (Python-aligned algorithms + concatenate, zero implicit allocation,
+#               unified delimiter-driven split family)
 #   Unicode / Transcode (UTF-8/16/32 codecs, validation, detection)
 #   Parse (number parse/format); 哈希统一在 infra/math/Hash.hpp
 #   Classify / CaseMap / Normalize (Unicode heavy tables, M6)
 # depends on common + math.
 add_library(InfraString INTERFACE
         String.hpp
-        detail/UtfEncoding.md
-        detail/Policies.hpp
-        detail/Allocator.hpp
-        detail/Unicode.hpp
-        detail/CodePointIterator.hpp
-        detail/StringView.hpp
-        detail/BasicString.hpp
-        detail/FixedString.hpp
-        detail/StringAlgo.hpp
-        detail/Transcode.hpp
-        detail/InternedString.hpp
-        detail/InternTable.hpp
-        detail/Parse.hpp
-        detail/Classify.hpp
-        detail/CaseMap.hpp
-        detail/Normalize.hpp
-        detail/unicode_tables/UnicodeData.hpp
+        UtfEncoding.md
+        Unicode.hpp
+        StringView.hpp
+        BasicString.hpp
+        FixedString.hpp
+        InternedString.hpp
+        InternTable.hpp
+        StringAlgo.hpp
+        Transcode.hpp
+        Parse.hpp
+        Classify.hpp
+        CaseMap.hpp
+        Normalize.hpp
+        impl/storage/Allocator.hpp
+        impl/storage/Policies.hpp
+        impl/iterator/CodePointIterator.hpp
+        impl/tables/unicode_tables/UnicodeData.hpp
 )
 
 # Unicode 重表(M6): 单 TU 冷数据, 编译为静态库。
 # 需要裁剪二进制体积的使用方可选择不链接本库(此时 Classify/CaseMap/Normalize
 # 的重表路径不可用; 核心字符串模块不受影响)。
 add_library(InfraStringUnicode STATIC
-        detail/unicode_tables/UnicodeDataTables.cpp
+        impl/tables/unicode_tables/UnicodeDataTables.cpp
 )
 
 target_include_directories(InfraString INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/../..)

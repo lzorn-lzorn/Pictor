@@ -23,7 +23,7 @@
 #include <type_traits>
 #include <utility>
 
-#include <infra/string/detail/StringView.hpp>
+#include <infra/string/StringView.hpp>
 #include <infra/common/Exception.hpp>
 
 namespace pictor::infra{

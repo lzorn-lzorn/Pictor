@@ -16,13 +16,16 @@
  *   定长字符串   FixedString<N, CharType>(编译期容量, constexpr 友好, 零堆分配)
  *   驻留        InternedString(4B 句柄, 比较即整数比较) + InternTable(全局驻留表)
  *
- *   存储/视图   detail/BasicString.hpp / detail/StringView.hpp /
- *               detail/CodePointIterator.hpp(诚实迭代器分类)
+ *   存储/视图   BasicString.hpp / StringView.hpp(公开) +
+ *               impl/iterator/CodePointIterator.hpp(诚实迭代器分类)
  *   算法层      pictor::infra::string :: strip/lstrip/rstrip(别名 trim/trimLeft/trimRight/
  *               trimIf 谓词修剪) / removePrefix/removeSuffix(视图) /
  *               cut/cutPrefix/cutSuffix(拥有, 一次分配) /
  *               split/rsplit(立即物化视图列表) / splitWhitespace(空白连续段) /
  *               lines(按行) / splitView/splitLines(惰性) / splitInto(输出迭代器) /
+ *               通用切分: SplitOptions(KeepEmpty/MaxSplit/FromRight) +
+ *               Delimiter 契约 + 适配器 byChar/bySubstring/byAnyOf(字符集合)/
+ *               byWhitespace(空白类)/byPredicate(码点谓词), 三层输出形态同构 /
  *               join/partition/removePrefix/removeSuffix/
  *               padLeft/padRight/padCenter/zfill/expandTabs/replace/
  *               toLowerAscii/toUpperAscii/equalsCaseInsensitive/compareCaseInsensitive/
@@ -53,28 +56,33 @@
  *   5. 字面量: "text"_sv 零成本视图, "text"_S 拥有字符串(pictor::infra::literals);
  *   6. 算法层不隐式分配; locale 永不参与; 哈希不承诺跨版本稳定(存档引用驻留名索引)。
  *
- * @see detail/UtfEncoding.md — UTF 编码机制、设定与转换规则的完整规格说明
+ * @see UtfEncoding.md — UTF 编码机制、设定与转换规则的完整规格说明
+ *
+ * 目录分层(见 devnote: 对外 API 放外层, 内部实现放 impl/ 按功能分子目录):
+ *   公开头(本目录)   BasicString / StringView / FixedString / InternedString /
+ *                    InternTable / StringAlgo / Unicode / Transcode / Parse /
+ *                    Classify / CaseMap / Normalize
+ *   内部实现 impl/    storage/(Allocator, Policies) 存储与分配策略
+ *                    iterator/(CodePointIterator)   码点迭代
+ *                    tables/(unicode_tables)        Unicode 重表数据
  */
 
 #include <cstddef>
 
-// 实现模块(唯一对外入口; 各头文件自洽, 需要裁剪编译时间时可单独包含 detail)
-#include <infra/string/detail/Allocator.hpp>
-#include <infra/string/detail/Policies.hpp>
-#include <infra/string/detail/Unicode.hpp>
-#include <infra/string/detail/CodePointIterator.hpp>
-#include <infra/string/detail/StringView.hpp>
-#include <infra/string/detail/BasicString.hpp>
-#include <infra/string/detail/FixedString.hpp>
-#include <infra/string/detail/StringAlgo.hpp>
+// 公开实现(唯一对外入口; 各头文件自洽, 需要裁剪编译时间时可单独包含)
+#include <infra/string/Unicode.hpp>
+#include <infra/string/StringView.hpp>
+#include <infra/string/BasicString.hpp>
+#include <infra/string/FixedString.hpp>
+#include <infra/string/StringAlgo.hpp>
 #include <infra/math/Hash.hpp>
-#include <infra/string/detail/Transcode.hpp>
-#include <infra/string/detail/InternedString.hpp>
-#include <infra/string/detail/InternTable.hpp>
-#include <infra/string/detail/Parse.hpp>
-#include <infra/string/detail/Classify.hpp>
-#include <infra/string/detail/CaseMap.hpp>
-#include <infra/string/detail/Normalize.hpp>
+#include <infra/string/Transcode.hpp>
+#include <infra/string/InternedString.hpp>
+#include <infra/string/InternTable.hpp>
+#include <infra/string/Parse.hpp>
+#include <infra/string/Classify.hpp>
+#include <infra/string/CaseMap.hpp>
+#include <infra/string/Normalize.hpp>
 
 namespace pictor::infra{
 

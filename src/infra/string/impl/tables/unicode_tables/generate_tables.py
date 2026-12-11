@@ -296,7 +296,7 @@ CPP_HEADER = """//
  * Classify/CaseMap/Normalize 的重表路径)。
  */
 
-#include <infra/string/detail/unicode_tables/UnicodeData.hpp>
+#include <infra/string/impl/tables/unicode_tables/UnicodeData.hpp>
 
 namespace infra {
 namespace unicode {

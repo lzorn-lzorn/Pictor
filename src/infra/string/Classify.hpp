@@ -19,11 +19,11 @@
 #include <cstdint>
 #include <type_traits>
 
-#include <infra/string/detail/BasicString.hpp>
-#include <infra/string/detail/Normalize.hpp>
-#include <infra/string/detail/StringView.hpp>
-#include <infra/string/detail/Unicode.hpp>
-#include <infra/string/detail/unicode_tables/UnicodeData.hpp>
+#include <infra/string/BasicString.hpp>
+#include <infra/string/Normalize.hpp>
+#include <infra/string/StringView.hpp>
+#include <infra/string/Unicode.hpp>
+#include <infra/string/impl/tables/unicode_tables/UnicodeData.hpp>
 
 namespace pictor::infra{
 namespace unicode{

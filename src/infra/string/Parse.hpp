@@ -24,8 +24,8 @@
 #include <system_error>
 #include <type_traits>
 
-#include <infra/string/detail/BasicString.hpp>
-#include <infra/string/detail/StringView.hpp>
+#include <infra/string/BasicString.hpp>
+#include <infra/string/StringView.hpp>
 
 namespace pictor::infra{
 namespace parse{

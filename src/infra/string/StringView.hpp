@@ -26,7 +26,7 @@
 #include <string_view>
 #include <type_traits>
 
-#include <infra/string/detail/CodePointIterator.hpp>
+#include <infra/string/impl/iterator/CodePointIterator.hpp>
 #include <infra/common/Exception.hpp>
 
 namespace pictor::infra{

@@ -35,8 +35,8 @@
 #include <unordered_map>
 
 #include <infra/math/Hash.hpp>
-#include <infra/string/detail/BasicString.hpp>
-#include <infra/string/detail/InternedString.hpp>
+#include <infra/string/BasicString.hpp>
+#include <infra/string/InternedString.hpp>
 
 namespace pictor::infra{
 /**
