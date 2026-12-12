@@ -3,12 +3,12 @@
 // TaskErrorImpl.hpp — TaskError 内部实现(std::error_category 单例)
 // ============================================================================
 //
-// 内部实现(命名空间 pictor::infra::task): 不直接对外, 由公开头 TaskError.hpp
+// 内部实现(命名空间 infra::task): 不直接对外, 由公开头 TaskError.hpp
 // 引入, 用于支撑公开工厂函数的 inline 定义.
 
 #include <system_error>
 
-namespace pictor::infra::task {
+namespace infra::task {
 
 /**
  * @brief pictor.task 错误类别(std::error_category).
@@ -44,4 +44,4 @@ public:
     return GTaskErrorCategory;
 }
 
-} // namespace pictor::infra::task
+} // namespace infra::task

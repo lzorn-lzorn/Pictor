@@ -1,6 +1,6 @@
 # InfraMemory — 高性能分片内存分配器(引擎管线 + 外部门面)。
 # 公共面: infra/memory/MemoryAllocator.hpp (AllocatorFacade 统一入口)。
-# 内部实现全部位于 detail/ 子目录, 外部只应包含根目录的 MemoryAllocator.hpp。
+# 内部实现全部位于 impl/ 子目录, 外部只应包含根目录的 MemoryAllocator.hpp。
 # 依赖 common(Basic/Exception)与 containers(MPMCQueue)。
 add_library(InfraMemory STATIC
     detail/MemoryAllocEngine.cpp
@@ -80,7 +80,10 @@ target_compile_definitions(InfraMemory PUBLIC
     $<$<BOOL:${PICTOR_MEM_POINTER_ENCODING}>:INFRA_MEM_ENABLE_POINTER_ENCODING=1>
 )
 
-target_link_libraries(InfraMemory PUBLIC InfraCommon InfraContainers)
+# 依赖解耦: 内存模块只使用 containers 的 MPMCQueue(无锁队列原语层 InfraQueue),
+# 不再反向依赖 InfraContainers(哈希表默认分配器 EngineAllocator 位于本模块,
+# 与容器互链会构成双向依赖).
+target_link_libraries(InfraMemory PUBLIC InfraCommon InfraQueue)
 target_compile_features(InfraMemory PUBLIC cxx_std_23)
 
 if(MSVC)

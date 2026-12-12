@@ -24,7 +24,7 @@
 
 #include <infra/string/Unicode.hpp>
 
-namespace pictor::infra{
+namespace infra{
 /**
  * @brief 码点迭代器: 解码 code unit 序列为 char32_t 码点
  * @tparam CharType 底层字符类型 char / char16_t / char32_t
@@ -158,6 +158,6 @@ private:
     const CharType *Begin;
     const CharType *End;
 };
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_CODEPOINTITERATOR_HPP

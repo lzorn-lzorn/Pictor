@@ -20,7 +20,7 @@
 #include <istream>
 #include <utility>
 
-namespace pictor::infra{
+namespace infra{
 
 namespace
 {
@@ -1572,4 +1572,4 @@ void Ini::merge(const Ini& Other)
     LineBuffer.clear();
 }
 
-} // namespace pictor::infra
+} // namespace infra

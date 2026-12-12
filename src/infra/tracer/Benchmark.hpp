@@ -51,6 +51,7 @@
 #define BM_BENCHMARK_HPP
 
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -75,7 +76,7 @@
 #include <intrin.h>
 #endif
 
-// @brief 所有 JSON 输出统一走 pictor::infra::FileWriter 抽象下的 JsonWriter 实现
+// @brief 所有 JSON 输出统一走 infra::FileWriter 抽象下的 JsonWriter 实现
 //        (详见 infra/functions/FileWriter.hpp)。
 #include <infra/functions/FileWriter.hpp>
 
@@ -175,8 +176,8 @@ namespace impl{
 // @brief JSON 写出器与数值格式化复用 infra/functions/FileWriter.hpp 模块
 //        (FileWriter 抽象 + 基于它的 JsonWriter 实现)。此处以别名引入, 保持
 //        既有调用点(impl::JsonWriter / formatDouble)不变。
-using ::pictor::infra::impl::formatDouble;
-using JsonWriter = ::pictor::infra::JsonWriter;
+using ::infra::impl::formatDouble;
+using JsonWriter = ::infra::JsonWriter;
 
 /**
  * @brief 返回时间单位的名称。
@@ -1387,7 +1388,9 @@ public:
 
     /**
      * @brief 控制是否在内存中累积完成的测量。
-     * @param ShouldStore 是否累积。
+     * @param ShouldStore 是否累积。默认 false: 只维护聚合统计, 不保留逐条
+     *        样本(逐帧打点且不清理时内存随样本数线性增长); 需要
+     *        getMeasurementRecords / getMeasurementLog 时显式开启。
      */
     void setShouldStoreMeasurements(bool ShouldStore) {
         std::lock_guard<LockT> Guard(Lock);
@@ -1815,7 +1818,9 @@ private:
     std::function<void(const std::string &)> MeasurementCallback;
     std::vector<MeasurementRecord> MeasurementRecords;
     std::int64_t MeasurementSequence = 0;
-    bool ShouldStoreMeasurements     = true;
+    // 默认关闭: 仅保留聚合统计; 全量单次测量(内存随样本数线性增长)需经
+    // setShouldStoreMeasurements 显式开启.
+    bool ShouldStoreMeasurements     = false;
 
     // @brief sink 输出专用锁与常开的文件句柄。
     LockT SinkLock;
@@ -1844,15 +1849,24 @@ public:
           Checkpoints(),
           AccumulatedNanoseconds(0),
           IsPaused(false),
-          IsActive(true) {
-        Checkpoints.reserve(8);
+          IsActive(true),
+          StopFailed(false) {
+        // 打桩点容量改为惰性预留(首次 mark 时 reserve): 不打桩的计时器
+        // 不承担任何常驻分配成本.
     }
 
     /**
      * @brief 析构时若仍处于激活状态，则记录本次耗时。
+     * @notice 析构隐式 noexcept：记录路径可能分配内存、写 sink 或调用用户
+     *        回调，任一环节抛出都会越过析构边界导致 std::terminate。stop()
+     *        已内部隔离异常，这里再兜底捕获；失败经 hadStopFailure() 查询。
      */
-    ~BenchmarkTimerBase() {
-        stop();
+    ~BenchmarkTimerBase() noexcept {
+        try {
+            stop();
+        } catch (...) {
+            StopFailed.store(true, std::memory_order_relaxed);
+        }
     }
 
     BenchmarkTimerBase(BenchmarkTimerBase &&Other) noexcept
@@ -1864,7 +1878,8 @@ public:
           Checkpoints(std::move(Other.Checkpoints)),
           AccumulatedNanoseconds(Other.AccumulatedNanoseconds),
           IsPaused(Other.IsPaused),
-          IsActive(Other.IsActive) {
+          IsActive(Other.IsActive),
+          StopFailed(Other.StopFailed.load(std::memory_order_relaxed)) {
         Other.IsActive = false;
     }
 
@@ -1881,6 +1896,8 @@ public:
             AccumulatedNanoseconds = Other.AccumulatedNanoseconds;
             IsPaused               = Other.IsPaused;
             IsActive               = Other.IsActive;
+            StopFailed.store(Other.StopFailed.load(std::memory_order_relaxed),
+                             std::memory_order_relaxed);
             Other.IsActive         = false;
         }
         return *this;
@@ -1902,6 +1919,11 @@ public:
 
         const Clock::time_point Now     = Clock::now();
         const WallClock::time_point WallNow = WallClock::now();
+
+        if (Checkpoints.empty()) {
+            // 惰性预留: 首个打桩点出现时才付出容量成本.
+            Checkpoints.reserve(8);
+        }
 
         CheckpointRecord Record;
         Record.Name               = std::string(CheckpointName);
@@ -1925,11 +1947,18 @@ public:
 
     /**
      * @brief 恢复计时。
+     * @notice 同时重置打桩基准点(LastMarkSteady / LastMarkWall)：resume 之后
+     *        的首个 mark 只计恢复之后的耗时，不会把暂停时长计入其耗时与
+     *        起始时间戳。
      */
     void resume() {
         if (IsActive && IsPaused) {
-            SegmentStart = Clock::now();
-            IsPaused     = false;
+            const Clock::time_point Now         = Clock::now();
+            const WallClock::time_point WallNow = WallClock::now();
+            SegmentStart   = Now;
+            LastMarkSteady = Now;
+            LastMarkWall   = WallNow;
+            IsPaused       = false;
         }
     }
 
@@ -1962,18 +1991,34 @@ public:
     }
 
     /**
+     * @brief stop / 析构期间的记录是否曾失败(观测失败被隔离, 不影响业务).
+     * @return 是否发生过记录失败。
+     */
+    [[nodiscard]] bool hadStopFailure() const noexcept {
+        return StopFailed.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief 提前结束计时并记录耗时。
-     * @notice 幂等；析构时自动调用。
+     * @notice 幂等；析构时自动调用。记录失败(sink / 分配异常)在此被隔离，
+     *        不向显式调用方传播 —— 观测统计不应拖垮业务路径；失败结果经
+     *        hadStopFailure() 查询。
      */
     void stop() {
         if (IsActive) {
             if (!IsPaused) {
                 AccumulatedNanoseconds += impl::getNanosecondsBetween(SegmentStart, Clock::now());
             }
-            ManagerT::get().recordTime(Name,
-                                       AccumulatedNanoseconds,
-                                       impl::getEpochNanoseconds(WallStart),
-                                       std::move(Checkpoints));
+            try {
+                ManagerT::get().recordTime(Name,
+                                           AccumulatedNanoseconds,
+                                           impl::getEpochNanoseconds(WallStart),
+                                           std::move(Checkpoints));
+            } catch (...) {
+                // 用户 sink 回调抛出 / 记录过程分配失败: 只置失败标志, 绝不
+                // 沿 stop(进而析构)边界传播.
+                StopFailed.store(true, std::memory_order_relaxed);
+            }
             IsActive = false;
             IsPaused = false;
         }
@@ -1989,6 +2034,7 @@ private:
     std::int64_t AccumulatedNanoseconds = 0;
     bool IsPaused = false;
     bool IsActive = true;
+    std::atomic<bool> StopFailed{false};   // stop/析构期间记录失败标志(跨线程可读)
 };
 
 namespace impl{

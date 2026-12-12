@@ -22,12 +22,12 @@
 #include <infra/task/TaskGraph.hpp>
 #include <infra/task/WorkerPool.hpp>
 
-#include <runtime/engine/Engine.hpp>
-#include <runtime/engine/EngineSubsystem.hpp>
+#include <engine/Engine.hpp>
+#include <engine/initializer/EngineSubsystem.hpp>
 
 namespace pictor::render { class Renderer; }
 
-namespace pictor::runtime {
+namespace pictor {
 
 class Initializer {
 public:
@@ -72,4 +72,4 @@ private:
     bool IsInitialized = false;
 };
 
-} // namespace pictor::runtime
+} // namespace pictor

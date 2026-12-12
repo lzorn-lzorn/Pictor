@@ -25,7 +25,7 @@
 #include <infra/serde/impl/vendor/json.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace pictor::infra{
+namespace infra{
 // ========================= base64 / ISO8601 工具 =========================
 // @notice 只读常量数据: 用 static constexpr 字符数组(每个 TU 一份只读拷贝,
 //         仅被本头文件的 inline 函数读取, 无 ODR 问题)。
@@ -223,7 +223,7 @@ public:
             return fromJson(Json::parse(Clean));
         }
         PICTOR_CATCH (E) {
-            throwRuntimeErrorException("JSON parse error: {}", E.what());
+            throwRuntimeErrorException(std::source_location::current(), "JSON parse error: {}", E.what());
         }
     }
 
@@ -278,10 +278,13 @@ private:
             return SerdeADT{nullptr};
         if (J.is_boolean())
             return SerdeADT{J.get<bool>()};
-        if (J.is_number_integer())
-            return SerdeADT{J.get<std::int64_t>()};
+        // 数值分派: 必须先判无符号 —— vendor 的 is_number_integer() 同时覆盖
+        // number_integer 与 number_unsigned, 先判整型会使 uint64 分支不可达、
+        // 超过 INT64_MAX 的无符号数被静默窄化丢原义。
         if (J.is_number_unsigned())
             return SerdeADT{J.get<std::uint64_t>()};
+        if (J.is_number_integer())
+            return SerdeADT{J.get<std::int64_t>()};
         if (J.is_number_float())
             return SerdeADT{J.get<double>()};
         if (J.is_string())
@@ -294,19 +297,28 @@ private:
         }
         if (J.is_object()) {
             if (J.size() == 1) {
-                if (const auto BinaryIt = J.find("$binary");
-                    BinaryIt != J.end() && BinaryIt->is_string()) {
+                // 保留标记 $binary / $datetime: 出现即按标记语义解析; 值类型不符或
+                // 解码失败一律报错, 不再静默落入普通对象分支(否则标记数据会被
+                // 悄悄改写成普通对象, 往返不再保真)。
+                if (const auto BinaryIt = J.find("$binary"); BinaryIt != J.end()) {
+                    if (!BinaryIt->is_string())
+                        throwRuntimeErrorException("fromJson: \"$binary\" 值必须是 base64 字符串");
                     const std::string BinaryText = BinaryIt->get<std::string>();
-                    if (std::optional<SerdeBinary> Dec =
-                            base64Decode(std::string_view(BinaryText.data(), BinaryText.size())))
-                        return SerdeADT{std::move(*Dec)};
+                    std::optional<SerdeBinary> Dec =
+                        base64Decode(std::string_view(BinaryText.data(), BinaryText.size()));
+                    if (!Dec)
+                        throwRuntimeErrorException("fromJson: \"$binary\" base64 解码失败");
+                    return SerdeADT{std::move(*Dec)};
                 }
-                if (const auto DateIt = J.find("$datetime");
-                    DateIt != J.end() && DateIt->is_string()) {
+                if (const auto DateIt = J.find("$datetime"); DateIt != J.end()) {
+                    if (!DateIt->is_string())
+                        throwRuntimeErrorException("fromJson: \"$datetime\" 值必须是 ISO8601 字符串");
                     const std::string DateText = DateIt->get<std::string>();
-                    if (std::optional<std::chrono::system_clock::time_point> Tp =
-                            fromIso8601(std::string_view(DateText.data(), DateText.size())))
-                        return SerdeADT{*Tp};
+                    std::optional<std::chrono::system_clock::time_point> Tp =
+                        fromIso8601(std::string_view(DateText.data(), DateText.size()));
+                    if (!Tp)
+                        throwRuntimeErrorException("fromJson: \"$datetime\" 时间解析失败");
+                    return SerdeADT{*Tp};
                 }
             }
             SerdeObject O;
@@ -317,6 +329,6 @@ private:
         throwRuntimeErrorException("fromJson: unsupported json value");
     }
 };
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // INFRA_SERDE_JSON_ENGINE_HPP

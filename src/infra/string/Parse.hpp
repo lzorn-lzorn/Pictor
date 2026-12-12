@@ -7,7 +7,7 @@
 
 /**
  * @file Parse.hpp
- * @brief 字符串 ↔ 数值(pictor::infra::parse): 整数任意进制解析与格式化、浮点解析与格式化。
+ * @brief 字符串 ↔ 数值(infra::parse): 整数任意进制解析与格式化、浮点解析与格式化。
  *
  * - 解析跳过前导空白(同 Python int()/float()); 整数支持 2..36 进制;
  * - 解析失败返回空(std::nullopt), 不抛异常;
@@ -27,7 +27,7 @@
 #include <infra/string/BasicString.hpp>
 #include <infra/string/StringView.hpp>
 
-namespace pictor::infra{
+namespace infra{
 namespace parse{
 namespace impl{
 inline int digitValueOf(char C) noexcept {
@@ -240,6 +240,6 @@ inline BasicString<char> toString(float Value) {
     return toString(static_cast<double>(Value));
 }
 } // namespace parse
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_PARSE_HPP

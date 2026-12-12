@@ -5,7 +5,7 @@
 
 #include <infra/memory/detail/MemoryBench.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 PageAllocator::PageAllocator(const AllocatorConfig &InConfig)
     : Config(InConfig)
   , PageSize(VirtualMemory::getSystemPageSize())

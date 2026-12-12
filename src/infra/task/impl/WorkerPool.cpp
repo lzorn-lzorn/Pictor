@@ -17,7 +17,7 @@
 #include <utility>
 #include <vector>
 
-namespace pictor::infra::task {
+namespace infra::task {
 
 inline constexpr size_t   WorkerPoolInjectorCapacity   = 8192;  // 全局 injector 容量(2 的幂)
 inline constexpr size_t   WorkerPoolNamedQueueCapacity = 4096;  // 命名线程队列容量(2 的幂)
@@ -27,9 +27,14 @@ inline constexpr size_t   WorkerPoolTraceRingCapacity  = 1024;
 
 /**
  * @brief 每 worker 的运行状态.
+ * @note Owner 记录所属池: 多池并存时 submit/trySubmit/pumpNamed/tryExecuteOne
+ *       经 TLS 指针 + Owner 归属校验区分"本池 worker"(入本地队列 / 记本池
+ *       统计)与"他池 worker / 外部线程"(走 injector / HelperStats) —— 杜绝
+ *       跨池提交串池本地队列、或按他池下标错写本池 Stats(可能越界).
  */
 struct WorkerState {
     uint32_t          Index = 0;
+    WorkerPool*       Owner = nullptr;   // 所属池(worker 循环启动时发布, 先于 TLS)
     WorkStealingDeque Local;
     TraceRing<WorkerPoolTraceRingCapacity> Trace;
     std::jthread      Thread;
@@ -39,6 +44,14 @@ struct WorkerState {
  * @brief 当前线程的 worker 状态(非 worker 线程为 nullptr). G- 前缀: 全局对象.
  */
 inline thread_local WorkerState* GCurrentWorkerState = nullptr;
+
+/**
+ * @brief 谓词: 当前线程是否为某线程池的 worker(读 TLS; 定义见 WorkerPool.hpp
+ *        声明, 供图执行等跨模块代码区分"池 worker"与"驱动线程").
+ */
+bool isOnAnyWorkerThread() noexcept {
+    return GCurrentWorkerState != nullptr;
+}
 
 /**
  * @brief 非 worker 线程(主线程等)的追踪回退实例.
@@ -54,9 +67,9 @@ inline thread_local TraceRing<WorkerPoolTraceRingCapacity> GExternalThreadTrace;
             std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-} // namespace pictor::infra::task
+} // namespace infra::task
 
-namespace pictor::infra {
+namespace infra {
 
 /**
  * @brief 线程池实现(全部状态集中于 cpp, 头文件保持轻量).
@@ -159,7 +172,7 @@ bool WorkerPool::trySubmit(Job Item, EPriority const Priority) {
     }
 
     task::WorkerState* const Worker = task::GCurrentWorkerState;
-    if (Worker != nullptr) {
+    if (Worker != nullptr && Worker->Owner == this) {
         Worker->Local.push(Item);
         Impl.Stats[Worker->Index].LocalDepth.store(
             static_cast<uint32_t>(Worker->Local.size()), std::memory_order_relaxed);
@@ -168,6 +181,7 @@ bool WorkerPool::trySubmit(Job Item, EPriority const Priority) {
         Impl.IdleSemaphore.release();
         return true;
     }
+    // 外部线程 / 他池 worker: 一律走 injector, 绝不写他池 Stats 或串池本地队列.
 
     if (!Impl.Injectors[std::to_underlying(Priority)].tryPush(Item)) {
         return false;   // 非阻塞: 满即返回
@@ -191,7 +205,7 @@ bool WorkerPool::submit(Job Item, EPriority const Priority) {
     }
 
     task::WorkerState* const Worker = task::GCurrentWorkerState;
-    if (Worker != nullptr) {
+    if (Worker != nullptr && Worker->Owner == this) {
         Worker->Local.push(Item);
         Impl.Stats[Worker->Index].LocalDepth.store(
             static_cast<uint32_t>(Worker->Local.size()), std::memory_order_relaxed);
@@ -200,6 +214,7 @@ bool WorkerPool::submit(Job Item, EPriority const Priority) {
         Impl.IdleSemaphore.release();
         return true;
     }
+    // 外部线程 / 他池 worker: 一律走 injector(归属校验见 trySubmit 同款注释).
 
     auto& Queue = Impl.Injectors[std::to_underlying(Priority)];
     uint32_t Failures = 0;
@@ -249,6 +264,27 @@ bool WorkerPool::submitNamed(Job Item, ENamedThread const Thread) {
     return true;
 }
 
+bool WorkerPool::tryPushNamed(Job Item, ENamedThread const Thread) noexcept {
+    if (!ImplPtr) {
+        return false;   // 未初始化(延迟模式): 池不可用, 拒绝提交
+    }
+    Impl& Impl = *ImplPtr;
+    assert(Thread != ENamedThread::Any && std::to_underlying(Thread) < std::to_underlying(ENamedThread::Count) &&
+           "tryPushNamed: 命名线程越界");
+    // 硬校验: release 下误传 Any/越界同样安全失败(不索引 NamedQueues[Count])
+    if (Thread == ENamedThread::Any || std::to_underlying(Thread) >= std::to_underlying(ENamedThread::Count)) {
+        return false;
+    }
+    if (Item.Invoke == nullptr || Impl.IsStopping.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    if (!Impl.NamedQueues[std::to_underlying(Thread)].tryPush(Item)) {
+        return false;   // 非阻塞: 满即返回(由调用方排空一次后重试)
+    }
+    Impl.IdleSemaphore.release();
+    return true;
+}
+
 bool WorkerPool::isStopping() const noexcept {
     // 未初始化视为"不再接受新任务": 与停止态同语义, 使 CancellationPoint
     // 等依赖本谓词的收敛路径在延迟模式下同样安全.
@@ -266,7 +302,10 @@ void WorkerPool::pumpNamed(ENamedThread const Thread) {
     auto& Queue = Impl.NamedQueues[std::to_underlying(Thread)];
 
     task::WorkerState* const Worker = task::GCurrentWorkerState;
-    PerWorkerStats& Stats = Worker != nullptr ? Impl.Stats[Worker->Index] : Impl.HelperStats;
+    // 归属校验: 仅本池 worker 使用其本池统计; 他池 worker / 外部线程按
+    // 帮忙执行线程计入 HelperStats(绝不按他池下标访问本池 Stats).
+    PerWorkerStats& Stats = (Worker != nullptr && Worker->Owner == this)
+        ? Impl.Stats[Worker->Index] : Impl.HelperStats;
 
     uint32_t Drained = 0;
     while (Drained < task::WorkerPoolNamedDrainBound) {
@@ -285,13 +324,17 @@ bool WorkerPool::tryExecuteOne() {
     }
     Impl& Impl = *ImplPtr;
     task::WorkerState* const Worker = task::GCurrentWorkerState;
-    PerWorkerStats& Stats = Worker != nullptr ? Impl.Stats[Worker->Index] : Impl.HelperStats;
+    // 归属校验: 仅本池 worker 使用本地队列与本池统计; 他池 worker / 外部
+    // 线程按帮忙执行线程处理(HelperStats, 无本地队列).
+    task::WorkerState* const Self =
+        (Worker != nullptr && Worker->Owner == this) ? Worker : nullptr;
+    PerWorkerStats& Stats = Self != nullptr ? Impl.Stats[Self->Index] : Impl.HelperStats;
 
     Job Item;
 
-    // ① 本地 LIFO(数据最热; 仅 pool worker 有本地队列)
-    if (Worker != nullptr && Worker->Local.pop(Item)) {
-        Stats.LocalDepth.store(static_cast<uint32_t>(Worker->Local.size()), std::memory_order_relaxed);
+    // ① 本地 LIFO(数据最热; 仅本池 worker 有本地队列 —— 归属校验见上)
+    if (Self != nullptr && Self->Local.pop(Item)) {
+        Stats.LocalDepth.store(static_cast<uint32_t>(Self->Local.size()), std::memory_order_relaxed);
         doRunJob(Item, Stats);
         return true;
     }
@@ -357,7 +400,11 @@ bool WorkerPool::trySteal(Job& OutItem, PerWorkerStats& Stats) {
         return false;
     }
 
-    task::WorkerState* const Self = task::GCurrentWorkerState;
+    task::WorkerState* const ThreadWorker = task::GCurrentWorkerState;
+    // 归属校验: 仅本池 worker 按自身下标轮转窃取并跳过自身; 他池 worker /
+    // 外部线程按帮忙执行线程处理(StealCursor 轮转).
+    task::WorkerState* const Self = (ThreadWorker != nullptr && ThreadWorker->Owner == this)
+        ? ThreadWorker : nullptr;
     uint32_t const Start = Self != nullptr
         ? (Self->Index + 1) % Count
         : Impl.StealCursor.fetch_add(1, std::memory_order_relaxed) % Count;
@@ -393,6 +440,7 @@ void WorkerPool::doRunJob(Job Item, PerWorkerStats& Stats) noexcept {
 
 void WorkerPool::doWorkerLoop(task::WorkerState& State, std::stop_token Stop) noexcept {
     Impl& Impl = *ImplPtr;
+    State.Owner = this;   // 归属发布必须先于 TLS 发布: 之后本线程的提交才被识别为本池 worker
     task::GCurrentWorkerState = &State;
 
     // 预热线程缓存(可选): worker 首次分配即命中, 消除运行期冷启动
@@ -457,6 +505,11 @@ void WorkerPool::requestStop() noexcept {
     // 本地队列) —— detached 协程帧不会泄漏; 排空期间的新提交被 IsStopping
     // 拒绝, 故本循环必然终止. 任务内提交失败由各层(CancellationPoint/
     // TaskGraph enqueue)按停止语义收敛.
+    // @note 排空在调用 requestStop 的【当前线程】内联执行, 因此可能执行到
+    //       Main 亲和任务(含图任务的 thunk —— 后者仅做 CAS 检查即退出,
+    //       不会重跑已取消节点). 应避免在 worker / 无关线程上调用
+    //       requestStop(引擎经主线程关闭, 属既有设计, 见 WorkerPool.hpp
+    //       requestStop 的 @note).
     for (auto& Queue : ImplPtr->Injectors) {
         while (std::optional<Job> const Item = Queue.tryPop()) {
             if (Item->Invoke != nullptr) {
@@ -481,4 +534,4 @@ TraceRing<1024>& WorkerPool::threadLocalTrace() noexcept {
     return task::GExternalThreadTrace;
 }
 
-} // namespace pictor::infra
+} // namespace infra

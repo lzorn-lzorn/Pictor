@@ -20,7 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace pictor::infra {
+namespace infra {
 namespace impl {
 
 using MaskType = SIMDControlByte::MaskType;
@@ -72,5 +72,5 @@ constexpr size_t getSlotInGroup(size_t SlotIndex) noexcept {
 }
 
 } // namespace impl
-} // namespace pictor::infra
+} // namespace infra
 #endif

@@ -2,8 +2,8 @@
 // MemoryVisibility.hpp — 内存可观测层(统计/泄漏/跟踪).
 //
 // 自 2026-11-30 重构:
-//   * 基准计时机制拆分至 detail/MemoryBench.hpp;
-//   * AllocatorRuntimeStatsSnapshot 下放至 detail/MemoryCommon.hpp;
+//   * 基准计时机制拆分至 impl/MemoryBench.hpp;
+//   * AllocatorRuntimeStatsSnapshot 下放至 impl/MemoryCommon.hpp;
 //   * MemoryTracker 由"全局单锁"改造为 16 分片: 存活/已释放映射、统计、
 //     时间线与问题记录全部按指针哈希分片, 消除 debug 构建多线程分配时
 //     的全局互斥串行化.
@@ -40,7 +40,12 @@
 #include <infra/memory/detail/MemoryCommon.hpp>
 #include <infra/memory/detail/MetadataBudget.hpp>
 
-namespace pictor::infra{
+// ============================================================================
+// 命名空间: 本文件是 detail/ 实现头, 全部符号位于 infra::impl(与同目录
+// 其余实现头一致). 公共门面 MemoryAllocator.hpp 以 impl:: 限定名引用
+// MemoryTracker / MemoryStatisticsObserver.
+// ============================================================================
+namespace infra::impl{
 
 // P2: tracker/观察者的字符串与容器全部走元数据预算(监控隔离) ——
 // 与游戏堆零交集、受 Observer 预算约束、分配期抑制自观测.
@@ -617,7 +622,7 @@ public:
 
         // @brief 全部字段经 FileWriter 抽象序列化(JsonWriter 实现), 内存中一次成型
         //        再单次写入文件: 消除逐段拼接、手动逗号管理与本地转义副本。
-        pictor::infra::JsonWriter Writer(true, 2);
+        infra::JsonWriter Writer(true, 2);
         Writer.beginObject();
 
         Writer.writeKey("statistics");
@@ -1164,7 +1169,7 @@ public:
      *     - InPath    const std::filesystem::path&       输出路径.
      *     - Backend   const IMemoryTrackerReportBackend&  后端实现.
      * @usage
-     *     - 用于扩展报告格式(json/yml 等), 同时共享 pictor::infra 快照.
+     *     - 用于扩展报告格式(json/yml 等), 同时共享 infra 快照.
      * @return
      *     - bool  后端成功写入报告时为 true.
      */
@@ -2378,6 +2383,6 @@ private:
     std::atomic<size_t> IssuesSoftLimit                = MemoryTrackerDefaultIssuesSoftLimit;
     std::atomic<bool>   HookEnabled{false};
 };
-} // namespace pictor::infra
+} // namespace infra::impl
 
 #endif //PICTOR_MEMORYVISIBILITY_HPP

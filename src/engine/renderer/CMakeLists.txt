@@ -97,6 +97,8 @@ endif()
 # ---------------------------------------------------------------------------
 set(SHADER_SOURCE_DIR ${CMAKE_SOURCE_DIR}/shaders)
 set(SHADER_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/shaders)
+# 供兄弟模块 rhi/ 使用(嵌入的 SPIR-V 头文件生成于此).
+set(SHADER_GENERATED_DIR ${SHADER_GENERATED_DIR} PARENT_SCOPE)
 file(MAKE_DIRECTORY ${SHADER_GENERATED_DIR})
 
 set(SHADER_FILES
@@ -152,8 +154,8 @@ add_custom_target(shaders ALL DEPENDS ${GENERATED_SHADER_HEADERS})
 # ---------------------------------------------------------------------------
 # Targets
 # ---------------------------------------------------------------------------
-add_subdirectory(rhi)
-
+# Rhi(引擎级子模块, 由 engine/CMakeLists.txt 添加)是本模块的渲染后端;
+# SDL3 与 Vulkan 头是渲染内部依赖, 其配置完全封装在本文件中.
 add_library(Renderer STATIC Renderer.cpp)
 
 target_include_directories(Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-namespace pictor::infra{
+namespace infra{
 struct ReflectNullBase {
 };
 
@@ -261,4 +261,4 @@ template<typename Ty>
 constexpr TypeInfo<Ty> StaticClass() {
     return TypeInfo<Ty>{};
 }
-} // namespace pictor::infra
+} // namespace infra

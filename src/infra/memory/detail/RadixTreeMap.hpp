@@ -57,7 +57,7 @@
 #include <array>
 
 
-namespace pictor::infra::impl
+namespace infra::impl
 {
 
 template <

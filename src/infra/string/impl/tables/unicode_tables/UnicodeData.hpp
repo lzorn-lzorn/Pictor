@@ -7,7 +7,7 @@
 
 /**
  * @file UnicodeData.hpp
- * @brief Unicode 重表访问器(pictor::infra::unicode::unicode_data)——生成文件, 勿手改。
+ * @brief Unicode 重表访问器(infra::unicode::unicode_data)——生成文件, 勿手改。
  *
  * 数据源: Unicode 15.1.0 UCD(UnicodeData.txt / CaseFolding.txt /
  * SpecialCasing.txt / DerivedCoreProperties.txt / CompositionExclusions.txt),
@@ -19,7 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace pictor::infra {
+namespace infra {
 namespace unicode {
 namespace impl {
 
@@ -70,6 +70,6 @@ std::size_t specialCaseEntryCount() noexcept;
 
 } // namespace impl
 } // namespace unicode
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_UNICODEDATA_HPP

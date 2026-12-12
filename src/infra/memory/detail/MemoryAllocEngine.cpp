@@ -13,7 +13,7 @@
 #include <memory>
 #include <new>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 
 #if INFRA_MEM_OVERRIDE_GLOBAL_NEW
 void EnsureStandardNewDeleteLinked();
@@ -49,17 +49,29 @@ struct GuardCanary {
     return C;
 }
 
+/** @brief 按字节地址加载 u64(memcpy 实现): 守卫区起点可能任意对齐, 禁止 uint64_t* 强转解引用(未对齐 UB). */
+[[nodiscard]] uint64_t loadU64(const void *Ptr) noexcept {
+    uint64_t Value = 0;
+    std::memcpy(&Value, Ptr, sizeof(Value));
+    return Value;
+}
+
+/** @brief 按字节地址存储 u64(memcpy 实现): 同 loadU64, 消除未对齐写 UB. */
+void storeU64(void *Ptr, const uint64_t Value) noexcept {
+    std::memcpy(Ptr, &Value, sizeof(Value));
+}
+
 /** @brief 守卫区完整性: Random 时按 word||~word 校验, 否则逐字节比对固定模式. */
 [[nodiscard]] bool guardRegionIntact(const void* Ptr, const size_t Bytes, const uint64_t Word) noexcept {
     const uint64_t Complement = ~Word;
-    const auto*    Words      = static_cast<const uint64_t *>(Ptr);
+    const auto*    Words      = static_cast<const uint8_t *>(Ptr);
     const size_t   WordCount  = Bytes / 8;
     for (size_t I = 0; I < WordCount; ++I) {
-        if (Words[I] != (I % 2 ? Complement : Word)) {
+        if (loadU64(Words + I * 8) != (I % 2 ? Complement : Word)) {
             return false;
         }
     }
-    const auto*    Tail     = reinterpret_cast<const uint8_t *>(Words + WordCount);
+    const auto*    Tail     = Words + WordCount * 8;
     const uint8_t  Expected = static_cast<uint8_t>((WordCount % 2) ? Complement : Word);
     for (size_t I = 0; I < Bytes % 8; ++I) {
         if (Tail[I] != Expected) {
@@ -73,12 +85,12 @@ struct GuardCanary {
 void fillGuardRegion(void* Ptr, const size_t Bytes, const uint64_t Word, const uint8_t LegacyByte) noexcept {
     if constexpr (MemoryCompileEnableRandomCanary) {
         const uint64_t Complement = ~Word;
-        auto*          Words      = static_cast<uint64_t *>(Ptr);
+        auto*          Words      = static_cast<uint8_t *>(Ptr);
         const size_t   WordCount  = Bytes / 8;
         for (size_t I = 0; I < WordCount; ++I) {
-            Words[I] = I % 2 ? Complement : Word;
+            storeU64(Words + I * 8, I % 2 ? Complement : Word);
         }
-        auto*       Tail     = reinterpret_cast<uint8_t *>(Words + WordCount);
+        auto*       Tail     = Words + WordCount * 8;
         const uint8_t Expected = static_cast<uint8_t>((WordCount % 2) ? Complement : Word);
         for (size_t I = 0; I < Bytes % 8; ++I) {
             Tail[I] = Expected;
@@ -286,14 +298,16 @@ std::uint16_t MemoryAllocatorEngine::callerClassIndexFor(const AllocationDescrip
 }
 
 bool MemoryAllocatorEngine::validDedicatedGuards(const DedicatedAllocation &Record, const void *Ptr) noexcept {
-    if (!fitsGuardedPayload(Record.Region.ReservedSize, Record.UserOffset, Record.RequestedSize) ||
+    // H2: 容量口径统一为可访问区间(AccessibleEnd): guard page 布局下不含尾部
+    //     PROT_NONE 页; 普通布局 AccessibleEnd == ReservedSize, 与旧口径等价.
+    if (!fitsGuardedPayload(Record.AccessibleEnd, Record.UserOffset, Record.RequestedSize) ||
         Record.Region.Base + Record.UserOffset != Ptr) {
         return false;
     }
     // guard page 布局下 header 位于已提交区间起点(Base + 前守卫页).
     const auto *Header = reinterpret_cast<const DebugHeader *>(
         Record.Region.Base + (Record.HasGuardPages ? Record.Region.PageSize : 0));
-    if (!validGuardHeader(*Header, Record.Region.ReservedSize, Record.UserOffset, InvalidSizeClass,
+    if (!validGuardHeader(*Header, Record.AccessibleEnd, Record.UserOffset, InvalidSizeClass,
                           MaxSupportedAlignment) ||
         Header->RequestedSize != Record.RequestedSize ||
         Header->RequestedAlignment != Record.RequestedAlignment) {
@@ -315,8 +329,9 @@ bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize
                             makeGuardCanary(*Header).BackWord, BackGuardPattern);
             reinterpret_cast<DebugHeader *>(Probe.RawPtr)->RequestedSize = NewSize;
             return true;
+        } else {
+            return Probe.UserOffset == 0 && NewSize <= Probe.BlockSize;
         }
-        return Probe.UserOffset == 0 && NewSize <= Probe.BlockSize;
     }
     auto &Shard = getDedicatedAllocationShard(Ptr);
     std::lock_guard Lock(Shard.Mutex);
@@ -327,7 +342,7 @@ bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize
     auto &Record = It->second->Record;
     if constexpr (MemoryCompileEnableDebugGuards) {
         if (!validDedicatedGuards(Record, Ptr) ||
-            !fitsGuardedPayload(Record.Region.ReservedSize, Record.UserOffset, NewSize)) {
+            !fitsGuardedPayload(Record.AccessibleEnd, Record.UserOffset, NewSize)) {
             return false;
         }
         DebugHeader *Header = reinterpret_cast<DebugHeader *>(
@@ -335,8 +350,13 @@ bool MemoryAllocatorEngine::notifyInPlaceRealloc(void* Ptr, const size_t NewSize
         fillGuardRegion(static_cast<std::byte *>(Ptr) + NewSize, GuardBytes,
                         makeGuardCanary(*Header).BackWord, BackGuardPattern);
         Header->RequestedSize = NewSize;
-    } else if (NewSize > Record.Region.ReservedSize - Record.UserOffset) {
-        return false;
+    } else {
+        // H2: 原地增长上限按可访问区间判定 —— guard page 布局下不含尾部
+        //     PROT_NONE 页, 杜绝 realloc 被批准延伸进不可访问页.
+        if (Record.UserOffset > Record.AccessibleEnd ||
+            NewSize > Record.AccessibleEnd - Record.UserOffset) {
+            return false;
+        }
     }
     Record.RequestedSize = NewSize;
     return true;
@@ -397,12 +417,13 @@ size_t MemoryAllocatorEngine::getAllocationUsableSize(void* Ptr) noexcept {
             // 尺寸(类内请求尺寸之后的 slack 之前隔着 16B 后置守卫, 不可
             // 并入连续范围, 否则容器会写穿守卫).
             return Header->RequestedSize;
+        } else {
+            // Release: 无守卫, 整个块(用户偏移之后)都可安全写入.
+            if (Probe.BlockSize <= Probe.UserOffset) {
+                return 0;
+            }
+            return Probe.BlockSize - Probe.UserOffset;
         }
-        // Release: 无守卫, 整个块(用户偏移之后)都可安全写入.
-        if (Probe.BlockSize <= Probe.UserOffset) {
-            return 0;
-        }
-        return Probe.BlockSize - Probe.UserOffset;
     }
 
     // 大对象/高对齐: dedicated 表按指针反查.
@@ -419,12 +440,15 @@ size_t MemoryAllocatorEngine::getAllocationUsableSize(void* Ptr) noexcept {
             return 0;
         }
         return Record.RequestedSize;
+    } else {
+        // H2: 容量按可访问区间(AccessibleEnd)计算 —— guard page 布局下不含
+        //     尾部 PROT_NONE 页; 普通布局 AccessibleEnd == ReservedSize,
+        //     与旧口径完全一致(回归等价).
+        if (Record.AccessibleEnd <= Record.UserOffset) {
+            return 0;
+        }
+        return Record.AccessibleEnd - Record.UserOffset;
     }
-
-    if (Record.Region.ReservedSize <= Record.UserOffset) {
-        return 0;
-    }
-    return Record.Region.ReservedSize - Record.UserOffset;
 }
 
 void MemoryAllocatorEngine::deallocateUnknown(void* Ptr) noexcept {
@@ -576,7 +600,11 @@ AllocatorWarmupResult MemoryAllocatorEngine::warmup(const AllocatorWarmupPlan &P
 
     // 1) 每个 (class, shard) 预创建 span: 把 mmap/commit/freelist 构建/页表注册
     //    这些一次性成本前移到启动阶段; 之后任何线程的首次分配都不再触发建 span.
-    size_t RemainingBudget = Plan.MaxWarmupBytes;
+    // 预算哨兵(与 CentralPool::warmupClass 约定一致): 0 请求 → SIZE_MAX = 不限制;
+    // 否则为剩余预算, 扣减到 0 即耗尽 —— 消除 0 的双重含义.
+    size_t RemainingBudget = Plan.MaxWarmupBytes != 0
+                                 ? Plan.MaxWarmupBytes
+                                 : std::numeric_limits<size_t>::max();
     for (std::uint16_t ClassIndex = 0; ClassIndex < NumSizeClasses; ++ClassIndex) {
         if (!Selected[ClassIndex] || Plan.SpansPerShard == 0) {
             continue;
@@ -1784,4 +1812,4 @@ HeapIntegrityReport MemoryAllocatorEngine::checkHeapIntegrity(const HeapCheckMod
     return Report;
 }
 
-} // namespace pictor::infra::impl
+} // namespace infra::impl

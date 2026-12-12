@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace pictor::infra
+namespace infra
 {
 
 /**
@@ -178,6 +178,8 @@ template <Arithmetic Ty, size_t Rows, size_t Columns>
 
 /**
  * @brief 矩阵乘法: (Rows x Middle) * (Middle x Columns) -> (Rows x Columns)
+ * @note 内维循环变量用 K(不遮蔽模板参数 Middle, 修复 "Middle < Middle" 恒假);
+ *       单位矩阵乘自身 = 单位矩阵.
  */
 template <Arithmetic Ty, size_t Rows, size_t Middle, size_t Columns>
 [[nodiscard]] constexpr Matrix<Ty, Rows, Columns> multiply(
@@ -186,9 +188,10 @@ template <Arithmetic Ty, size_t Rows, size_t Middle, size_t Columns>
 {
     Matrix<Ty, Rows, Columns> Result {};
     for (size_t Row = 0; Row < Rows; ++Row) {
-        for (size_t Middle = 0; Middle < Middle; ++Middle) {
+        for (size_t K = 0; K < Middle; ++K) {
             for (size_t Column = 0; Column < Columns; ++Column) {
-                Result.Elements[Row][Column] += Left.Elements[Row][Middle] * Right.Elements[Middle][Column];
+                // 左矩阵第 Row 行 × 右矩阵第 Column 列, 内维 K 累加
+                Result.Elements[Row][Column] += Left.Elements[Row][K] * Right.Elements[K][Column];
             }
         }
     }
@@ -245,4 +248,4 @@ using Mat4i = Matrix<int32_t, 4>;
 using Mat4f = Matrix<float, 4>;
 using Matrix4x4 = Mat4f;
 
-} // namespace pictor::infra
+} // namespace infra

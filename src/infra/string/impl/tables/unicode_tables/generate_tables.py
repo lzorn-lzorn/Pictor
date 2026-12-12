@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-generate_tables.py — 生成 Unicode 重表(unicode_data)的 C++ 源文件。
+generate_tables.py — 生成 Unicode 重表(infra::unicode::impl)的 C++ 源文件。
 
 数据源: Unicode 15.1.0 UCD
   - UnicodeData.txt          类别/组合类/分解/简单大小写映射
@@ -12,7 +12,7 @@ generate_tables.py — 生成 Unicode 重表(unicode_data)的 C++ 源文件。
   - CompositionExclusions.txt NFC 重组排除集
 
 输出(勿手改, 需要更新时重跑本脚本):
-  - UnicodeData.hpp         访问器声明(infra::unicode::unicode_data)
+  - UnicodeData.hpp         访问器声明(infra::unicode::impl)
   - UnicodeDataTables.cpp   全部表数据(单 TU 冷数据, 链接期可裁剪)
 
 用法: python generate_tables.py <ucd 目录> <输出目录>
@@ -215,7 +215,7 @@ HPP_TEMPLATE = """//
 
 /**
  * @file UnicodeData.hpp
- * @brief Unicode 重表访问器(infra::unicode::unicode_data)——生成文件, 勿手改。
+ * @brief Unicode 重表访问器(infra::unicode::impl)——生成文件, 勿手改。
  *
  * 数据源: Unicode {version} UCD(UnicodeData.txt / CaseFolding.txt /
  * SpecialCasing.txt / DerivedCoreProperties.txt / CompositionExclusions.txt),
@@ -229,7 +229,7 @@ HPP_TEMPLATE = """//
 
 namespace infra {{
 namespace unicode {{
-namespace unicode_data {{
+namespace impl {{
 
 /** @brief 数据所基于的 Unicode 版本 */
 constexpr char UnicodeVersion[] = "{version}";
@@ -276,7 +276,7 @@ bool isAssigned(char32_t CodePoint) noexcept;
 const SpecialCaseEntry *specialCaseEntries() noexcept;
 std::size_t specialCaseEntryCount() noexcept;
 
-}} // namespace unicode_data
+}} // namespace impl
 }} // namespace unicode
 }} // namespace infra
 
@@ -300,7 +300,7 @@ CPP_HEADER = """//
 
 namespace infra {
 namespace unicode {
-namespace unicode_data {
+namespace impl {
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -560,7 +560,7 @@ std::size_t specialCaseEntryCount() noexcept {
     return sizeof(SpecialCaseEntries) / sizeof(SpecialCaseEntries[0]);
 }
 
-} // namespace unicode_data
+} // namespace impl
 } // namespace unicode
 } // namespace infra
 """

@@ -4,7 +4,7 @@
 
 #include "Vector.hpp"
 
-namespace pictor::infra
+namespace infra
 {
 
 /**
@@ -41,11 +41,13 @@ struct Rectangle
      */
     [[nodiscard]] constexpr bool contains(int32_t PointX, int32_t PointY) const noexcept
     {
+        // 区间端点用宽类型计算: X + Width 在 int32_t 域内直接相加, 靠近上界的
+        // 合法起点 + 正宽度会触发有符号溢出(UB); int64_t 域内恒可表示.
         return PointX >= X
-            && PointX < X + Width
+            && static_cast<int64_t>(PointX) < static_cast<int64_t>(X) + Width
             && PointY >= Y
-            && PointY < Y + Height;
+            && static_cast<int64_t>(PointY) < static_cast<int64_t>(Y) + Height;
     }
 };
 
-} // namespace pictor::infra
+} // namespace infra

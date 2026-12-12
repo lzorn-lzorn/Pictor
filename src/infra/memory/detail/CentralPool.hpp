@@ -25,7 +25,7 @@
 #include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/memory/detail/FreeList.hpp>
 
-namespace pictor::infra::impl
+namespace infra::impl
 {
 inline constexpr std::array<uint32_t, 56> SizeClasses = {
     8, 16, 24, 32, 40, 48, 56, 64,
@@ -189,7 +189,8 @@ public:
      * @brief 预热: 为指定 size class 在每个活跃 shard 上预创建 span.
      * @param ClassIndex      uint16_t  目标 size-class 索引.
      * @param SpansPerShard   uint32_t  每个 shard 预创建的 span 数.
-     * @param RemainingBudget size_t&   预创建 span 的字节预算(0 = 不限制), 按 span 字节扣减.
+     * @param RemainingBudget size_t&   预创建 span 的字节预算(SIZE_MAX = 不限制, 0 = 已耗尽),
+     *                                 按 span 字节扣减.
      * @usage 启动阶段由 warmup() 调用, 把"首分配建 span"的 mmap/commit/页表注册成本前移.
      * @return size_t  实际创建的 span 数.
      */
@@ -470,7 +471,7 @@ private:
 
 };
 
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
 
 #endif //INFRA__CENTRALPOOL_H

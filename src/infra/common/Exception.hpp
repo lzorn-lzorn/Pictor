@@ -26,7 +26,7 @@ inline constexpr bool GHasExceptionsFeature = false;
 //   有异常时等价于 try / catch(const std::exception &) / catch(...) / throw;
 //   无异常时 try 体照常执行(if (true)), catch 体成为死代码(if (false) 且仍参与
 //   编译, 因此 catch 体内对异常变量的引用依然合法), rethrow 退化为 terminate。
-// 与 nlohmann::json / toml++ 两处 vendor 库的做法一致, 供 pictor::infra 自身使用。
+// 与 nlohmann::json / toml++ 两处 vendor 库的做法一致, 供 infra 自身使用。
 // ---------------------------------------------------------------------------
 #if HAS_EXCEPTIONS
 #  define PICTOR_TRY try
@@ -40,7 +40,7 @@ inline constexpr bool GHasExceptionsFeature = false;
 #  define PICTOR_RETHROW std::terminate()
 #endif
 
-namespace pictor::infra::impl {
+namespace infra::impl {
 
 template <typename Exception, typename... Args>
 [[noreturn]] inline void throwFormatted(
@@ -57,7 +57,7 @@ template <typename Exception, typename... Args>
 #endif
 }
 
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
 
 // ---------------------------------------------------------------------------
@@ -92,64 +92,58 @@ tryAllocate(AllocatorT &Alloc, typename std::allocator_traits<AllocatorT>::size_
 //   无异常时 std::terminate() —— 关闭异常同样保证安全, 绝不静默破坏不变量。
 // ---------------------------------------------------------------------------
 [[noreturn]] inline void throwOverFlowException(const char *Msg = "std::overflow_error", std::source_location Loc = std::source_location::current()) {
-    pictor::infra::impl::throwFormatted<std::overflow_error>(Loc, "{}", Msg);
+    infra::impl::throwFormatted<std::overflow_error>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwOutOfRangeException(const char *Msg = "std::out_of_range", std::source_location Loc = std::source_location::current()) {
-    pictor::infra::impl::throwFormatted<std::out_of_range>(Loc, "{}", Msg);
+    infra::impl::throwFormatted<std::out_of_range>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwInvalidArgumentException(const char *Msg = "std::invalid_argument", std::source_location Loc = std::source_location::current()) {
-    pictor::infra::impl::throwFormatted<std::invalid_argument>(Loc, "{}", Msg);
+    infra::impl::throwFormatted<std::invalid_argument>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwLengthErrorException(const char *Msg = "std::length_error", std::source_location Loc = std::source_location::current()) {
-    pictor::infra::impl::throwFormatted<std::length_error>(Loc, "{}", Msg);
+    infra::impl::throwFormatted<std::length_error>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwLogicErrorException(const char *Msg = "std::logic_error", std::source_location Loc = std::source_location::current()) {
-    pictor::infra::impl::throwFormatted<std::logic_error>(Loc, "{}", Msg);
+    infra::impl::throwFormatted<std::logic_error>(Loc, "{}", Msg);
 }
 [[noreturn]] inline void throwRuntimeErrorException(const char *Msg = "std::runtime_error", std::source_location Loc = std::source_location::current()) {
-    pictor::infra::impl::throwFormatted<std::runtime_error>(Loc, "{}", Msg);
+    infra::impl::throwFormatted<std::runtime_error>(Loc, "{}", Msg);
 }
 
 // ---- modern：format_string，编译期校验 ----
-// @notice 格式化重载刻意【不】带尾随默认 source_location 参数:
-//         MSVC 在推导向 format_string<Args...> 时会把字面量按空参数包推导,
-//         尾随默认参数会把实参误绑到 source_location 上导致无法编译。
-//         source_location 由 throwFormatted 在实现内取当前调用点补进消息。
+// @notice 格式化重载把 source_location 放在【首位】且带默认实参: 默认实参在
+//         调用点求值, 诊断位置即调用方(而非本包装文件)。format_string 参数包
+//         位于末尾, 规避 MSVC 对"参数包后跟默认参数"的推导缺陷(包被推导为空、
+//         末参被误当作 source_location, 表现为 C2660/C2665)。
 template <typename... Args>
 [[noreturn]] inline void throwOverFlowException(
-        std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    pictor::infra::impl::throwFormatted<std::overflow_error>(
-        std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
+        std::source_location Loc, std::format_string<Args...> Fmt, Args &&...FmtArgs) {
+    infra::impl::throwFormatted<std::overflow_error>(Loc, Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwOutOfRangeException(
-        std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    pictor::infra::impl::throwFormatted<std::out_of_range>(
-        std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
+        std::source_location Loc, std::format_string<Args...> Fmt, Args &&...FmtArgs) {
+    infra::impl::throwFormatted<std::out_of_range>(Loc, Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwInvalidArgumentException(
-        std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    pictor::infra::impl::throwFormatted<std::invalid_argument>(
-        std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
+        std::source_location Loc, std::format_string<Args...> Fmt, Args &&...FmtArgs) {
+    infra::impl::throwFormatted<std::invalid_argument>(Loc, Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwLengthErrorException(
-        std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    pictor::infra::impl::throwFormatted<std::length_error>(
-        std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
+        std::source_location Loc, std::format_string<Args...> Fmt, Args &&...FmtArgs) {
+    infra::impl::throwFormatted<std::length_error>(Loc, Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwLogicErrorException(
-        std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    pictor::infra::impl::throwFormatted<std::logic_error>(
-        std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
+        std::source_location Loc, std::format_string<Args...> Fmt, Args &&...FmtArgs) {
+    infra::impl::throwFormatted<std::logic_error>(Loc, Fmt, std::forward<Args>(FmtArgs)...);
 }
 template <typename... Args>
 [[noreturn]] inline void throwRuntimeErrorException(
-        std::format_string<Args...> Fmt, Args &&...FmtArgs) {
-    pictor::infra::impl::throwFormatted<std::runtime_error>(
-        std::source_location::current(), Fmt, std::forward<Args>(FmtArgs)...);
+        std::source_location Loc, std::format_string<Args...> Fmt, Args &&...FmtArgs) {
+    infra::impl::throwFormatted<std::runtime_error>(Loc, Fmt, std::forward<Args>(FmtArgs)...);
 }
 
 [[noreturn]] inline void throwBadCastException() {

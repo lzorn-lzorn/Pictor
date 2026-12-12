@@ -5,6 +5,8 @@
 #include <infra/serde/SerdeADT.hpp>
 #include <infra/common/Exception.hpp>
 
+#include <cmath>
+#include <limits>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -14,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace pictor::infra{
+namespace infra{
 // ========================= 类型检测（toAdt/fromAdt 用） =========================
 namespace serde{
 // 说明：std::false_type / std::true_type 的成员是 value（小写），本文件统一以 Value 暴露
@@ -137,7 +139,7 @@ struct FromAdtMemberSetter {
                 fromAdt<std::decay_t<Member> >(*F);
             if (!R) {
 #if HAS_EXCEPTIONS
-                throwRuntimeErrorException("{}", R.error());
+                throwRuntimeErrorException(std::source_location::current(), "{}", R.error());
 #else
                 Error = std::move(R.error());
                 return;
@@ -147,6 +149,30 @@ struct FromAdtMemberSetter {
         }
     }
 };
+
+// @notice 浮点 -> 整型: 先查有限性与 [min,max] 范围, 不可表示时返回 expected
+//        错误(不再走未定义行为)。64 位整型边界无法用 double 精确表达(最大值会向
+//        2^63 / 2^64 舍入), 因此 64 位宽度改用 2 的幂严格上界比较; 其余宽度
+//        min/max 在 double 中精确可表示, 直接与 numeric_limits 比较。
+template<typename IntTy>
+std::expected<IntTy, std::string> integralFromDouble(double D) {
+    using Limits = std::numeric_limits<IntTy>;
+    if (!std::isfinite(D))
+        return std::unexpected("fromAdt: non-finite number cannot convert to integer");
+    if constexpr (sizeof(IntTy) >= 8) {
+        if constexpr (std::is_signed_v<IntTy>) {
+            if (D < -0x1p63 || D >= 0x1p63)
+                return std::unexpected("fromAdt: number out of range for integer");
+        } else {
+            if (D < 0.0 || D >= 0x1p64)
+                return std::unexpected("fromAdt: number out of range for integer");
+        }
+    } else {
+        if (D < static_cast<double>(Limits::min()) || D > static_cast<double>(Limits::max()))
+            return std::unexpected("fromAdt: number out of range for integer");
+    }
+    return static_cast<IntTy>(D);
+}
 
 template<typename Ty>
 std::expected<Ty, std::string> fromAdtImpl(const SerdeADT &Value) {
@@ -224,7 +250,7 @@ std::expected<Ty, std::string> fromAdtImpl(const SerdeADT &Value) {
             if (Value.isUint())
                 return static_cast<Ty>(Value.asUint());
             if (Value.isDouble())
-                return static_cast<Ty>(Value.asDouble());
+                return integralFromDouble<Ty>(Value.asDouble());
             return std::unexpected("expected integer");
         } else if constexpr (std::is_floating_point_v<Ty>) {
             if (Value.isDouble())
@@ -252,8 +278,8 @@ template<typename Ty>
 Ty valueCast(const SerdeADT &Value) {
     std::expected<Ty, std::string> R = fromAdt<Ty>(Value);
     if (!R)
-        throwRuntimeErrorException("{}", R.error());
+        throwRuntimeErrorException(std::source_location::current(), "{}", R.error());
     return std::move(*R);
 }
-} // namespace pictor::infra
+} // namespace infra
 #endif

@@ -3,8 +3,8 @@
 // TaskImpl.hpp — Task 协程内部实现(promise / awaiter / 完成哨兵 / 契约 fatal)
 // ============================================================================
 //
-// 内部实现(命名空间 pictor::infra::task): 由公开头 Task.hpp 引入. 用户仅通过
-// pictor::infra::Task<T> 使用, 不直接触碰本头文件.
+// 内部实现(命名空间 infra::task): 由公开头 Task.hpp 引入. 用户仅通过
+// infra::Task<T> 使用, 不直接触碰本头文件.
 
 #include <atomic>
 #include <coroutine>
@@ -19,11 +19,11 @@
 #include <infra/memory/MemoryAllocator.hpp>
 #include <infra/task/Job.hpp>
 
-namespace pictor::infra {
+namespace infra {
     template <typename T> class Task;
 }
 
-namespace pictor::infra::task {
+namespace infra::task {
 
 /**
  * @brief 完成哨兵句柄: Continuation 槽的"任务已完成"标记.
@@ -66,6 +66,9 @@ struct TaskValueStorage {
  * @note 帧内存经 AllocatorFacade 默认生命周期分配与释放(创建线程分配,
  *       执行/析构线程释放): 分配器的跨线程释放是安全的 —— ThreadCache 的
  *       空闲块回流由 CentralPool::returnBatch 按 span 分组归还到属主分片.
+ * @note 帧分配(operator new, IsNoThrow=false)失败时异常在【任务创建点】
+ *       抛出 —— 调用方(TaskScope::spawn)须结算自身计数后重抛, 见其
+ *       创建期异常处理.
  */
 struct TaskPromiseBase {
     std::atomic<std::coroutine_handle<>> Continuation{nullptr};
@@ -118,12 +121,12 @@ struct TaskPromiseBase {
         std::coroutine_handle<> await_suspend(std::coroutine_handle<PromiseType> Handle) noexcept {
             TaskPromiseBase& Promise = Handle.promise();
             // 先交换续体槽(本库代码对帧的最后一处共享状态写入)……
-            std::coroutine_handle<> const Continuation =
+            std::coroutine_handle<> const NextHandle =
                 Promise.Continuation.exchange(getDoneSentinelHandle(), std::memory_order_acq_rel);
-            if (Continuation != nullptr && Continuation != getDoneSentinelHandle()) {
+            if (NextHandle != nullptr && NextHandle != getDoneSentinelHandle()) {
                 // ……再发布完成标志(等待者经对称转移被唤醒, 不在 resume 中读 Done).
                 Promise.Done.store(true, std::memory_order_release);
-                return Continuation;
+                return NextHandle;
             }
             if (Promise.IsDetached.load(std::memory_order_relaxed)) {
                 Handle.destroy();
@@ -144,7 +147,7 @@ template <typename T>
 struct TaskPromise final : TaskPromiseBase {
     TaskValueStorage<T> Value;
 
-    pictor::infra::Task<T> get_return_object() noexcept;
+    infra::Task<T> get_return_object() noexcept;
     std::suspend_always initial_suspend() noexcept { return {}; }
     TaskPromiseBase::FinalAwaiter<TaskPromise> final_suspend() noexcept { return {}; }
     void return_value(T Item) { Value.setValue(std::move(Item)); }
@@ -152,7 +155,7 @@ struct TaskPromise final : TaskPromiseBase {
 
 template <>
 struct TaskPromise<void> final : TaskPromiseBase {
-    pictor::infra::Task<void> get_return_object() noexcept;
+    infra::Task<void> get_return_object() noexcept;
     std::suspend_always initial_suspend() noexcept { return {}; }
     TaskPromiseBase::FinalAwaiter<TaskPromise> final_suspend() noexcept { return {}; }
     // 注意: co_return;(无值)要求 return_void 契约, 而非 return_value.
@@ -243,4 +246,4 @@ struct TaskAwaiter<void> {
     }
 };
 
-} // namespace pictor::infra::task
+} // namespace infra::task

@@ -19,7 +19,7 @@
 #include <infra/task/TaskGraph.hpp>
 #include <infra/task/WorkerPool.hpp>
 
-namespace pictor::runtime {
+namespace pictor {
 
 // 就绪级别: 对象已注册 → 核心可用 → 可交互 → 完全就绪
 enum class EReadiness : uint8_t {
@@ -105,4 +105,4 @@ inline std::expected<void, infra::TaskError> shutdownSubsystemThunk(infra::JobCo
     return {};
 }
 
-} // namespace pictor::runtime
+} // namespace pictor

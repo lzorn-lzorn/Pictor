@@ -86,7 +86,7 @@
 #include <infra/common/Exception.hpp>
 
 
-namespace pictor::infra{
+namespace infra{
 namespace impl{
 /**
  * @brief 单值的对齐原始存储。
@@ -735,9 +735,11 @@ public:
     }
 
     // @brief 将被占用的槽位压实到前部并丢弃空闲槽位。
-    // @notice 强异常安全：先在临时池中压实，成功后整体交换；移动抛异常时原池
-    //         不变。压实会改变物理槽位下标，因此 getSlotIndex 得到的既有句柄
-    //         在本调用后失效。
+    // @notice 异常保证: 可拷贝类型走复制路径 —— 复制抛异常时临时池析构、
+    //         原池不动(强保证); 仅可移动类型走移动路径 —— 中途移动抛异常时
+    //         原池前段元素已处于 moved-from 状态, 仅提供基本保证(不泄漏、
+    //         容器仍可用, 但业务值可能已变)。压实会改变物理槽位下标, 因此
+    //         getSlotIndex 得到的既有句柄在本调用后失效。
     void shrinkToFit() {
         if (FreeSlots.empty()) {
             callShrinkToFit(Slots);
@@ -745,8 +747,18 @@ public:
         }
         ObjectPool Temp(PoolAllocator);
         Temp.reserve(LiveSize);
-        for (iterator It = begin(); It != end(); ++It)
-            Temp.emplaceBack(std::move(*It));
+        if constexpr (std::is_copy_constructible_v<value_type>) {
+            // 可拷贝: 复制压实(复制抛异常时原池不变, 强异常保证成立).
+            for (iterator It = begin(); It != end(); ++It) {
+                Temp.emplaceBack(*It);
+            }
+        }
+        else {
+            // 仅可移动: 移动压实(基本保证, 见 @notice).
+            for (iterator It = begin(); It != end(); ++It) {
+                Temp.emplaceBack(std::move(*It));
+            }
+        }
         swap(Temp);
         callShrinkToFit(Slots);
     }
@@ -2681,6 +2693,6 @@ void swap(ObjectPool<Type, Allocator, Container> &Lhs,
     Lhs.swap(Rhs);
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // OBJECTPOOL_OBJECTPOOL_HPP

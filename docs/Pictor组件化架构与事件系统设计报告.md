@@ -514,9 +514,9 @@ OS/SDL ──▶ platform 模块 ──▶ input 模块 ──┬─ 设备状�
 1. **统一命名空间 + include 根**(半天):`infra` → `pictor::infra`(或文档化豁免);
    全引擎 include 前缀化;守卫脚本进 CI。
 2. **拆 Renderer 的窗口职责**:窗口创建/SDL 事件移入 platform 模块(补全
-   [IGenericPlatform.h](../src/runtime/platform/IGenericPlatform.h)),render 改为
+   [IGenericPlatform.h](../src/engine/platform/IGenericPlatform.h)),render 改为
    接收 `IPlatformWindow` 接口;`SDL_Window*` 从
-   [Renderer.h](../src/runtime/renderer/Renderer.h) 公共面消失。
+   [Renderer.h](../src/engine/renderer/Renderer.h) 公共面消失。
    这一步验证 §5.1 的机制 A。
 3. **建 src/core 三件套**:服务注册表、事件总线(§7 Phase 1)、module.json 机制。
    把 resize 事件流改造成走总线。

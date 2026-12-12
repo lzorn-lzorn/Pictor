@@ -24,7 +24,7 @@
  *   sRGB -> linear:   C<=0.04045   ? C/12.92  : ((C+0.055)/1.055)^2.4
  */
 
-namespace pictor::infra
+namespace infra
 {
 
 namespace detail
@@ -47,7 +47,7 @@ namespace detail
     }
     return 0;
 }
-} // namespace detail
+} // namespace impl
 
 struct Color3D;
 struct Color4D;
@@ -1222,4 +1222,4 @@ inline constexpr LinearColor4D LinearColor3D::withAlpha(float Alpha) const noexc
     return LinearColor4D {*this, Alpha};
 }
 
-} // namespace pictor::infra
+} // namespace infra

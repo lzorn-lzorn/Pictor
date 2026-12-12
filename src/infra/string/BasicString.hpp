@@ -54,10 +54,10 @@
 
 // 大端平台不支持末字节判别技巧
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
-#  error "pictor::infra::BasicString: 24 字节三态布局仅支持小端平台(大端需退化布局)"
+#  error "infra::BasicString: 24 字节三态布局仅支持小端平台(大端需退化布局)"
 #endif
 
-namespace pictor::infra{
+namespace infra{
 namespace impl{
 constexpr std::size_t BlockAlignment = 64; // 整块对齐: COW 控制块指针低 6 位恒 0
 
@@ -400,15 +400,18 @@ private:
                 std::memcpy(&InnerStorage, &NewRep, sizeof(InnerStorage));
                 return true;
             }
-            // 堆拷贝分离: 新 COW 块(计数 1), 沿用源块分配器
-            CharType *NewData = allocateHeap(Control->Capacity, getHeapOpsOf(), IsNoThrow);
+            // 堆拷贝分离: 新 COW 块(计数 1), 沿用源块分配器.
+            // 容量必须在 releaseCowRef 之前保存: 释放引用后控制块可能被并发
+            // 销毁(另一线程同时分离), 事后解引用 Control 即 use-after-free.
+            const size_type OldCapacity = Control->Capacity;
+            CharType *NewData = allocateHeap(OldCapacity, getHeapOpsOf(), IsNoThrow);
             if (!NewData) {
                 return false;
             }
             std::char_traits<CharType>::copy(NewData, InnerStorage.Cow.Data, CurrentSize);
             NewData[CurrentSize] = CharType(0);
             releaseCowRef();
-            installHeapRep(NewData, CurrentSize, Control->Capacity);
+            installHeapRep(NewData, CurrentSize, OldCapacity);
             return true;
         }
     }
@@ -461,13 +464,27 @@ private:
         return growTo(NewCap, Ops, IsNoThrow) != nullptr;
     }
 
+    // 长度加法防回绕: OldSize + Added 必须落在 maxSize() 内, 否则按分配失败
+    // 路径处理 —— 绝不带着回绕后的小值继续写入(容量检查会被骗过).
+    [[nodiscard]] static size_type checkedNewSize(size_type OldSize, size_type Added) {
+        if (Added > impl::MaxHeapCapacity - OldSize) {
+            reportAllocFailure(); // 现有失败语义: 默认打印并终止
+            throwLengthErrorException("BasicString: 请求长度超过 maxSize()"); // 钩子返回后的兜底
+        }
+        return OldSize + Added;
+    }
+
     CharType *ensureWritableCapacity(size_type Needed) {
         detach();
         if (Needed > getCapacity()) {
             const AllocatorOps Ops = mode() == impl::EStringMode::SSO
                                          ? defaultAllocatorOps()
                                          : getHeapOpsOf();
-            growTo(Needed, Ops, false);
+            if (!growTo(Needed, Ops, false)) {
+                // growTo → allocateHeap 已调用 reportAllocFailure(默认终止);
+                // 自定义钩子返回后以异常终止该次写入, 绝不返回旧缓冲.
+                throwBadAllocException();
+            }
         }
         return getMutableDataPtr();
     }
@@ -792,10 +809,11 @@ public:
             return append(Tmp.data(), Tmp.size());
         }
         const size_type OldSize = getSizeOf();
-        CharType *P             = ensureWritableCapacity(OldSize + Count);
+        const size_type NewSize = checkedNewSize(OldSize, Count);
+        CharType *P             = ensureWritableCapacity(NewSize);
         std::char_traits<CharType>::copy(P + OldSize, Data, Count);
-        setSize(OldSize + Count);
-        P[OldSize + Count] = CharType(0);
+        setSize(NewSize);
+        P[NewSize] = CharType(0);
         return *this;
     }
 
@@ -822,10 +840,11 @@ public:
             return *this;
         }
         const size_type OldSize = getSizeOf();
-        CharType *P             = ensureWritableCapacity(OldSize + Count);
+        const size_type NewSize = checkedNewSize(OldSize, Count);
+        CharType *P             = ensureWritableCapacity(NewSize);
         std::char_traits<CharType>::assign(P + OldSize, Count, C);
-        setSize(OldSize + Count);
-        P[OldSize + Count] = CharType(0);
+        setSize(NewSize);
+        P[NewSize] = CharType(0);
         return *this;
     }
 
@@ -838,12 +857,28 @@ public:
      * @brief 一次计算总长、一次分配、顺序写入(避免链式 + 的中间临时)
      * @param First 首个片段
      * @param ViewList 其余片段; 全部可隐式转为 view_type(视图/字符串/字面量)
-     * @note 片段可来自本串(内部已防护自引用)
+     * @note 片段可来自本串: 自引用时先把全部片段从【当前仍有效】的源缓冲
+     *       拷入新块再一次性安装, 绝不逐项追加(逐项在扩容后引用已释放的旧块).
      */
     template<typename... Views>
     BasicString &appendAll(view_type First, Views &&... ViewList) {
         const view_type Arr[] = {First, view_type(static_cast<Views &&>(ViewList))...};
-        bool SelfAlias        = false;
+        // ① 累计总长(逐段防回绕)
+        size_type Total = 0;
+        for (const view_type &V : Arr) {
+            if (V.size() > impl::MaxHeapCapacity - Total) {
+                reportAllocFailure(); // 现有失败语义: 默认打印并终止
+                throwLengthErrorException("BasicString::appendAll: 片段总长超过 maxSize()");
+            }
+            Total += V.size();
+        }
+        const size_type OldSize = getSizeOf();
+        const size_type NewSize = checkedNewSize(OldSize, Total);
+        if (Total == 0) {
+            return *this;
+        }
+        // ② 自引用判定
+        bool SelfAlias = false;
         for (const view_type &V : Arr) {
             if (overlapsSelf(V.data(), V.size())) {
                 SelfAlias = true;
@@ -851,18 +886,29 @@ public:
             }
         }
         if (SelfAlias) {
-            for (const view_type &V : Arr) {
-                append(V);
+            // 先全量拷贝再安装: 源缓冲(堆或 SSO)在安装前保持有效, 拷贝期间
+            // 绝不被修改; 旧 rep 最后由 destroy() 按所有权语义释放(COW 共享仅减引用).
+            const AllocatorOps Ops = mode() == impl::EStringMode::SSO
+                                         ? defaultAllocatorOps()
+                                         : getHeapOpsOf();
+            CharType *NewData = allocateHeap(NewSize, Ops, false);
+            if (!NewData) {
+                throwBadAllocException(); // allocateHeap 已走 reportAllocFailure; 钩子返回后兜底
             }
+            std::char_traits<CharType>::copy(NewData, getDataPtr(), OldSize); // 原有内容
+            size_type Offset = OldSize;
+            for (const view_type &V : Arr) {
+                std::char_traits<CharType>::copy(NewData + Offset, V.data(), V.size());
+                Offset += V.size();
+            }
+            NewData[Offset] = CharType(0);
+            destroy();
+            installHeapRep(NewData, Offset, NewSize);
             return *this;
         }
-        size_type Total = 0;
-        for (const view_type &V : Arr) {
-            Total += V.size();
-        }
-        const size_type OldSize = getSizeOf();
-        CharType *P             = ensureWritableCapacity(OldSize + Total);
-        size_type Offset        = OldSize;
+        // ③ 常规路径: 一次性扩容 + 顺序写入
+        CharType *P      = ensureWritableCapacity(NewSize);
+        size_type Offset = OldSize;
         for (const view_type &V : Arr) {
             std::char_traits<CharType>::copy(P + Offset, V.data(), V.size());
             Offset += V.size();
@@ -898,11 +944,12 @@ public:
             return insert(Pos, Tmp.view());
         }
         const size_type OldSize = getSizeOf();
-        CharType *P             = ensureWritableCapacity(OldSize + View.size());
+        const size_type NewSize = checkedNewSize(OldSize, View.size());
+        CharType *P             = ensureWritableCapacity(NewSize);
         std::char_traits<CharType>::move(P + Pos + View.size(), P + Pos, OldSize - Pos);
         std::char_traits<CharType>::copy(P + Pos, View.data(), View.size());
-        setSize(OldSize + View.size());
-        P[OldSize + View.size()] = CharType(0);
+        setSize(NewSize);
+        P[NewSize] = CharType(0);
         return *this;
     }
 
@@ -912,11 +959,12 @@ public:
             throwOutOfRangeException("BasicString::insert: 位置越界");
         }
         const size_type OldSize = getSizeOf();
-        CharType *P             = ensureWritableCapacity(OldSize + Count);
+        const size_type NewSize = checkedNewSize(OldSize, Count);
+        CharType *P             = ensureWritableCapacity(NewSize);
         std::char_traits<CharType>::move(P + Pos + Count, P + Pos, OldSize - Pos);
         std::char_traits<CharType>::assign(P + Pos, Count, C);
-        setSize(OldSize + Count);
-        P[OldSize + Count] = CharType(0);
+        setSize(NewSize);
+        P[NewSize] = CharType(0);
         return *this;
     }
 
@@ -957,7 +1005,7 @@ public:
             return replace(Pos, ReplaceCount, Tmp.view());
         }
         const size_type OldSize = getSizeOf();
-        const size_type NewSize = OldSize - ReplaceCount + View.size();
+        const size_type NewSize = checkedNewSize(OldSize - ReplaceCount, View.size());
         CharType *P             = ensureWritableCapacity(NewSize);
         if (View.size() != ReplaceCount) {
             std::char_traits<CharType>::move(P + Pos + View.size(),
@@ -1040,7 +1088,11 @@ public:
      * @note 唯一所有权策略下为空操作; 跨线程共享时先 detach 再写是安全用法
      */
     void detach() {
-        detachImpl(false);
+        if (!detachImpl(false)) {
+            // detachImpl 内 allocateHeap 已走 reportAllocFailure(默认终止);
+            // 自定义钩子返回后以异常兜底, 绝不带着共享缓冲继续写.
+            throwBadAllocException();
+        }
     }
 
     /** @return 是否与其他实例共享底层缓冲(仅 COW 策略有意义) */
@@ -1207,6 +1259,6 @@ inline void swap(BasicString<CharType, CowPolicy, SsoPolicy> &L,
 using String   = BasicString<char>;
 using String16 = BasicString<char16_t>;
 using String32 = BasicString<char32_t>;
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_BASICSTRING_HPP

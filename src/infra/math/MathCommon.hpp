@@ -6,7 +6,7 @@
 #include <limits>
 #include <numbers>
 
-namespace pictor::infra
+namespace infra
 {
 
 /**
@@ -47,7 +47,9 @@ inline constexpr float NaN = std::numeric_limits<float>::quiet_NaN();
  * @param Right 右操作数
  * @param Tolerance 容差; 默认 Tiny; 判据为 |Left-Right| <= Tolerance * max(|Left|, |Right|, 1)
  * @return 近似相等返回 true, 否则 false
- * @note 采用相对+绝对混合判据: 大数值按相对误差, 接近零的数值按绝对误差(Tolerance)
+ * @note 采用相对+绝对混合判据: 大数值按相对误差, 接近零的数值按绝对误差(Tolerance)。
+ *       非有限策略: ±∞ / NaN 一律不近似相等 —— isNearlyZero(+∞) 为 false
+ *       (否则 ∞-0=∞ 与 Tiny*∞=∞ 会让无穷误判为零, ∞-∞=NaN 的语义也不可预测).
  */
 template <std::floating_point Number>
 [[nodiscard]] constexpr bool isNearlyEqual(
@@ -55,6 +57,9 @@ template <std::floating_point Number>
     Number Right,
     Number Tolerance = static_cast<Number>(Tiny)) noexcept
 {
+    if (!std::isfinite(Left) || !std::isfinite(Right)) {
+        return false;
+    }
     Number const Difference = std::abs(Left - Right);
     Number const Scale = std::max({std::abs(Left), std::abs(Right), Number{1}});
     return Difference <= Tolerance * Scale;
@@ -75,4 +80,4 @@ template <std::floating_point Number>
     return isNearlyEqual(Value, Number{}, Tolerance);
 }
 
-} // namespace pictor::infra
+} // namespace infra

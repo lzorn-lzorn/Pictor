@@ -23,16 +23,16 @@
 #include <mutex>
 #include <new>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 
 ScratchThreadState &scratchTls() noexcept {
     static thread_local ScratchThreadState State{};
     return State;
 }
 
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
-namespace pictor::infra{
+namespace infra{
 
 using impl::PageSpan;
 using impl::ScratchFrame;
@@ -314,7 +314,7 @@ void *ScratchAllocator::allocate(const size_t Size, const size_t Alignment) {
     if (Size == 0) {
         throwBadAllocException();
     }
-    if (!isPowerOfTwo(Alignment) || Alignment > ::MaxSupportedAlignment) {
+    if (!isPowerOfTwo(Alignment) || Alignment > impl::MaxSupportedAlignment) {
         throwBadAllocException();
     }
 
@@ -493,4 +493,4 @@ ScratchStats ScratchAllocator::getStats() noexcept {
     return Stats;
 }
 
-} // namespace pictor::infra
+} // namespace infra

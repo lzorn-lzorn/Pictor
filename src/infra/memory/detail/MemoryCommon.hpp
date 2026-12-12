@@ -96,6 +96,11 @@
 #endif
 
 
+// ============================================================================
+// 编译期开关与基础常量(内部实现): 由 CMake 经编译器宏导入, 供 infra::impl
+// 内部各 TU 以非限定名引用; 公开头如需使用请经 infra::impl 限定.
+// ============================================================================
+namespace infra::impl {
 inline constexpr bool MemoryCompileEnableDebugGuards            = INFRA_MEM_ENABLE_DEBUG_GUARDS != 0;
 inline constexpr bool MemoryCompileEnableUseAfterFreeDetection  = INFRA_MEM_ENABLE_UAF_DETECTION != 0;
 inline constexpr bool MemoryCompileCaptureStack                 = INFRA_MEM_CAPTURE_STACK != 0;
@@ -117,8 +122,14 @@ inline constexpr uint16_t InvalidSizeClass  = std::numeric_limits<uint16_t>::max
 // "请求尺寸 + 对齐" 的地址空间并整体提交(1GB 对齐 → 1GB+ commit, Windows
 // 直接失败), 因此超出上限的请求按 value_too_large 拒绝.
 inline constexpr size_t MaxSupportedAlignment = 1024 * 1024;
+} // namespace infra::impl
 
-namespace pictor::infra{
+// ============================================================================
+// 命名空间约定: 本文件是 detail/ 实现头, 内部实现符号一律位于 infra::impl;
+// 仅公共 API(被公开门面 MemoryAllocator.hpp / 引擎直接引用的类型)保留在
+// infra —— 见各块的注释说明例外原因.
+// ============================================================================
+namespace infra::impl{
 inline constexpr uint64_t SmallRegionReserveBytes            = 64 * 1024 * 1024;
 inline constexpr uint64_t PageAllocatorMaxShardCount         = 64; // 页分配器分片上限
 inline constexpr size_t   PageAllocatorMinShardCount         = 8; // 页分配器分片最小值
@@ -127,6 +138,9 @@ inline constexpr size_t   PageAllocatorShardScale            = 2; // 页分配�
 inline constexpr size_t   PageAllocatorDecommitMinBytes      = 256u * 1024u; // decommit 的最小阈值字节.
 inline constexpr size_t   PageAllocatorDecommitRegionDivisor = 128; // decommit 动态阈值分母：SmallRegionReserveBytes / 128.
 inline constexpr size_t   PageAllocatorDecommitMinPages      = 64; // decommit 的最小页数阈值.
+} // namespace infra::impl
+
+namespace infra { // ---- 公共 API(公开门面 / 引擎直接引用) ----
 
 /**
  * @brief 页级 guard page 模式(需编译开关 INFRA_MEM_ENABLE_GUARD_PAGES).
@@ -170,6 +184,9 @@ struct AllocatorConfig {
     size_t   MetadataObserverBudgetBytes = impl::MetadataBudgetDefaultObserverBudgetBytes;
     bool     MetadataBudgetEnforced      = true; // false = AccountingOnly(行为与旧版一致)
 };
+} // namespace infra
+
+namespace infra::impl { // ---- 内部实现 ----
 
 // @note: prefetch 在真正访问某块内存之前, 提前告诉 CPU 把对应缓存行加载到缓存中, 以减少后续读/写时的 cache miss 延迟
 inline void prefetchRead(const void* Ptr) noexcept {
@@ -358,6 +375,9 @@ enum class AllocationStage : uint16_t {
     Free       = 7,
     Destroy    = 8,
 };
+} // namespace infra::impl
+
+namespace infra { // ---- 公共 API(事件/描述符/预热) ----
 
 enum class MemoryEventType : uint8_t {
     Allocate,
@@ -434,6 +454,9 @@ struct AllocatorWarmupResult {
     size_t DedicatedWarmed = 0; // 预热 dedicated 路径的 region 次数.
     size_t BytesWarmed     = 0; // 预创建 span 的总字节数.
 };
+} // namespace infra
+
+namespace infra::impl { // ---- 内部实现(管线布局/上下文) ----
 
 struct AllocationLayout {
     size_t RequestedSize      = 0;
@@ -513,6 +536,9 @@ struct DebugHeader {
     //     被篡改(随机 canary 编译开启时有效, 否则恒 0).
     std::uint64_t Canary             = 0;
 };
+} // namespace infra::impl
+
+namespace infra::impl { // ---- 内部实现: SecurityContext(H2 随机盐) ----
 
 // ---- 随机盐安全上下文(H2) ----
 // 每进程一份 64-bit 随机盐: 守卫 canary / 投毒字节 / 空闲块 next 指针编码
@@ -569,12 +595,18 @@ private:
         return Seed | 1u; // 防零盐
     }
 };
+} // namespace infra::impl
+
+namespace infra::impl { // ---- 内部实现(管线概念/观察者支撑) ----
 
 template<typename Stage>
 concept CAllocationStage = requires(AllocationContext &Context) {
     { Stage::allocate(Context) } -> std::same_as<void>;
     { Stage::deallocate(Context) } -> std::same_as<void>;
 };
+} // namespace infra::impl
+
+namespace infra { // ---- 公共 API(事件与观测) ----
 
 struct MemoryEvent {
     MemoryEventType          Type         = MemoryEventType::Allocate;
@@ -589,7 +621,7 @@ struct MemoryEvent {
     bool                     FromThreadCache = false;
     bool                     FromCentralPool = false;
     bool                     FromOS          = false;
-    const AllocationContext* Context         = nullptr;
+    const impl::AllocationContext* Context  = nullptr;
 };
 
 /**
@@ -676,6 +708,9 @@ template<typename Ty>
 concept CMemoryObserver = requires(Ty &Observer, const MemoryEvent &Event) {
     { Observer.onMemoryEvent(Event) } -> std::same_as<void>;
 };
+} // namespace infra
+
+namespace infra::impl { // ---- 内部实现(观察者条目/监控隔离分配器) ----
 
 struct ObserverEntry {
     void* Object = nullptr;
@@ -740,6 +775,9 @@ public:
         return false;
     }
 };
+} // namespace infra::impl
+
+namespace infra { // ---- 公共 API(事件总线, 公开门面 getEventBus 返回) ----
 
 class MemoryEventBus {
 public:
@@ -750,11 +788,11 @@ public:
 
     template<CMemoryObserver ObserverType>
     void bind(ObserverType &Observer) {
-        EventEmitScope EmitScope;
+        impl::EventEmitScope EmitScope;
         // P2: 快照与条目改经 ObserverAllocator(监控隔离) —— 绑定期的少量
         // 分配不再走系统 new; 分配期间由 EventEmitScope + ObserverAllocator
         // 双重护栏抑制事件发射, 与 emit 的锁无自死锁可能.
-        auto Entry = std::allocate_shared<ObserverEntry>(EntryAllocator{});
+        auto Entry = std::allocate_shared<impl::ObserverEntry>(EntryAllocator{});
         Entry->Object   = &Observer;
         Entry->Callback = [](void* object, const MemoryEvent &event) {
             static_cast<ObserverType *>(object)->onMemoryEvent(event);
@@ -785,8 +823,8 @@ public:
     /** @brief 停止新回调；返回 false 时仍有在途调用，必须保留对象并在回调外再次解绑。 */
     template<CMemoryObserver ObserverType>
     [[nodiscard]] bool unbind(ObserverType &Observer) {
-        const bool InCallback = MemoryEventEmitDepth != 0;
-        EventEmitScope EmitScope;
+        const bool InCallback = impl::MemoryEventEmitDepth != 0;
+        impl::EventEmitScope EmitScope;
         std::unique_lock Lock(SnapshotMutex);
         if (!Snapshot) return true;
         for (auto Entry : *Snapshot) {
@@ -818,13 +856,13 @@ public:
      *       永远不会因观察者而展开.本函数 noexcept.
      */
     void emit(const MemoryEvent &Event) const noexcept {
-        if (MemoryEventEmitDepth != 0 || !hasObservers()) {
+        if (impl::MemoryEventEmitDepth != 0 || !hasObservers()) {
             return;
         }
 
         // 发射期间重入防护: 观察者回调内的分配/释放不再级联广播
         // (嵌套事件被引擎管线跳过), 杜绝观察者自递归与潜在死锁.
-        EventEmitScope Scope;
+        impl::EventEmitScope Scope;
 
         // @note: libc++ 22 等工具链未实现 std::atomic<std::shared_ptr>
         //        (C++20 P0718), 改用短互斥保护的快照复制; 仅在存在观察者时
@@ -863,9 +901,9 @@ public:
     }
 
 private:
-    using EntryAllocator   = ObserverAllocator<ObserverEntry, impl::EMetadataCategory::EventBus>;
-    using EntriesAllocator = ObserverAllocator<std::shared_ptr<ObserverEntry>, impl::EMetadataCategory::EventBus>;
-    using Entries          = std::vector<std::shared_ptr<ObserverEntry>, EntriesAllocator>;
+    using EntryAllocator   = impl::ObserverAllocator<impl::ObserverEntry, impl::EMetadataCategory::EventBus>;
+    using EntriesAllocator = impl::ObserverAllocator<std::shared_ptr<impl::ObserverEntry>, impl::EMetadataCategory::EventBus>;
+    using Entries          = std::vector<std::shared_ptr<impl::ObserverEntry>, EntriesAllocator>;
     mutable std::condition_variable Drained;
     mutable std::mutex                                               SnapshotMutex;
     std::shared_ptr<const Entries>                                   Snapshot;

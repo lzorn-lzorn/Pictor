@@ -2,7 +2,9 @@
 #define PICTOR_BASIC_HPP
 
 #include <atomic>
+#include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <new>
 
 #if (defined(_M_IX86) || defined(_M_X64) || defined(__i386__) || defined(__x86_64__))
@@ -11,14 +13,25 @@
 #  include <arm_acle.h> // __yield
 #endif
 
-namespace pictor::infra{
-
-[[nodiscard]] constexpr size_t alignup(size_t Value, size_t Alignment) noexcept {
-    return (Value + Alignment - 1) & ~(Alignment - 1);
-}
+namespace infra{
 
 [[nodiscard]] constexpr bool isPowerOfTwo(size_t Value) noexcept {
     return (Value != 0 && (Value & (Value - 1)) == 0);
+}
+
+/**
+ * @brief 向上对齐到 Alignment 的倍数.
+ * @pre 前置条件(契约, 调用方保证):
+ *       ① Alignment 非零且为 2 的幂;
+ *       ② Value + Alignment - 1 不得回绕(加法可表示).
+ *      不满足时行为未定义; debug 构建以断言在非 constexpr 路径拦截 ①/②.
+ */
+[[nodiscard]] constexpr size_t alignup(size_t Value, size_t Alignment) noexcept {
+    if (!std::is_constant_evaluated()) {
+        assert(isPowerOfTwo(Alignment));
+        assert(Value <= SIZE_MAX - (Alignment - 1));
+    }
+    return (Value + Alignment - 1) & ~(Alignment - 1);
 }
 
 #ifdef __cpp_lib_hardware_interference_size

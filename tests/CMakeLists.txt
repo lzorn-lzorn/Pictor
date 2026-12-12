@@ -18,6 +18,7 @@
 #   functions/              infra::Optional 测试
 #   memory/                 AllocatorFacade 内存分配器测试
 #   serde/                  Ini / SerdeEngine 测试（依赖 tests/config.ini）
+#   string/                 StringSplit 测试（通用 Delimiter 切分族）
 #   benchmark/              性能基准：哈希表 vs std::unordered_map，红黑树 vs std::set
 
 add_executable(InfraTests
@@ -37,6 +38,7 @@ add_executable(InfraTests
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     event/EventBusTests.cpp
+    string/StringSplitTests.cpp
     benchmark/BenchmarkMain.cpp
     benchmark/HashTableBenchmark.cpp
     benchmark/RBTreeBenchmark.cpp

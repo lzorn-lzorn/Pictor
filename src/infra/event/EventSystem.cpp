@@ -6,7 +6,7 @@
 
 #include <cassert>
 
-namespace pictor::infra {
+namespace infra {
 
 namespace {
 
@@ -101,4 +101,4 @@ bool EventSystem::unregisterThreadSafeEventBus(std::string_view BusName) noexcep
     return unregister(getThreadBuses(), BusName, mutex());
 }
 
-} // namespace pictor::infra
+} // namespace infra

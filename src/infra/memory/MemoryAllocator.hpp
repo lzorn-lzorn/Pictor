@@ -1,7 +1,7 @@
 //
 // MemoryAllocator.hpp — 内存分配器外部统一入口 (AllocatorFacade)
 //
-// 本头文件是外部系统使用 pictor::infra 内存分配器的唯一推荐入口:
+// 本头文件是外部系统使用 infra 内存分配器的唯一推荐入口:
 //   * AllocatorFacade   — 统一静态门面: 分配/释放(生命周期变体)、realloc、
 //                         帧号、预热、统计、观测器绑定;
 //   * 内部系统封装        — VirtualMemory(reserve/commit/decommit/release)、
@@ -11,7 +11,7 @@
 //   * EngineAllocator   — STL 容器分配器适配器;
 //   * EngineMemoryResource — std::pmr::memory_resource 适配器.
 //
-// 引擎管线等内部实现位于 infra/memory/detail/ (本目录外部唯一公开头文件
+// 引擎管线等内部实现位于 infra/memory/impl/ (本目录外部唯一公开头文件
 // 即为本文件 MemoryAllocator.hpp)。
 //
 
@@ -32,7 +32,7 @@
 #include <infra/memory/detail/MemoryAllocEngine.hpp>
 #include <infra/memory/detail/MemoryVisibility.hpp>
 
-namespace pictor::infra{
+namespace infra{
 
 /**
  * @brief 统一分配器门面：对外暴露的静态分配/释放入口, 并封装各内部系统.
@@ -266,7 +266,7 @@ public:
             NewSize <= impl::MaxSmallAllocation) {
             const std::uint16_t OldClass = impl::MemoryAllocatorEngine::callerClassIndexFor({OldSize, Alignment});
             const std::uint16_t NewClass = impl::MemoryAllocatorEngine::callerClassIndexFor({NewSize, Alignment});
-            if (OldClass != InvalidSizeClass && OldClass == NewClass && !getEventBus().hasObservers()) {
+            if (OldClass != impl::InvalidSizeClass && OldClass == NewClass && !getEventBus().hasObservers()) {
                 // 同步调试守卫头中的请求尺寸与后置守卫(守卫关闭时为空操作):
                 // 否则后续按 NewSize 释放会误报 GuardCorruption / UAF.
                 if (impl::MemoryAllocatorEngine::self().notifyInPlaceRealloc(Ptr, NewSize)) {
@@ -682,7 +682,7 @@ public:
      *     - void
      */
     static void trackMemoryEvent(MemoryEvent const& Event) {
-        MemoryTracker::global().onMemoryEvent(Event);
+        impl::MemoryTracker::global().onMemoryEvent(Event);
     }
 
     /**
@@ -693,7 +693,7 @@ public:
      *     - bool  报告成功写入时为 true.
      */
     [[nodiscard]] static bool flushMemoryTrackerReport(std::filesystem::path const& Path) {
-        return MemoryTracker::global().flushToFile(Path);
+        return impl::MemoryTracker::global().flushToFile(Path);
     }
 
     /**
@@ -703,7 +703,7 @@ public:
      * @return
      *     - void
      */
-    static void bindMemoryStatisticsObserver(MemoryStatisticsObserver &Observer) {
+    static void bindMemoryStatisticsObserver(impl::MemoryStatisticsObserver &Observer) {
         bindObserver(Observer);
     }
 
@@ -714,7 +714,7 @@ public:
      * @return
      *     - void
      */
-    static void bindLeakDetectorObserver(MemoryLeakDetectorObserver &Observer) {
+    static void bindLeakDetectorObserver(impl::MemoryLeakDetectorObserver &Observer) {
         bindObserver(Observer);
     }
 };
@@ -808,6 +808,6 @@ protected:
         return typeid(other) == typeid(EngineMemoryResource);
     }
 };
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_MEMORYALLOCATOR_HPP

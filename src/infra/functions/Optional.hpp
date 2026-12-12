@@ -1,9 +1,9 @@
 //
-// Optional.hpp — pictor::infra::Optional：C++23 std::optional 的完整等价实现
+// Optional.hpp — infra::Optional：C++23 std::optional 的完整等价实现
 //
 // 本文件完全自包含（仅依赖标准库头文件），可单独 #include 使用，无需任何
-// 项目内其他头文件。pictor::infra 其余代码统一使用 std::optional；本头文件保留
-// pictor::infra::Optional / nullopt / make_optional 等作为可独立使用的等价实现。
+// 项目内其他头文件。infra 其余代码统一使用 std::optional；本头文件保留
+// infra::Optional / nullopt / make_optional 等作为可独立使用的等价实现。
 //
 // API 与 C++23 标准 std::optional 完全一致 —— 类型成员、构造/赋值/观测、
 // 单子操作(transform / and_then / or_else)、全套比较运算符、swap、
@@ -33,7 +33,7 @@
 #  define INFRA_OPTIONAL_HAS_EXCEPTIONS 0
 #endif
 
-namespace pictor::infra {
+namespace infra {
 
 // --------------------------------------------------------------------------
 // nullopt_t / nullopt —— 空值标记(与 std::nullopt_t 同构: 显式私有标记构造,
@@ -134,13 +134,13 @@ struct OptionalStorage<Ty, true> {
 template <typename Ty>
 class Optional : private impl::OptionalStorage<Ty> {
     static_assert(!std::is_same_v<std::remove_cv_t<Ty>, nullopt_t>,
-                  "pictor::infra::Optional: 不能包装 nullopt_t");
+                  "infra::Optional: 不能包装 nullopt_t");
     static_assert(!std::is_same_v<std::remove_cv_t<Ty>, in_place_t>,
-                  "pictor::infra::Optional: 不能包装 in_place_t");
+                  "infra::Optional: 不能包装 in_place_t");
     static_assert(!std::is_reference_v<Ty>,
-                  "pictor::infra::Optional: 不支持引用类型");
+                  "infra::Optional: 不支持引用类型");
     static_assert(!std::is_array_v<Ty>,
-                  "pictor::infra::Optional: 不支持数组类型");
+                  "infra::Optional: 不支持数组类型");
 
 public:
     using value_type = Ty;
@@ -153,8 +153,9 @@ public:
     constexpr Optional(nullopt_t) noexcept
         : impl::OptionalStorage<Ty>() {}
 
-    // (3) 拷贝构造
+    // (3) 拷贝构造(与标准一致: 仅当 Ty 可拷贝构造时参与重载)
     constexpr Optional(const Optional &Other)
+        requires std::copy_constructible<Ty>
         : impl::OptionalStorage<Ty>() {
         if (Other.HasValue) {
             construct(*Other);
@@ -505,9 +506,11 @@ public:
     }
 
 private:
-    // 原位构造 T(直接作用于存储 union 的地址, 语义同 std::construct_at)
+    // 原位构造 T(直接作用于存储 union 的地址, 语义同 std::construct_at).
+    // constexpr: std::construct_at 自 C++20 起为 constexpr, 使值构造路径可在
+    // 常量求值中使用(与 std::optional 的 constexpr 值构造对齐).
     template <typename... Args>
-    void construct(Args &&...Arguments) {
+    constexpr void construct(Args &&...Arguments) {
         std::construct_at(std::addressof(this->Value),
                           std::forward<Args>(Arguments)...);
     }
@@ -702,7 +705,7 @@ using optional = Optional<Ty>;
 template <typename Ty>
 Optional(Ty) -> Optional<Ty>;
 
-} // namespace pictor::infra
+} // namespace infra
 
 // ========================================================================== //
 // std::hash 特化(与 C++17 标准一致: 空值哈希为固定值 0)                         //
@@ -710,9 +713,9 @@ Optional(Ty) -> Optional<Ty>;
 namespace std {
 
 template <typename Ty>
-struct hash<pictor::infra::Optional<Ty> > {
+struct hash<infra::Optional<Ty> > {
     using result_type = size_t;
-    using argument_type = pictor::infra::Optional<Ty>;
+    using argument_type = infra::Optional<Ty>;
 
     result_type operator()(const argument_type &Value) const
         noexcept(noexcept(std::hash<std::remove_const_t<Ty> >()(

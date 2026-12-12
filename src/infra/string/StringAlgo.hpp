@@ -7,7 +7,7 @@
 
 /**
  * @file StringAlgo.hpp
- * @brief 字符串算法层(pictor::infra::string): 对标 Python str 的语义, 返回形态对齐 C++ 零拷贝哲学。
+ * @brief 字符串算法层(infra::string): 对标 Python str 的语义, 返回形态对齐 C++ 零拷贝哲学。
  *
  * 三铁律:
  *  ① 输入: 任意可退化为 StringView 的类型(视图/字符串/定长串/字面量);
@@ -34,9 +34,17 @@
 
 #include <infra/string/BasicString.hpp>
 #include <infra/string/StringView.hpp>
+#include <infra/string/Unicode.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace pictor::infra{
+namespace infra{
+
+// 前向声明: CharTypeOf 对 FixedString 的特化需要其声明, 使本头可独立包含、
+// 不再依赖 String.hpp 的包含顺序(完整定义见 infra/string/FixedString.hpp;
+// 此处刻意不重复默认模板实参, 避免与完整定义冲突).
+template<std::size_t N, typename CharType>
+class FixedString;
+
 namespace string{
 // ---------------------------------------------------------------------------
 // 码点计数(内部: 变长编码必须逐码点扫描, O(n))
@@ -233,9 +241,20 @@ inline BasicStringView<CharType> stripLeft(BasicStringView<CharType> View) {
 /** @brief 去除右端 Unicode 空白(零分配) */
 template<typename CharType>
 inline BasicStringView<CharType> stripRight(BasicStringView<CharType> View) {
-    const BasicStringView<CharType> Stripped =
-        impl::stripWith(View, CharSetMatcher<CharType>::whitespace());
-    return View.subview(0, Stripped.data() - View.data() + Stripped.size());
+    // 独立右端修剪: 全空白输入时 End 收缩到 0 → 返回空视图.
+    // (此前复用 stripWith: 全空白时其结果为 Data+N 的零长视图,
+    //  subview(0, N + 0) 会把原串整体退回, 违背空串语义.)
+    const CharType *Data = View.data();
+    std::size_t End      = View.size();
+    while (End > 0) {
+        const CharType *P        = unicode::Advance<CharType>::prev(Data, Data + End);
+        const char32_t CodePoint = unicode::Decoder<CharType>::decode(P, nullptr);
+        if (!CharSetMatcher<CharType>::whitespace().matches(CodePoint)) {
+            break;
+        }
+        End = static_cast<std::size_t>(P - Data);
+    }
+    return View.subview(0, End);
 }
 
 /**
@@ -1522,6 +1541,6 @@ inline int compareCaseInsensitive(BasicStringView<CharType> L, BasicStringView<C
     return 0;
 }
 } // namespace string
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_STRINGALGO_HPP

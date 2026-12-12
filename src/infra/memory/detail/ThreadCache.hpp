@@ -13,7 +13,7 @@
 #include <infra/memory/detail/FreeList.hpp>
 #include <infra/memory/detail/MetadataBudget.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 inline constexpr size_t   ThreadCacheMinBytesPerClass       = 256; // 每个 size-class 的最小预算字节数，避免小类被饿死.
 inline constexpr size_t   ThreadCacheMinObjectsPerClass     = 8;   // 每个 size-class 的最小对象数.
 inline constexpr uint16_t ThreadCacheSpillMinCount          = 2;   // spill 到 deferred 的最小批量.
@@ -35,7 +35,7 @@ inline constexpr uint16_t ThreadCacheTrimHotPathMaxBatches          = 4;
 
 // 线程私有的次级溢出缓冲：freelist 超预算时先 spill 到这里，
 // 避免每次溢出都直接打中央池锁. 类型即无计数的 IntrusiveBlockStack
-// (using DeferredFreeList = IntrusiveBlockStack, 见 detail/FreeList.hpp).
+// (using DeferredFreeList = IntrusiveBlockStack, 见 impl/FreeList.hpp).
 
 struct ThreadCacheAllocation {
     void* Block       = nullptr;
@@ -350,7 +350,7 @@ inline SpinLock &ThreadCacheRegistry::recycleLock() noexcept {
     static SpinLock* Lock = new (Storage) SpinLock();
     return *Lock;
 }
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
 
 #endif //INFRA_THREADCACHE_H

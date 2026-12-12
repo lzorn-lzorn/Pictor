@@ -27,15 +27,15 @@
 #include <infra/memory/detail/MemoryCommon.hpp>
 
 #if INFRA_MEM_ENABLE_INTERNAL_BENCH_TIMING
-#   define INFRA_MEM_BENCH_SCOPE(PointValue) ::pictor::infra::impl::MemoryBenchScope CoreMemBenchScope_##__LINE__(PointValue)
+#   define INFRA_MEM_BENCH_SCOPE(PointValue) ::infra::impl::MemoryBenchScope CoreMemBenchScope_##__LINE__(PointValue)
 #   define INFRA_MEM_BENCH_SCOPE_SC(PointValue, SizeClassValue) \
-    ::pictor::infra::impl::MemoryBenchScope CoreMemBenchScope_##__LINE__(PointValue, static_cast<std::uint16_t>(SizeClassValue))
+    ::infra::impl::MemoryBenchScope CoreMemBenchScope_##__LINE__(PointValue, static_cast<std::uint16_t>(SizeClassValue))
 #else
 #   define INFRA_MEM_BENCH_SCOPE(PointValue) ((void)0)
 #   define INFRA_MEM_BENCH_SCOPE_SC(PointValue, SizeClassValue) ((void)0)
 #endif
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 
 inline constexpr size_t MemoryBenchThreadGroupBucketCount    = 64; // 线程分组统计桶数(按线程哈希分桶)
 inline constexpr size_t MemoryBenchSizeClassGroupBucketCount = 64; // size-class 分组统计桶数(覆盖当前 56 个 class 并预留扩展)
@@ -339,6 +339,6 @@ public:
 inline void memoryBenchPrintSummary() noexcept {
 }
 #endif
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
 #endif //PICTOR_MEMORYBENCH_HPP

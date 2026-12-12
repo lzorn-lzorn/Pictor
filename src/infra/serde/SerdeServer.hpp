@@ -25,7 +25,7 @@
 #include <infra/serde/SerdeEngineFactory.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace pictor::infra{
+namespace infra{
 
 // ========================= 序列化的目标文件（文件的抽象） =========================
 class SerdeUnit {
@@ -66,10 +66,19 @@ public:
     }
 
     // 将 SerdeADT 经对应后端引擎写入文件
+    // @notice 原子写: 引擎先序列化到内存, 再写入与目标同目录的临时文件并校验
+    //         流状态, 最后 rename 替换目标 —— 序列化失败 / 写失败 / 落盘失败
+    //         均不破坏旧文件。Append 同样经临时文件(旧内容先复制进临时文件
+    //         再追加), 替换一步完成。
+    // @notice Append 读回语义按后端区分: INI 的多文档拼接按"节合并"可读回;
+    //         JSON / TOML 是单文档读取接口, 不承诺读回多文档拼接(多份完整
+    //         文档首尾相连对单文档解析器不合法)。
     std::expected<void, std::string> save(const SerdeADT &InAdt, ESerdeMode InMode) {
         SerdeEngine *Engine = getEngineFor(Backend);
         if (!Engine)
             return std::unexpected("SerdeUnit::save: no Engine for backend");
+        if (Path.empty())
+            return std::unexpected("SerdeUnit::save: empty path");
 
         std::error_code Ec;
         if (const std::filesystem::path Parent = Path.parent_path(); !Parent.empty()) {
@@ -79,21 +88,63 @@ public:
                                        Parent.string() + ": " + Ec.message());
         }
 
-        // 二进制模式读写：保证 \n 在所有平台上落盘一致（否则 Windows 会写成 CRLF）
-        std::ofstream Ofs(Path,
-                          std::ios::binary | std::ios::out | (InMode == ESerdeMode::Append
-                                                                  ? std::ios::app
-                                                                  : std::ios::trunc));
-        if (!Ofs)
-            return std::unexpected("SerdeUnit::save: cannot open " + Path.string());
-
-        // 引擎侧错误(如格式不支持)在无异常构建下经 throwRuntimeErrorException
-        // 终止; 有异常构建下转换为 expected 返回。
+        // ① 引擎侧先序列化: 失败时目标文件保持原样(旧内容不丢)
+        std::string Text;
         PICTOR_TRY {
-            Ofs << Engine->serialize(InAdt);
+            Text = Engine->serialize(InAdt);
         }
         PICTOR_CATCH (E) {
             return std::unexpected(E.what());
+        }
+
+        // ② Append: 把旧内容读进内存(文件不存在视为空; 读失败报错, 不动目标)
+        std::string Content;
+        if (InMode == ESerdeMode::Append) {
+            std::ifstream Old(Path, std::ios::binary);
+            if (Old) {
+                std::ostringstream Oss;
+                Oss << Old.rdbuf();
+                if (Old.bad())
+                    return std::unexpected("SerdeUnit::save: cannot read existing " + Path.string());
+                Content = Oss.str();
+            }
+        }
+
+        // ③ 写入与目标同目录的临时文件(保证 rename 不跨卷), 全程校验流状态
+        std::filesystem::path Tmp = Path;
+        Tmp += ".tmp";
+        std::ofstream Ofs(Tmp, std::ios::binary | std::ios::out | std::ios::trunc);
+        if (!Ofs) {
+            std::filesystem::remove(Tmp, Ec);
+            return std::unexpected("SerdeUnit::save: cannot open temporary file " + Tmp.string());
+        }
+        Ofs << Content << Text;
+        Ofs.flush();
+        if (!Ofs) {
+            Ofs.close();
+            std::filesystem::remove(Tmp, Ec);
+            return std::unexpected("SerdeUnit::save: write failed for " + Tmp.string());
+        }
+        Ofs.close();
+        if (Ofs.fail()) {
+            std::filesystem::remove(Tmp, Ec);
+            return std::unexpected("SerdeUnit::save: close failed for " + Tmp.string());
+        }
+
+        // ④ 原子替换: 目标存在时 Windows 下 MSVC 的 rename 直接替换
+        //    (MoveFileExW + MOVEFILE_REPLACE_EXISTING); 若实现拒绝, 回退为
+        //    "先删目标再重命名"(极短窗口非原子, 但成功路径不丢旧数据)。
+        std::filesystem::rename(Tmp, Path, Ec);
+        if (Ec) {
+            std::error_code EcRm;
+            std::filesystem::remove(Path, EcRm);
+            if (EcRm)
+                return std::unexpected("SerdeUnit::save: cannot replace " + Path.string() +
+                                       ": " + Ec.message());
+            std::filesystem::rename(Tmp, Path, Ec);
+            if (Ec)
+                return std::unexpected("SerdeUnit::save: cannot rename temporary file to " +
+                                       Path.string() + ": " + Ec.message());
         }
         return {};
     }
@@ -248,6 +299,6 @@ private:
     std::filesystem::path Root;
 };
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // INFRA_SERDE_SERVER_HPP

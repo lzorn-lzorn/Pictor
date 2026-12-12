@@ -5,12 +5,13 @@
 #include <infra/memory/detail/CentralPool.hpp>
 
 #include <algorithm>
+#include <limits>
 
 #include <infra/memory/detail/FreeList.hpp>
 #include <infra/memory/detail/MemoryBench.hpp>
 
-namespace pictor::infra::impl{
-CentralPool::CentralPool(pictor::infra::impl::PageAllocator &InPageAllocator, const size_t InEmptySpanRetainBytes)
+namespace infra::impl{
+CentralPool::CentralPool(infra::impl::PageAllocator &InPageAllocator, const size_t InEmptySpanRetainBytes)
     : PageAllocator(&InPageAllocator),
       PageSize(InPageAllocator.getPageSize()),
       ActiveBucketShardCount(determineBucketShardCount()),
@@ -272,6 +273,11 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
         return 0;
     }
 
+    // 预算哨兵约定(消除 0 的双重含义): SIZE_MAX = 不限制; 其余值 = 剩余预算,
+    // 扣减至 0 即耗尽. 旧实现用 0 同时表达"无上限"与"恰好耗尽", 预算恰等于
+    // 一个 span 时后续 shard 会继续无限制预热.
+    constexpr size_t UnlimitedBudget = std::numeric_limits<size_t>::max();
+
     const SizeClass &Info      = Classes[ClassIndex];
     const size_t     SpanBytes = static_cast<size_t>(Info.BlocksPerSpan) * Info.BlockSize;
     size_t           Created   = 0;
@@ -294,7 +300,7 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
         }
 
         for (size_t Need = Existing; Need < SpansPerShard; ++Need) {
-            if (RemainingBudget != 0 && SpanBytes > RemainingBudget) {
+            if (RemainingBudget != UnlimitedBudget && SpanBytes > RemainingBudget) {
                 return Created;
             }
 
@@ -322,7 +328,7 @@ size_t CentralPool::warmupClass(uint16_t ClassIndex, uint32_t SpansPerShard, siz
                 Shard.SpanHighWater = std::max(Shard.SpanHighWater, Total);
             }
 
-            if (RemainingBudget != 0) {
+            if (RemainingBudget != UnlimitedBudget) {
                 RemainingBudget -= SpanBytes;
             }
             ++Created;

@@ -83,7 +83,7 @@ enum class ESectionErrorHandle : std::uint8_t {
 // 错误模型
 // ============================================================================
 
-namespace pictor::infra{
+namespace infra{
 struct IniError {
     enum class Code : std::uint8_t {
         None = 0,
@@ -845,6 +845,6 @@ void Ini::registerType(std::function<std::optional<std::string>(const T &)> ToSt
     Converters[&impl::TypeTag<TClean>::Value] = std::move(Entry);
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //HELLOVULKAN_INI_H

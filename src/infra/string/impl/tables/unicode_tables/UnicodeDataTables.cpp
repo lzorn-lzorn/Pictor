@@ -13,7 +13,7 @@
 
 #include <infra/string/impl/tables/unicode_tables/UnicodeData.hpp>
 
-namespace pictor::infra {
+namespace infra {
 namespace unicode {
 namespace impl {
 namespace {
@@ -29477,4 +29477,4 @@ std::size_t specialCaseEntryCount() noexcept {
 
 } // namespace impl
 } // namespace unicode
-} // namespace pictor::infra
+} // namespace infra

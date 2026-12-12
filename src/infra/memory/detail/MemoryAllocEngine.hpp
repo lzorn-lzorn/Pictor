@@ -36,7 +36,7 @@
 #include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/containers/MPMCQueue.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 inline constexpr size_t MemoryFacadeMaxDedicatedShardCount       = 64;   // dedicated 元数据分片上限.
 inline constexpr size_t MemoryFacadeMaxQuarantineShardCount      = 64;   // quarantine 分片上限.
 inline constexpr size_t MemoryFacadeMinShardCount                = 8;    // facade 分片最小值.
@@ -148,7 +148,7 @@ public:
  * @brief 分配管线编排器：串联校验/布局/分配/初始化/事件通知各阶段.
  * @note 维护全局单例(Self())，并持有 PageAllocator/CentralPool/EventBus 与
  *       dedicated/quarantine 分片结构.非模板实现位于 MemoryAllocEngine.cpp;
- *       对外统一入口为 pictor::infra::AllocatorFacade(MemoryAllocator.hpp).
+ *       对外统一入口为 infra::AllocatorFacade(MemoryAllocator.hpp).
  */
 class MemoryAllocatorEngine {
 public:
@@ -188,12 +188,16 @@ public:
         // 小对象, 非 Persistent 时, 完全绕过管线(Context 构造/校验/布局/
         // 事件广播), 直接走线程缓存 —— 与 malloc 的 lookaside 快路径同量级.
         // 守卫关闭时 HeaderSize/UserOffset 均为 0, 用户指针即块指针.
+        // H2: 页级保护编译开启时, 显式请求保护页的分配不得走本路径 ——
+        //     须落入 buildLayout 升级为 dedicated 保护页布局, 否则标志被静默忽略.
         if constexpr (!MemoryCompileEnableDebugGuards && !MemoryCompileEnableUseAfterFreeDetection) {
+            const bool GuardPageRequested = (Descriptor.Flags & AllocationFlagGuardPage) != 0;
             if (!HasObservers &&
                 Lifetime != AllocationLifetime::Persistent &&
                 isPowerOfTwo(Descriptor.Alignment) &&
                 Descriptor.Alignment <= SmallBlockAlignment &&
-                Descriptor.Size <= MaxSmallAllocation) [[likely]] {
+                Descriptor.Size <= MaxSmallAllocation &&
+                !(MemoryCompileEnableGuardPages && GuardPageRequested)) [[likely]] {
                 const std::uint16_t ClassIndex = sizeToClassIndex(Descriptor.Size);
                 if (ClassIndex != InvalidSizeClass) {
                     ThreadCache &               Cache    = ThreadCacheRegistry::self();
@@ -389,7 +393,7 @@ public:
      */
     [[nodiscard]] size_t getAllocationUsableSize(void* Ptr) noexcept;
 
-    // ---- 内部系统外部封装(供 pictor::infra::AllocatorFacade 转发) ---------------------
+    // ---- 内部系统外部封装(供 infra::AllocatorFacade 转发) ---------------------
 
     /** @brief 页分配器使用的系统页大小. */
     [[nodiscard]] size_t getPageSize() const noexcept;
@@ -424,6 +428,12 @@ private:
         size_t             UserOffset         = 0;
         size_t             RequestedSize      = 0;
         size_t             RequestedAlignment = 0;
+        // 可访问区间末端(相对 Region.Base 的偏移, 仅记账, 不改变 OS 布局):
+        //   普通 dedicated = ReservedSize(整区已提交);
+        //   guard page 布局 = CommitEnd(中部提交区末端, 不含尾部 PROT_NONE 页).
+        // 容量口径(getAllocationUsableSize / 原地 realloc / 守卫校验)一律以此为准,
+        // 避免把尾部保护页算成可写容量.
+        size_t             AccessibleEnd      = 0;
         AllocationLifetime Lifetime           = AllocationLifetime::Default;
         bool               HasGuardPages      = false; // H2: 两侧 PROT_NONE guard page
     };
@@ -623,6 +633,7 @@ private:
         Record.UserOffset         = UserOffset;
         Record.RequestedSize      = Context.Descriptor.Size;
         Record.RequestedAlignment = Context.Descriptor.Alignment;
+        Record.AccessibleEnd      = Region.ReservedSize; // 整区已提交
         Record.Lifetime           = Lifetime;
 
         DedicatedAllocationNode* Node = acquireDedicatedAllocationNode();
@@ -721,6 +732,7 @@ private:
         Record.UserOffset         = UserOffset;
         Record.RequestedSize      = Context.Descriptor.Size;
         Record.RequestedAlignment = Context.Descriptor.Alignment;
+        Record.AccessibleEnd      = CommitEnd; // 中部提交区末端(不含尾部 PROT_NONE 页)
         Record.Lifetime           = Lifetime;
         Record.HasGuardPages      = true;
 
@@ -995,6 +1007,6 @@ private:
     size_t ActiveQuarantineShardCount = MemoryFacadeMinShardCount;
     std::array<QuarantineShard, MaxQuarantineShardCount> QuarantineShards = {};
 };
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
 #endif //PICTOR_MEMORYALLOCENGINE_HPP

@@ -25,7 +25,7 @@
 #include <infra/string/StringView.hpp>
 #include <infra/string/Unicode.hpp>
 
-namespace pictor::infra{
+namespace infra{
 namespace unicode{
 /** @brief 非法输入处理策略 */
 enum class EOnInvalid {
@@ -197,7 +197,7 @@ inline bool decodeChecked(const FromCharType *P,
         return decodeCheckedUtf32(P, Remaining, Policy, OutCodePoint, OutUnits);
     }
     else {
-        static_assert(pictor::infra::impl::IsSupportedCharType<FromCharType>,
+        static_assert(infra::impl::IsSupportedCharType<FromCharType>,
                       "decodeChecked: 仅支持 char / char16_t / char32_t");
         return false;
     }
@@ -382,6 +382,6 @@ inline EEncoding detectEncoding(const char *Data, std::size_t Count) noexcept {
     return EEncoding::Unknown;
 }
 } // namespace unicode
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_TRANSCODE_HPP

@@ -6,7 +6,9 @@
  *     （Swiss-table 风格）做 SIMD 加速，使一次探测即可在不调用 KeyEqual 的
  *     前提下排除绝大多数键。
  *   * 插入顺序由侵入式双向链表保持，因此 begin()/end() 迭代为 O(1)、迭代顺序
- *     稳定，且可按迭代器 O(1) 删除而不使其它迭代器失效。
+ *     稳定，且按迭代器删除不会使其它迭代器失效。注意: 摘链本身是 O(1), 但
+ *     删除还包含桶定位与向后移位修复探测簇 —— 强碰撞(同一 home 桶大量元素)
+ *     时该步骤最坏 O(n), 整个 erase 并非 O(1)。
  *   * 删除采用向后移位（backward-shift deletion），因此表不会累积墓碑，始终
  *     保持稠密。
  *
@@ -40,7 +42,7 @@
 #include <unordered_map>
 #include <algorithm>
 
-namespace pictor::infra{
+namespace infra{
 
 template<
     typename Key,
@@ -308,7 +310,7 @@ public:
     }
 
     LinkedHashTable &operator=(LinkedHashTable &&Other)
-        noexcept(std::allocator_traits<Allocator>::is_always_equal::value) {
+        noexcept(PropagateOnMoveAssignment::value || NodeAllocTraits::is_always_equal::value) {
         if (this != &Other) {
             clear();
             deallocateBuckets();
@@ -316,8 +318,21 @@ public:
             Equal  = std::move(Other.Equal);
             if constexpr (PropagateOnMoveAssignment::value) {
                 Alloc = std::move(Other.Alloc);
+                stealFrom(std::move(Other));
             }
-            stealFrom(std::move(Other));
+            else if constexpr (NodeAllocTraits::is_always_equal::value) {
+                stealFrom(std::move(Other));
+            }
+            else if (Alloc == Other.Alloc) {
+                // 分配器相等且不传播: 接管源存储后经"同一"分配器释放, 合法.
+                stealFrom(std::move(Other));
+            }
+            else {
+                // 分配器不相等且不传播: 禁止偷取(目标若接管源分配器分配的节点,
+                // 释放会交给错误资源). 改为在目标分配器上按元素移动(不可移动时
+                // 拷贝)重建, 源表元素经源分配器销毁并释放.
+                moveAssignMigrate(std::move(Other));
+            }
         }
         return *this;
     }
@@ -560,7 +575,7 @@ public:
 
     void rehash(size_type Count) {
         Count = (std::max)(Count, static_cast<size_type>(static_cast<double>(ElementCount) / MaxLoadFactor) + 1);
-        const size_type Target = pictor::infra::impl::roundupPowerOfTwo(Count);
+        const size_type Target = infra::impl::roundupPowerOfTwo(Count);
         if (Target > BucketCount) {
             rehashImpl(Target);
         }
@@ -635,10 +650,10 @@ public:
 private:
     // --------------------------------------------------------------- 哈希
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
-    // <infra/containers/detail/HashTableDetail.hpp>（pictor::infra::impl）。
+    // <infra/containers/impl/HashTableDetail.hpp>（infra::impl）。
 
     [[nodiscard]] size_type hashKey(const key_type &KeyValue) const {
-        return pictor::infra::impl::mixHash(Hasher(KeyValue));
+        return infra::impl::mixHash(Hasher(KeyValue));
     }
 
     // 存活节点的 home slot（供 getBucketSize / 桶迭代器使用）。
@@ -648,7 +663,7 @@ private:
 
     // ------------------------------------------------------------ 分配
     void allocateBuckets(size_type Count) noexcept(!GHasExceptionsFeature) {
-        BucketCount                = pictor::infra::impl::roundupPowerOfTwo(Count);
+        BucketCount                = infra::impl::roundupPowerOfTwo(Count);
         const size_type GroupCount = BucketCount / GroupSize;
 
         BucketAllocator BucketAlloc{Alloc};
@@ -739,7 +754,7 @@ private:
             return nullptr;
         }
         const size_type H          = hashKey(KeyValue);
-        const auto FP              = pictor::infra::impl::getFingerprintOf(H);
+        const auto FP              = infra::impl::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -747,7 +762,7 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             const SIMDControlByte &G = Groups[Group];
-            const MaskType Tail      = pictor::infra::impl::getTailMask(Start);
+            const MaskType Tail      = infra::impl::getTailMask(Start);
 
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
@@ -773,7 +788,7 @@ private:
     template<typename K, typename... Args>
     std::pair<iterator, bool> tryEmplaceImpl(K &&KeyValue, Args &&... Args_) noexcept (!GHasExceptionsFeature){
         const size_type H          = hashKey(KeyValue);
-        const auto FP      = pictor::infra::impl::getFingerprintOf(H);
+        const auto FP      = infra::impl::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
         size_type Group            = (H & Mask) / GroupSize;
@@ -781,7 +796,7 @@ private:
 
         for (size_type Probe = 0; Probe <= GroupCount; ++Probe) {
             SIMDControlByte &G  = Groups[Group];
-            const MaskType Tail = pictor::infra::impl::getTailMask(Start);
+            const MaskType Tail = infra::impl::getTailMask(Start);
 
             MaskType Match = G.matchFingerprint(FP) & Tail;
             while (Match) {
@@ -829,13 +844,13 @@ private:
             const size_type Home = JH & Mask;
             if (((I - Home) & Mask) < ((J - Home) & Mask)) {
                 Buckets[I] = Buckets[J];
-                Groups[pictor::infra::impl::getGroupIndexOf(I)].set(pictor::infra::impl::getSlotInGroup(I), pictor::infra::impl::getFingerprintOf(JH));
+                Groups[infra::impl::getGroupIndexOf(I)].set(infra::impl::getSlotInGroup(I), infra::impl::getFingerprintOf(JH));
                 I = J;
             }
             J = (J + 1) & Mask;
         }
         Buckets[I] = nullptr;
-        Groups[pictor::infra::impl::getGroupIndexOf(I)].set(pictor::infra::impl::getSlotInGroup(I), SIMDControlByte::EmptyByte);
+        Groups[infra::impl::getGroupIndexOf(I)].set(infra::impl::getSlotInGroup(I), SIMDControlByte::EmptyByte);
     }
 
     void eraseNode(Node *Target) {
@@ -847,7 +862,7 @@ private:
 
     // ---------------------------------------------------------------- 重哈希
     void rehashImpl(size_type NewBucketCount) noexcept(!GHasExceptionsFeature) {
-        NewBucketCount                = pictor::infra::impl::roundupPowerOfTwo(NewBucketCount);
+        NewBucketCount                = infra::impl::roundupPowerOfTwo(NewBucketCount);
         const size_type NewGroupCount = NewBucketCount / GroupSize;
 
         BucketAllocator BucketAlloc{Alloc};
@@ -884,7 +899,7 @@ private:
                     Slot = (Slot + 1) & NewMask;
                 }
                 NewBuckets[Slot] = N;
-                NewGroups[Slot / GroupSize].set(Slot % GroupSize, pictor::infra::impl::getFingerprintOf(H));
+                NewGroups[Slot / GroupSize].set(Slot % GroupSize, infra::impl::getFingerprintOf(H));
                 Curr = Curr->Next;
             }
         }
@@ -929,7 +944,7 @@ private:
                 Slot = (Slot + 1) & NewMask;
             }
             NewBuckets[Slot] = N;
-            NewGroups[Slot / GroupSize].set(Slot % GroupSize, pictor::infra::impl::getFingerprintOf(H));
+            NewGroups[Slot / GroupSize].set(Slot % GroupSize, infra::impl::getFingerprintOf(H));
             Curr = Curr->Next;
         }
 #endif
@@ -1036,7 +1051,7 @@ private:
                     Slot = (Slot + 1) & (BucketCount - 1);
                 }
                 Buckets[Slot] = NewNode;
-                Groups[pictor::infra::impl::getGroupIndexOf(Slot)].set(pictor::infra::impl::getSlotInGroup(Slot), pictor::infra::impl::getFingerprintOf(H));
+                Groups[infra::impl::getGroupIndexOf(Slot)].set(infra::impl::getSlotInGroup(Slot), infra::impl::getFingerprintOf(H));
                 linkTail(NewNode);
                 ++ElementCount;
                 Curr = Curr->Next;
@@ -1075,6 +1090,38 @@ private:
         Other.GrowthThreshold = 0;
         Other.Sentinel.Next   = &Other.Sentinel;
         Other.Sentinel.Prev   = &Other.Sentinel;
+    }
+
+    // 移动赋值 · 分配器不相等且不传播: 在目标分配器上重建桶并按元素移动
+    // (不可移动时拷贝)重建节点; 失败回滚目标表(源表不受影响); 成功后经源
+    // 分配器销毁源节点并释放源存储 —— 与标准容器 POCMA=false 语义一致.
+    void moveAssignMigrate(LinkedHashTable &&Other) {
+        allocateBuckets(Other.BucketCount == 0 ? 16 : Other.BucketCount);
+        PICTOR_TRY {
+            NodeBase *Curr = Other.Sentinel.Next;
+            while (Curr != &Other.Sentinel) {
+                Node *Src          = static_cast<Node *>(Curr);
+                const size_type H  = hashKey(Src->Value.first);
+                Node *NewNode      = allocateNode(Src->Value.first,
+                                                  std::move_if_noexcept(Src->Value.second));
+                size_type Slot     = H & (BucketCount - 1);
+                while (Buckets[Slot] != nullptr) {
+                    Slot = (Slot + 1) & (BucketCount - 1);
+                }
+                Buckets[Slot] = NewNode;
+                Groups[infra::impl::getGroupIndexOf(Slot)].set(infra::impl::getSlotInGroup(Slot), infra::impl::getFingerprintOf(H));
+                linkTail(NewNode);
+                ++ElementCount;
+                Curr = Curr->Next;
+            }
+        }
+        PICTOR_CATCH_ALL {
+            clear();
+            deallocateBuckets();
+            PICTOR_RETHROW;
+        }
+        Other.clear();            // 经源分配器销毁全部节点
+        Other.deallocateBuckets(); // 经源分配器释放桶/组存储
     }
 
     // `swap` 交换了数组指针与计数器，但每个对象的 Sentinel 是固定子对象，
@@ -1128,6 +1175,6 @@ void swap(LinkedHashTable<Key, T, Hash, KeyEqual, Allocator> &L,
     L.swap(R);
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_LINKEDHASHTABLE_H

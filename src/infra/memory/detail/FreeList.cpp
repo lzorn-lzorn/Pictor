@@ -1,6 +1,6 @@
 #include <infra/memory/detail/FreeList.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 
 void IntrusiveBlockStack::push(void* Block) noexcept {
     if (!Block) [[unlikely]] {
@@ -88,9 +88,9 @@ void FreeList::pushBatch(void* BatchHead, void* BatchTail, uint16_t BatchCount) 
     Count += BatchCount;
 }
 
-void *FreeList::popBatch(uint16_t MaxCount, void*&Tail) noexcept {
+void *FreeList::popBatch(uint16_t RequestCount, void*&Tail) noexcept {
     void*        BatchHead = nullptr;
-    const uint16_t Popped  = IntrusiveBlockStack::popBatch(MaxCount, BatchHead, Tail);
+    const uint16_t Popped  = IntrusiveBlockStack::popBatch(RequestCount, BatchHead, Tail);
     Count                 -= Popped;
     return BatchHead;
 }

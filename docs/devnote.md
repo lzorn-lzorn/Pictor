@@ -115,9 +115,14 @@ void doForeach(ContainerType Container) noexcept
 
 **主名称空间::系统名称空间::内部模块名称空间**
 
-引擎的根命名空间为 `pictor::`, 所有组件均以其开头, 例如: infra 下的组件的 namespace 为 `pictor::infra`
-对于一个模块而言, 内部名称空间往往意味着内部实现, 例如 task 系统, 其对外 API 均暴露在 `pictor::infra` 下
-但对于 task 系统的内部实现都是在 `pictor::infra::task::` 下完成的, 其存放在 `infra/task/impl/` 目录下. 
+引擎的根命名空间为 `pictor::`, engine / game 模块及其组件均以其开头, 例如渲染模块为
+`pictor::render`, 平台抽象为 `pictor::platform`.
+infra 基础模块经 2026-12-12 重构提升为与 engine / game 平级的独立模块, 使用顶层命名空间
+`infra`(不带 `pictor::` 前缀), 对外 API 直接暴露在 `infra` 下(如 `infra::GId`、`infra::AllocatorFacade`).
+对于一个模块而言, 内部名称空间往往意味着内部实现, 例如 task 系统, 其对外 API 均暴露在 `infra` 下,
+内部实现位于 `infra::task::` 子命名空间(存放于 `infra/task/impl/` 目录); 内存模块的内部实现位于
+`infra::impl::`(存放于 `infra/memory/detail/` 目录); Unicode 重表数据位于 `infra::unicode::impl`
+(存放于 `infra/string/impl/tables/` 目录).
 如果有更合理的语义也可以不使用 impl 作为目录名, 对外的 API 放在外层目录中, 内部实现放在内部即可.
 
 ## 目录

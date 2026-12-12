@@ -12,7 +12,7 @@
 #include <system_error>  // std::errc
 #include <vector>
 
-namespace pictor::infra{
+namespace infra{
 namespace impl{
 /**
  * @brief 以固定精度格式化浮点数并去除末尾多余的 0
@@ -334,6 +334,6 @@ private:
     int32_t            IndentSize;
     bool               AfterKey = false;
 };
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // INFRA_FUNCTIONS_FILEWRITER_HPP

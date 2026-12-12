@@ -6,7 +6,7 @@
 #include <typeinfo>
 #include <utility>
 
-namespace pictor::infra{
+namespace infra{
 class ReflectObject {
 public:
     ReflectObject() noexcept = default;

@@ -7,7 +7,7 @@
 
 /**
  * @file Classify.hpp
- * @brief Unicode 字符分类(pictor::infra::unicode): 对标 Python str.is* 系列。
+ * @brief Unicode 字符分类(infra::unicode): 对标 Python str.is* 系列。
  *
  * - 表驱动(unicode_data 重表, 见 unicode_tables/), 码点级谓词 + 字符串级谓词;
  * - 字符串级全部提供 ASCII 快路径(纯 ASCII 内容不触碰重表);
@@ -25,7 +25,7 @@
 #include <infra/string/Unicode.hpp>
 #include <infra/string/impl/tables/unicode_tables/UnicodeData.hpp>
 
-namespace pictor::infra{
+namespace infra{
 namespace unicode{
 // ---------------------------------------------------------------------------
 // 码点级谓词
@@ -314,6 +314,6 @@ inline bool isTitle(BasicStringView<CharType> View) noexcept {
     return AnyCased;
 }
 } // namespace unicode
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_CLASSIFY_HPP

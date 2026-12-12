@@ -5,7 +5,7 @@
 #include "MathCommon.hpp"
 #include "Vector.hpp"
 
-namespace pictor::infra
+namespace infra
 {
 
 /**
@@ -163,4 +163,4 @@ struct Quaternion
     }
 };
 
-} // namespace pictor::infra
+} // namespace infra

@@ -10,7 +10,7 @@
 
 #include <infra/memory/detail/MemSpan.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 
 /**
  * @brief 空闲块内嵌 next 指针的混淆(H2, 编译开关 INFRA_MEM_ENABLE_POINTER_ENCODING).
@@ -105,12 +105,12 @@ public:
     void pushBatch(void* BatchHead, void* BatchTail, uint16_t BatchCount) noexcept;
 
     /**
-     * @brief 弹出至多 MaxCount 个块的批链。
-     * @param MaxCount 最大块数
+     * @brief 弹出至多 RequestCount 个块的批链。
+     * @param RequestCount 最大块数
      * @param Tail     输出批链尾
      * @return 批链头；链表为空时返回 nullptr
      */
-    void *popBatch(uint16_t MaxCount, void*&Tail) noexcept;
+    void *popBatch(uint16_t RequestCount, void*&Tail) noexcept;
 
     [[nodiscard]] size_t getCount() const noexcept {
         return Count;

@@ -26,11 +26,11 @@
 #include <span>
 #include <type_traits>
 
-#include <infra/string/detail/BasicString.hpp>
-#include <infra/string/detail/FixedString.hpp>
-#include <infra/string/detail/StringView.hpp>
+#include <infra/string/BasicString.hpp>
+#include <infra/string/FixedString.hpp>
+#include <infra/string/StringView.hpp>
 
-namespace pictor::infra{
+namespace infra{
 namespace hash{
 
 // ===========================================================================
@@ -335,7 +335,7 @@ constexpr size_t mixHash(size_t Value) noexcept {
 /**
  * @brief 透明哈希: 配合 std::equal_to<> 实现异构查找
  * @note 透明查找自 C++14 起为标准库特性, C++23 下恒生效。
- *       示例: std::unordered_map<String, T, pictor::infra::hash::TransparentHash, std::equal_to<>>
+ *       示例: std::unordered_map<String, T, infra::hash::TransparentHash, std::equal_to<>>
  *       → 可直接以 StringView / const char* 查找, 零临时构造
  */
 struct TransparentHash {
@@ -362,31 +362,31 @@ struct TransparentHash {
 };
 
 } // namespace hash
-} // namespace pictor::infra
+} // namespace infra
 
 namespace std{
 /** @brief std::hash 特化: 视图(异构容器键的入口) */
 template<typename CharType>
-struct hash<pictor::infra::BasicStringView<CharType> > {
-    size_t operator()(pictor::infra::BasicStringView<CharType> View) const noexcept {
-        return static_cast<size_t>(pictor::infra::hash::fnv1a64(View));
+struct hash<infra::BasicStringView<CharType> > {
+    size_t operator()(infra::BasicStringView<CharType> View) const noexcept {
+        return static_cast<size_t>(infra::hash::fnv1a64(View));
     }
 };
 
 /** @brief std::hash 特化: 拥有字符串 */
 template<typename CharType, typename CowPolicy, typename SsoPolicy>
-struct hash<pictor::infra::BasicString<CharType, CowPolicy, SsoPolicy> > {
+struct hash<infra::BasicString<CharType, CowPolicy, SsoPolicy> > {
     size_t operator()(
-        const pictor::infra::BasicString<CharType, CowPolicy, SsoPolicy> &S) const noexcept {
-        return static_cast<size_t>(pictor::infra::hash::fnv1a64(S.view()));
+        const infra::BasicString<CharType, CowPolicy, SsoPolicy> &S) const noexcept {
+        return static_cast<size_t>(infra::hash::fnv1a64(S.view()));
     }
 };
 
 /** @brief std::hash 特化: 定长字符串 */
 template<size_t N, typename CharType>
-struct hash<pictor::infra::FixedString<N, CharType> > {
-    size_t operator()(const pictor::infra::FixedString<N, CharType> &S) const noexcept {
-        return static_cast<size_t>(pictor::infra::hash::fnv1a64(S.view()));
+struct hash<infra::FixedString<N, CharType> > {
+    size_t operator()(const infra::FixedString<N, CharType> &S) const noexcept {
+        return static_cast<size_t>(infra::hash::fnv1a64(S.view()));
     }
 };
 } // namespace std

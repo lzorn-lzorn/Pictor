@@ -16,6 +16,7 @@
 
 #include <coroutine>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <type_traits>
 #include <utility>
@@ -24,7 +25,7 @@
 #include <infra/memory/MemoryAllocator.hpp>
 #include <infra/task/TaskError.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 /**
  * @brief 任务模块保留的分配资源域(供 MemoryTracker 按域统计).
@@ -76,6 +77,11 @@ struct Job {
      * @param ErrorSink TaskError*  可选错误槽: 异常构建下任务体抛出时把
      *       异常转写为 TaskError 存入槽位(供需要值通道的调用方); 为空时
      *       任务体异常沿 noexcept 边界终止(与原契约一致).
+     * @note ErrorSink 同步契约: 槽位由【执行线程】在任务体执行结束后写入,
+     *       与调用方读取之间【无内置同步】—— 调用方必须先观察到"任务已
+     *       执行完毕"(经任务完成信号 / join 等自行建立的 happens-before)
+     *       再读取槽位, 否则构成数据竞争(TaskError 内含 std::string).
+     *       当前引擎尚无携带 ErrorSink 的调用方, 属预留通道.
      * @return Job  可重复提交的票据: 同一 Job(或它的平凡拷贝)被提交多次时,
      *        任务体仍恰好执行一次, 其余进入均为安全空操作.
      * @note 重复提交安全: 载荷内置原子认领标志, 首个进入者认领并执行,
@@ -117,15 +123,20 @@ struct Job {
                     if (Self->ErrorSink != nullptr) {
                         *Self->ErrorSink = makeScopeFailedError(Exception.what());
                     } else {
-                        throw;   // 无错误槽: 沿 noexcept 边界终止(契约)
+                        // 无错误槽: 契约要求沿 noexcept 边界终止进程. 直接 throw;
+                        // 会触发 MSVC C4297, 改用显式 terminate 并保留异常上下文.
+                        std::fprintf(stderr, "[infra:task] 任务异常且无错误槽, 终止进程: %s\n",
+                                     Exception.what());
+                        std::terminate();
                     }
                 } catch (...) {
                     // 非 std 异常(如 int / 自定义非标准类型)同样经错误槽收敛,
-                    // 避免沿 noexcept 边界直接 terminate 而丢上下文.
+                    // 无错误槽时与上分支一致显式终止(保留原 noexcept 边界语义).
                     if (Self->ErrorSink != nullptr) {
                         *Self->ErrorSink = makeScopeFailedError("task threw non-std exception");
                     } else {
-                        throw;
+                        std::fprintf(stderr, "[infra:task] 任务抛出非 std 异常且无错误槽, 终止进程\n");
+                        std::terminate();
                     }
                 }
 #else
@@ -146,4 +157,4 @@ struct Job {
 static_assert(std::is_trivially_copyable_v<Job>);
 static_assert(sizeof(Job) == 2 * sizeof(void*));
 
-} // namespace pictor::infra
+} // namespace infra

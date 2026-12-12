@@ -22,7 +22,7 @@
 #include <string>
 #include <type_traits>
 
-namespace pictor::infra{
+namespace infra{
 // ---------------------------------------------------------------------------
 // 策略标签
 // ---------------------------------------------------------------------------
@@ -251,6 +251,6 @@ inline std::uint32_t getCowRefCountOf(CowControl<SingleThreadedRefCount> *Contro
 // BasicString 任何策略组合下都可 memcpy 搬迁: 对象内不存自指针, 无析构副作用
 template<typename CharType, typename CowPolicy, typename SsoPolicy>
 inline constexpr bool IsTriviallyRelocatable<BasicString<CharType, CowPolicy, SsoPolicy> > = true;
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_POLICIES_HPP

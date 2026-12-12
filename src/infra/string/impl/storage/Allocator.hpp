@@ -23,7 +23,7 @@
 #  include <malloc.h> // _aligned_malloc / _aligned_free
 #endif
 
-namespace pictor::infra{
+namespace infra{
 /**
  * @brief 分配器接口: 引擎分配器(帧分配器/池/arena)适配为两个函数指针 + 实例句柄
  * @note Alignment 恒为 2 的幂; ByteCount 不含额外头部(由调用方计算)
@@ -121,7 +121,10 @@ inline void setAllocFailureHandler(AllocFailureHandler Handler) {
 
 /**
  * @brief 报告分配失败: 调用全局钩子; 默认打印并终止
- * @note try* 系列接口不调用本函数, 而是返回失败让调用方恢复
+ * @note try* 系列接口不调用本函数, 而是返回失败让调用方恢复;
+ *       非 try 系列在本函数【返回】(自定义钩子记录后返回)之后, 调用方必须以
+ *       异常终止当前操作 —— 库内统一抛 std::bad_alloc / std::length_error,
+ *       绝不带着空指针继续写入。
  */
 inline void reportAllocFailure() {
     AllocFailureHandler Handler = allocFailureHandlerRef();
@@ -129,9 +132,9 @@ inline void reportAllocFailure() {
         Handler();
         return;
     }
-    std::fputs("pictor::infra::AllocatorOps: 内存分配失败\n", stderr);
+    std::fputs("infra::AllocatorOps: 内存分配失败\n", stderr);
     std::abort();
 }
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_ALLOCATOR_HPP

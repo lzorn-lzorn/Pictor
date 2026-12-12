@@ -2,7 +2,7 @@
 add_library(Rhi STATIC Rhi.cpp)
 
 target_include_directories(Rhi
-    PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}
+    PUBLIC .
     PRIVATE ${SHADER_GENERATED_DIR}
 )
 

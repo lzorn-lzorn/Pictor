@@ -2,10 +2,10 @@
 // Engine.cpp — 引擎外壳实现(委托给 Initializer)
 //
 
-#include <runtime/engine/Engine.hpp>
-#include <runtime/engine/Initializer.hpp>
+#include <engine/Engine.hpp>
+#include <engine/initializer/Initializer.hpp>
 
-namespace pictor::runtime {
+namespace pictor {
 
 Engine& Engine::self() noexcept {
     static Engine GEngine;
@@ -37,4 +37,4 @@ infra::WorkerPool& Engine::taskPool() noexcept {
     return InitializerPtr->taskPool();
 }
 
-} // namespace pictor::runtime
+} // namespace pictor

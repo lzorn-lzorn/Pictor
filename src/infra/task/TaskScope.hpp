@@ -16,7 +16,7 @@
 //   默认粒度 n / (workers × 4), 基于 TaskScope; 任一迭代失败即取消其余.
 //
 // 内部实现(作用域状态 / join 等待器 / 迭代分派 / spawn 概念)位于
-// impl/TaskScopeImpl.hpp, 命名空间 pictor::infra::task, 不对外暴露.
+// impl/TaskScopeImpl.hpp, 命名空间 infra::task, 不对外暴露.
 
 #include <algorithm>
 #include <atomic>
@@ -37,7 +37,7 @@
 #include <infra/task/WorkerPool.hpp>
 #include <infra/task/impl/TaskScopeImpl.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 /**
  * @brief 协作式取消检查点: 挂起让出当前 worker, 恢复后检查取消状态.
@@ -122,25 +122,42 @@ public:
      * @brief 立即调度一个子任务(非惰性; 加入 Pending 计数).
      * @tparam F 返回 Task<std::expected<void, TaskError>>.
      * @note 任一子任务失败 → 记录首错并请求取消全部兄弟.
+     * @note 帧分配失败(AllocatorFacade IsNoThrow=false)等创建期异常: 结算
+     *       Pending 计数(避免 join 永久挂起)后原样重抛给调用方.
      */
     template <typename F>
         requires task::CSpawnableTaskProducer<F>
     void spawn(F&& Func) {
         State_->Pending.fetch_add(1, std::memory_order_relaxed);
-        // Func 被转发进 makeSpawnWrapper 的【按值】参数: 临时 lambda 在调用
-        // 表达式结束前同步搬入 wrapper 协程帧, 之后销毁临时对象无悬空.
-        Task<void> Wrapper = makeSpawnWrapper(std::forward<F>(Func), State_);
-        Wrapper.markDetached();   // 必须在调度前标记: 终点自毁由任务自身完成
-        if (!Pool_.submit(Job::fromDetachedCoroutine(Wrapper.getHandle()))) {
-            // 池拒绝(停止中): 模拟失败, 避免 join 永久挂起
-            task::doChildFinished(State_, std::unexpected(makeScopeFailedError("pool rejected spawned task")));
-        } else {
-            std::move(Wrapper).detach();
+#if HAS_EXCEPTIONS
+        try {
+#endif
+            // Func 被转发进 makeSpawnWrapper 的【按值】参数: 临时 lambda 在调用
+            // 表达式结束前同步搬入 wrapper 协程帧, 之后销毁临时对象无悬空.
+            Task<void> Wrapper = makeSpawnWrapper(std::forward<F>(Func), State_);
+            Wrapper.markDetached();   // 必须在调度前标记: 终点自毁由任务自身完成
+            if (!Pool_.submit(Job::fromDetachedCoroutine(Wrapper.getHandle()))) {
+                // 池拒绝(停止中): 模拟失败, 避免 join 永久挂起
+                task::doChildFinished(State_, std::unexpected(makeScopeFailedError("pool rejected spawned task")));
+            } else {
+                std::move(Wrapper).detach();
+            }
+#if HAS_EXCEPTIONS
+        } catch (...) {
+            // 协程帧分配等创建期异常: 结算 Pending 后重抛 —— join 不会因本
+            // spawn 永久挂起(正常/异常/创建失败三条路径恰好结算一次).
+            task::doChildFinished(State_, std::unexpected(makeScopeFailedError("spawn: task frame allocation failed")));
+            throw;
         }
+#endif
     }
 
     /**
      * @brief 等待全部子任务完成, 返回首错或 Ok.
+     * @note 与 join 并发的 spawn 按"认领点"线性化: 认领前落位的 spawn 其完成
+     *       事件必被本轮 join 消费; 认领后落位的视为 join 返回后的新工作
+     *       (完成事件留给下一次 join). 不存在同一协程被恢复两次的路径
+     *       (见 impl/TaskScopeImpl.hpp 的 ScopeJoinAwaiter 状态机).
      */
     [[nodiscard]] Task<std::expected<void, TaskError>> join() {
         task::TaskScopeState& State = *State_;
@@ -166,10 +183,14 @@ private:
     template <typename F>
         requires task::CSpawnableTaskProducer<F>
     static Task<void> makeSpawnWrapper(F Func, std::shared_ptr<task::TaskScopeState> State) {
-        Task<std::expected<void, TaskError>> Child = Func();
+        // 工厂同步调用与 co_await 同处一个 try: Func() 若在 try 外同步抛出,
+        // 异常走 unhandled_exception → 分离任务终点自毁 → doChildFinished
+        // 永不执行 → Pending 泄漏、join 永久挂起. 移入 try 后所有退出路径
+        // (工厂抛出 / co_await 抛出 / 正常)恰好结算一次计数.
         std::expected<void, TaskError> Result{};
 #if HAS_EXCEPTIONS
         try {
+            Task<std::expected<void, TaskError>> Child = Func();
             Result = co_await std::move(Child);
         } catch (std::exception const& Exception) {
             Result = std::unexpected(makeScopeFailedError(Exception.what()));
@@ -177,6 +198,7 @@ private:
             Result = std::unexpected(makeScopeFailedError("spawned task threw unknown exception"));
         }
 #else
+        Task<std::expected<void, TaskError>> Child = Func();
         Result = co_await std::move(Child);
 #endif
         task::doChildFinished(State, std::move(Result));
@@ -194,7 +216,7 @@ private:
 template <typename F>
     requires std::invocable<F, size_t>
 [[nodiscard]] Task<std::expected<void, TaskError>> parallelFor(
-    WorkerPool& Pool, size_t Count, F&& Func, size_t Grain = 0) {
+    WorkerPool& Pool, size_t Count, F Func, size_t Grain = 0) {
     using ItemResult = std::invoke_result_t<F, size_t>;
     static_assert(std::is_void_v<ItemResult> || std::convertible_to<ItemResult, std::expected<void, TaskError>>,
                   "parallelFor: Func 必须返回 void 或 std::expected<void, TaskError>");
@@ -203,8 +225,11 @@ template <typename F>
         co_return {};
     }
 
-    // 共享持有可调用对象: 子任务 lambda 按值捕获持有者, 与本协程帧的寿命解耦.
-    auto const FuncHolder = std::make_shared<std::decay_t<F>>(std::forward<F>(Func));
+    // Func 按值收参: 实参在【调用点】(协程帧构造前)即完成拷贝/移动, 帧内
+    // 持有的是自有副本而非指向调用方临时的引用 —— 惰性启动(suspend_always)
+    // 下"保存任务、下一条语句再 co_await"也安全. 共享持有可调用对象:
+    // 子任务 lambda 按值捕获持有者, 与本协程帧的寿命解耦.
+    auto const FuncHolder = std::make_shared<std::decay_t<F>>(std::move(Func));
 
     size_t const WorkerCount = std::max<size_t>(1, Pool.getWorkerCount());
     size_t const GrainSize   = Grain != 0 ? Grain : std::max<size_t>(1, Count / (WorkerCount * 4));
@@ -249,4 +274,4 @@ template <typename F>
     co_return co_await parallelFor(WorkerPool::global(), Count, std::forward<F>(Func), Grain);
 }
 
-} // namespace pictor::infra
+} // namespace infra

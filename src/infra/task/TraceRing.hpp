@@ -9,7 +9,8 @@
 // 契约:
 //   * 单写者: push 仅由所属线程调用;
 //   * 多读可: consume 可由任意线程尽力而为地消费(近似视图);
-//   * 满时丢弃最旧事件(不阻塞).
+//   * 满时丢弃【新】事件(不覆盖读者在途槽位, 不阻塞; 见 push/consume 的
+//     无数据竞争论证).
 
 #include <atomic>
 #include <concepts>
@@ -18,7 +19,7 @@
 
 #include <infra/common/Basic.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 /**
  * @brief 追踪事件类型.
@@ -58,10 +59,17 @@ public:
     /**
      * @brief 写入一条事件(仅所属线程调用).
      * @param Event TraceEvent const&  事件.
-     * @note 满时覆盖最旧事件; 热路径: 一次写入 + 一次 release 存储.
+     * @note 满则丢弃【新】事件: 写槽前检查 Head - Tail < Capacity —— 生产者
+     *       永远不写消费者在途槽位(消费者只读 [Tail, Head) 区间), 与
+     *       consume 的并发无数据竞争. 热路径: 一次满检查 + 一次写入 +
+     *       一次 release 存储.
      */
     void push(TraceEvent const& Event) noexcept {
         uint32_t const Head = Head_.load(std::memory_order_relaxed);
+        uint32_t const Tail = Tail_.load(std::memory_order_relaxed);
+        if (Head - Tail >= Capacity) {
+            return;   // 满: 丢弃新事件(不覆盖最旧, 不触碰读者在途槽位)
+        }
         Buffer_[Head & (Capacity - 1)] = Event;
         Head_.store(Head + 1, std::memory_order_release);
     }
@@ -71,11 +79,10 @@ public:
      * @tparam ConsumerFn 可调用对象, 接受 TraceEvent const&.
      * @param Consumer ConsumerFn&&  消费者.
      * @note 单消费者契约: 同一实例的 consume 不得并发调用(并发调用会重复
-     *       消费/丢失进度, Tail_ 无并发保护); 与 push 的并发是安全的
-     *       (近似视图, 消费期间新事件可能写入).
-     * @note 环形缓冲满时覆盖最旧事件; 若写入端环绕速度超过消费端, 消费者
-     *       正在读取的槽位可能被覆盖 —— 观测用途可接受, 精确审计请降低
-     *       事件速率或增大容量.
+     *       消费/丢失进度, Tail_ 无并发保护); 与 push 的并发是安全的:
+     *       消费者先快照 Head(acquire), 只读 [Tail, Head) 区间; 生产者的
+     *       满检查保证其写入目标恒在快照区间之外, 故不存在写读同槽竞争.
+     *       快照之后写入的事件本轮不交付(近似视图, 下轮消费).
      */
     template <typename ConsumerFn>
         requires std::invocable<ConsumerFn, TraceEvent const&>
@@ -102,4 +109,4 @@ private:
     TraceEvent Buffer_[Capacity];
 };
 
-} // namespace pictor::infra
+} // namespace infra

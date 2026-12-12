@@ -11,7 +11,7 @@
 
 #include <string_view>
 
-namespace pictor::infra::detail {
+namespace infra::detail {
 
 // 返回 T 的规范类型名(含命名空间限定)。
 template <class T>
@@ -69,6 +69,6 @@ template <class T>
     return Name;
 }
 
-} // namespace pictor::infra::detail
+} // namespace infra::impl
 
 #endif // PICTOR_EVENT_TYPE_NAME_HPP

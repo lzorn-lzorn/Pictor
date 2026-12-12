@@ -7,7 +7,7 @@
 
 /**
  * @file String.hpp
- * @brief pictor::infra 字符串库统一入口: 全部对外 API 经此头文件获得。
+ * @brief infra 字符串库统一入口: 全部对外 API 经此头文件获得。
  *   拥有字符串   U8String  = BasicString<char>      (UTF-8, 引擎主串, 24 字节三态)
  *                U16String = BasicString<char16_t>  (UTF-16)
  *                U32String = BasicString<char32_t>  (UTF-32)
@@ -18,7 +18,7 @@
  *
  *   存储/视图   BasicString.hpp / StringView.hpp(公开) +
  *               impl/iterator/CodePointIterator.hpp(诚实迭代器分类)
- *   算法层      pictor::infra::string :: strip/lstrip/rstrip(别名 trim/trimLeft/trimRight/
+ *   算法层      infra::string :: strip/lstrip/rstrip(别名 trim/trimLeft/trimRight/
  *               trimIf 谓词修剪) / removePrefix/removeSuffix(视图) /
  *               cut/cutPrefix/cutSuffix(拥有, 一次分配) /
  *               split/rsplit(立即物化视图列表) / splitWhitespace(空白连续段) /
@@ -30,19 +30,19 @@
  *               padLeft/padRight/padCenter/zfill/expandTabs/replace/
  *               toLowerAscii/toUpperAscii/equalsCaseInsensitive/compareCaseInsensitive/
  *               concatenate(一次分配拼接, 零中间临时)
- *   编码/转码   pictor::infra::unicode :: Decoder/Encoder/isValidUtf8/isWhitespace/
+ *   编码/转码   infra::unicode :: Decoder/Encoder/isValidUtf8/isWhitespace/
  *               doUTF8ToUTF16/doUTF16ToUTF8/doUTF8ToUTF32/doUTF16ToUTF32/
  *               doUTF32ToUTF8/doUTF32ToUTF16/detectEncoding(两遍式, Strict/Replace)
- *   分类(M6)    pictor::infra::unicode :: isAlpha/isDigit/isDecimal/isNumeric/isAlnum/
+ *   分类(M6)    infra::unicode :: isAlpha/isDigit/isDecimal/isNumeric/isAlnum/
  *               isSpace/isUpper/isLower/isTitleCase/isCased/isPrintable/
  *               isIdentifier/isTitle(表驱动, ASCII 快路径)
- *   大小写(M6)  pictor::infra::unicode :: toUpper/toLower/toCasefold/toSwapCase/toTitle/
+ *   大小写(M6)  infra::unicode :: toUpper/toLower/toCasefold/toSwapCase/toTitle/
  *               toCapitalize(SpecialCasing 上下文规则, C+F 完整折叠)
- *   规范化(M6)  pictor::infra::unicode :: normalizeNfc/Nfd/Nfkc/Nfkd(UAX #15, Hangul 算法)
- *   哈希        pictor::infra::hash :: fnv1a64/foldCaseAscii/TransparentHash/xxHash64
+ *   规范化(M6)  infra::unicode :: normalizeNfc/Nfd/Nfkc/Nfkd(UAX #15, Hangul 算法)
+ *   哈希        infra::hash :: fnv1a64/foldCaseAscii/TransparentHash/xxHash64
  *               (统一位于 infra/math/Hash.hpp)
  *               + std::hash<U8String/U8StringView/FixedString/InternedString> 特化
- *   数值        pictor::infra::parse :: parseInt/parseUInt/parseFloat/appendInt/appendFloat/
+ *   数值        infra::parse :: parseInt/parseUInt/parseFloat/appendInt/appendFloat/
  *               toString(任意进制 2..36, 失败返回 std::optional 空值)
  *   驻留        InternTable :: internOrFind/find/internBulk/getViewOf/
  *               dump/load(槽号稳定序列化) + getGlobalInternTable()
@@ -53,7 +53,7 @@
  *      不触碰 Unicode 重表; intern 查找仅分片锁;
  *   4. Unicode 重表(分类/大小写/规范化)经 InfraStringUnicode 静态库链接,
  *      不链接该库则三个重表模块不可用, 其余全部功能不受影响;
- *   5. 字面量: "text"_sv 零成本视图, "text"_S 拥有字符串(pictor::infra::literals);
+ *   5. 字面量: "text"_sv 零成本视图, "text"_S 拥有字符串(infra::literals);
  *   6. 算法层不隐式分配; locale 永不参与; 哈希不承诺跨版本稳定(存档引用驻留名索引)。
  *
  * @see UtfEncoding.md — UTF 编码机制、设定与转换规则的完整规格说明
@@ -84,7 +84,7 @@
 #include <infra/string/CaseMap.hpp>
 #include <infra/string/Normalize.hpp>
 
-namespace pictor::infra{
+namespace infra{
 
 // ---------------------------------------------------------------------------
 // 常用类型别名(与编码宽度一一对应; 引擎主串为 UTF-8 的 U8String)
@@ -98,7 +98,7 @@ using U16StringView = BasicStringView<char16_t>;
 using U32StringView = BasicStringView<char32_t>;
 
 // ---------------------------------------------------------------------------
-// 字面量(pictor::infra::literals; 使用方自行 using 引入)
+// 字面量(infra::literals; 使用方自行 using 引入)
 // ---------------------------------------------------------------------------
 namespace literals{
 
@@ -123,6 +123,6 @@ inline U8String operator""_S(const char *Text, std::size_t Count) {
 
 } // namespace literals
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_STRING_HPP

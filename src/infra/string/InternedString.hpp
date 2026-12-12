@@ -19,7 +19,7 @@
 #include <cstdint>
 #include <functional>
 
-namespace pictor::infra{
+namespace infra{
 /**
  * @brief 驻留字符串句柄(不可变, 值语义)
  */
@@ -86,15 +86,15 @@ inline InternedString makeInternedString(std::uint32_t Slot, std::uint8_t Genera
     return InternedString((static_cast<std::uint32_t>(Generation) << 24) | (Slot & 0x00FFFFFFu));
 }
 } // namespace impl
-} // namespace pictor::infra
+} // namespace infra
 
 namespace std{
 /**
  * @brief std::hash 特化: 哈希即索引, 查找零哈希计算
  */
 template<>
-struct hash<pictor::infra::InternedString> {
-    std::size_t operator()(pictor::infra::InternedString S) const noexcept {
+struct hash<infra::InternedString> {
+    std::size_t operator()(infra::InternedString S) const noexcept {
         return static_cast<std::size_t>(S.rawValue());
     }
 };

@@ -15,7 +15,7 @@
 
 #include "infra/serde/parser/Ini.hpp"
 
-namespace pictor::infra{
+namespace infra{
 
 /**
  * @brief 把文件完整读入内存字符串。
@@ -77,6 +77,6 @@ private:
  */
 [[nodiscard]] std::expected<IniMappedFile, IniError> mapIniFile(std::string_view FilePath);
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //HELLOVULKAN_INI_FILE_H

@@ -7,7 +7,7 @@
 
 /**
  * @file CaseMap.hpp
- * @brief Unicode 大小写映射(pictor::infra::unicode): 对标 Python str.lower/upper/title/
+ * @brief Unicode 大小写映射(infra::unicode): 对标 Python str.lower/upper/title/
  * capitalize/swapcase/casefold。
  *
  * - 简单映射 + SpecialCasing 上下文规则(希腊末位 sigma、立陶宛软点规则);
@@ -27,7 +27,7 @@
 #include <infra/string/Unicode.hpp>
 #include <infra/string/impl/tables/unicode_tables/UnicodeData.hpp>
 
-namespace pictor::infra{
+namespace infra{
 namespace unicode{
 // ---------------------------------------------------------------------------
 // 码点级简单映射(无上下文; 无映射返回码点自身)
@@ -465,6 +465,6 @@ inline BasicString<CharType> toCapitalize(BasicStringView<CharType> View) {
     return impl::encodeResult<CharType>(Out);
 }
 } // namespace unicode
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_CASEMAP_HPP

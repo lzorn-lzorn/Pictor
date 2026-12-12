@@ -19,7 +19,7 @@
 #   include <unistd.h>
 #endif
 
-namespace pictor::infra::impl
+namespace infra::impl
 {
 
 /**

@@ -13,14 +13,14 @@
 //   * TaskScope.hpp  —— 结构化并发作用域(TaskScope / parallelFor / 取消检查点);
 //   * TaskGraph.hpp  —— 任务依赖图内核(GraphBuilder / GraphDef / GraphRun).
 //
-// 刻意不包含的仅限内部实现(位于 impl/ 目录, 命名空间 pictor::infra::task):
+// 刻意不包含的仅限内部实现(位于 impl/ 目录, 命名空间 infra::task):
 //   * impl/WorkStealingDeque.hpp —— Chase-Lev 双端队列(仅供 WorkerPool 内部);
 //   * impl/TaskImpl.hpp / TaskScopeImpl.hpp / TaskErrorImpl.hpp —— 各公开
 //     头文件的实现细节(经对应公开头文件传递包含);
 //   * impl/ 下的 .cpp 实现文件。
 //
-// 全部公共 API 位于命名空间 pictor::infra(与 devnote.md 约定一致);
-// pictor::infra::task 仅承载内部实现, 不对外暴露。
+// 全部公共 API 位于命名空间 infra(与 devnote.md 约定一致);
+// infra::task 仅承载内部实现, 不对外暴露。
 // 各组件头自身完整包含其依赖, 此处按依赖自底向上排列.
 
 #include <infra/task/Job.hpp>

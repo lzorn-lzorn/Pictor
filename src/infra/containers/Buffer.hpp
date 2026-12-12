@@ -7,16 +7,14 @@
 #include <span>
 #include <iterator>
 #include <optional>
-#include <memory>
 #include <stdexcept>
 #include <array>
 #include <algorithm>
-// #include <thread>
-// #include <iostream>
 
-#include "infra/common/Common.hpp"
+// CacheLineSize 等基础常量/原语(原引用的 infra/common/Common.hpp 并不存在, 已修正为实际头).
+#include <infra/common/Basic.hpp>
 
-namespace pictor::infra
+namespace infra
 {
 constexpr inline bool isPowerOf2(size_t N)
 {

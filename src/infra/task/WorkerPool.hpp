@@ -22,9 +22,19 @@
 #include <infra/task/Job.hpp>
 #include <infra/task/TraceRing.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
-namespace task { struct WorkerState; }
+namespace task {
+    struct WorkerState;
+
+    /**
+     * @brief 谓词: 当前线程是否为某线程池的 worker 线程(读取任务模块 TLS).
+     * @note 供图执行等跨模块代码区分"池 worker"与"驱动线程": 命名亲和队列
+     *       的排空只能由驱动线程(非 worker)承担, 避免在 worker 上代行
+     *       主线程独占的 Main 亲和任务.
+     */
+    [[nodiscard]] bool isOnAnyWorkerThread() noexcept;
+}
 
 /**
  * @brief 任务优先级(0..3, 数值越大优先级越高).
@@ -147,9 +157,11 @@ public:
      * @param Priority EPriority  优先级(须 < Count; 越界返回 false).
      * @return bool  已入队为 true; 越界、未初始化或停止中则丢弃并返回 false.
      * @note 阻塞式提交: 队列满时以 relax/yield 退避重试直到成功或停止.
-     *       worker 线程上的提交直接入本地 WS-deque(LIFO 缓存局部性),
-     *       优先级维度仅作用于外部(非 worker)提交; 需要非阻塞语义请用
-     *       trySubmit.
+     *       【本池】worker 线程(经 TLS 归属校验 Worker->Owner == this)上的
+     *       提交直接入本地 WS-deque(LIFO 缓存局部性); 他池 worker 与外部
+     *       线程一律走 injector —— 多池并存时提交绝不串池、绝不按他池
+     *       下标写统计. 优先级维度仅作用于 injector 路径; 需要非阻塞语义
+     *       请用 trySubmit.
      */
     bool submit(Job Item, EPriority Priority = EPriority::Normal);
 
@@ -158,7 +170,8 @@ public:
      * @param Item Job  任务.
      * @param Priority EPriority  优先级(须 < Count; 越界返回 false).
      * @return bool  已入队为 true; 越界、未初始化或停止中为 false.
-     * @note worker 线程上的提交与 submit 同样走本地 WS-deque.
+     * @note 与本池 worker 的归属校验同 submit: 仅本池 worker 入本地
+     *       WS-deque, 其余线程(含他池 worker)走 injector.
      */
     bool trySubmit(Job Item, EPriority Priority = EPriority::Normal);
 
@@ -167,14 +180,31 @@ public:
      * @param Item Job  任务.
      * @param Thread ENamedThread  目标命名线程(须在 [Main, Audio]; Any/越界返回 false).
      * @return bool  已入队为 true; 越界、未初始化或停止中则丢弃并返回 false.
+     * @note 阻塞式: 队列满时退避重试直到成功或停止 —— 若调用线程同时是该
+     *       队列的唯一消费者, 请改用 tryPushNamed + 排空重试(见 TaskGraph
+     *       的 Main 亲和入队路径), 避免消费者阻塞在自己负责排空的队列上.
      */
     bool submitNamed(Job Item, ENamedThread Thread);
+
+    /**
+     * @brief 非阻塞提交到命名线程队列: 队列满、未初始化或停止中立即返回 false.
+     * @param Item Job  任务.
+     * @param Thread ENamedThread  目标命名线程(须在 [Main, Audio]; Any/越界返回 false).
+     * @return bool  已入队为 true.
+     * @note 供图执行(Main 亲和节点)使用: 入队失败时调用方先 pumpNamed 排空
+     *       一次再重试 —— 驱动线程既是提交者也是消费者, 不再因阻塞式提交
+     *       死锁(大量 Main 根节点超过队列容量时超时检查仍可达).
+     */
+    bool tryPushNamed(Job Item, ENamedThread Thread) noexcept;
 
     /**
      * @brief 驱动某命名线程队列(消费并执行, 有界排水防活锁).
      * @param Thread ENamedThread  目标命名线程.
      * @note 主线程等待语义: 循环中调用本函数 + tryExecuteOne.
      * @note 未初始化时为空操作(无队列可消费).
+     * @note TLS 归属校验: 仅本池 worker 调用时计入其本池统计; 他池 worker
+     *       与外部线程按帮忙执行线程计入 HelperStats(绝不按他池下标访问
+     *       本池 Stats).
      */
     void pumpNamed(ENamedThread Thread);
 
@@ -182,6 +212,8 @@ public:
      * @brief 尽力执行一个任务(worker 循环与"帮忙执行"共用).
      * @return bool  执行了一个任务为 true; 未初始化时为 false.
      * @note 顺序: 本地 LIFO → injector(优先级 + aging) → 窃取.
+     * @note TLS 归属校验: 仅本池 worker 使用其本地队列与本池统计; 他池
+     *       worker / 外部线程按帮忙执行线程处理(HelperStats + 窃取轮转).
      */
     bool tryExecuteOne();
 
@@ -204,6 +236,9 @@ public:
      *       (CancellationPoint/spawn/enqueueCore) 已按停止语义收敛, 但用户裸
      *       Job(fromCallable)若阻塞(等 IO/外部事件), 排空将无法返回,
      *       requestStop/~WorkerPool 会随之挂起 —— 用户任务必须可收敛.
+     * @note 排空可能执行到 Main 亲和任务(含图任务的 thunk, 后者仅做 CAS
+     *       检查即退出, 不会重跑已取消节点) —— 应避免在 worker / 无关线程
+     *       上调用 requestStop(引擎经主线程关闭, 属既有设计).
      */
     void requestStop() noexcept;
 
@@ -238,4 +273,4 @@ private:
     std::unique_ptr<Impl> ImplPtr;
 };
 
-} // namespace pictor::infra
+} // namespace infra

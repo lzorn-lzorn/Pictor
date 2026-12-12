@@ -10,7 +10,7 @@
 #include <cstddef>
 #include <mutex>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 constexpr size_t DefaultChunkBytes = 1024 * 1024; // 默认块大小：1 MiB. 既能摊销 syscall 成本,又不至于过大浪费.
 constexpr size_t MinChunkBytes     = 64 * 1024;   // 最小块：64 KiB. 避免小请求触发过小的块.
 

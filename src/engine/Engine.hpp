@@ -14,7 +14,7 @@
 #include <infra/task/TaskError.hpp>
 #include <infra/task/WorkerPool.hpp>
 
-namespace pictor::runtime {
+namespace pictor {
 
 class Initializer;
 
@@ -59,4 +59,4 @@ private:
     std::unique_ptr<Initializer> InitializerPtr;
 };
 
-} // namespace pictor::runtime
+} // namespace pictor

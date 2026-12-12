@@ -29,7 +29,7 @@
 #include <infra/string/impl/iterator/CodePointIterator.hpp>
 #include <infra/common/Exception.hpp>
 
-namespace pictor::infra{
+namespace infra{
 /**
  * @brief 非拥有字符串视图
  * @tparam CharType 底层字符类型 char / char16_t / char32_t
@@ -347,6 +347,6 @@ private:
 using StringView   = BasicStringView<char>;
 using StringView16 = BasicStringView<char16_t>;
 using StringView32 = BasicStringView<char32_t>;
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_STRINGVIEW_HPP

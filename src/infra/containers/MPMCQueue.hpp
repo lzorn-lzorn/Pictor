@@ -20,10 +20,11 @@
 //   通过 CAS 在入队/出队位置的原子计数器上竞争, 实现无锁同步.
 //
 // ■ 用法:
-//  pictor::infra::MPMCQueue<int, 1024> queue;
+//  infra::MPMCQueue<int, 1024> queue;
 //
 //   // 生产者线程
-//   if (queue.tryPush(42))
+//   int Value = 42;
+//   if (queue.tryPush(Value))      // 入队成功后才移动 Value(失败时原值完好)
 //       std::cout << "入队成功" << std::endl;
 //
 //   // 消费者线程
@@ -44,7 +45,7 @@
 #include <infra/common/Exception.hpp>
 #include <infra/common/Basic.hpp>
 
-namespace pictor::infra
+namespace infra
 {
 
 // ============================================================================
@@ -52,18 +53,24 @@ namespace pictor::infra
 // ============================================================================
 //
 // 模板参数:
-//   Ty        — 队列元素类型, 必须满足 MoveConstructible
-//   Capacity — 队列容量, 必须为 2 的幂 (如 256, 512, 1024, 4096)
-//              用位掩码取模, 因此必须为 2 的幂以获得最佳性能
+//   Ty        — 队列元素类型, 必须同时满足 nothrow 移动构造与 nothrow 移动赋值:
+//               认领槽位后两种移动操作都会发生(入队 = 移动赋值进槽, 出队 = 移动
+//               构造出槽), 任一操作抛出都会使该槽的序列号永不发布 —— 队列从此
+//               卡死, 且异常越过了无锁协议的承诺边界。
+//   Capacity — 队列容量, 必须 ≥ 2 且为 2 的幂 (如 256, 512, 1024, 4096):
+//               用位掩码取模, 因此必须为 2 的幂以获得最佳性能; 容量 1 时入队后
+//               该槽序列号同时满足下一次入队与出队条件 —— 满/空不可区分, 未消费
+//               的值会被覆盖。
 //
 template<typename Ty, size_t Capacity = 1024>
-    requires (Capacity > 0 && (Capacity & (Capacity - 1)) == 0)
+    requires (Capacity >= 2 && (Capacity & (Capacity - 1)) == 0)
 class MPMCQueue
 {
     static_assert(
-        std::is_nothrow_move_constructible_v<Ty> ||
+        std::is_nothrow_move_constructible_v<Ty> &&
         std::is_nothrow_move_assignable_v<Ty>,
-        "MPMCQueue: Ty must be nothrow move constructible or nothrow move assignable"
+        "MPMCQueue: Ty must be nothrow move constructible AND nothrow move assignable "
+        "(认领后入队/出队两种移动都会发生, 任一抛出即槽位序号不发布, 队列卡死)"
     );
 public:
     using value_type = Ty;
@@ -107,15 +114,17 @@ public:
     /** 
      * @brief 尝试入队一个元素 (生产者调用)
      * @return: true = 入队成功, false = 队列已满
+     * @note item 仅在入队成功后处于 moved-from 状态; 失败时原值完好,
+     *       所有权不转移 —— 调用方失败路径可安全处置(析构/重试/归还)。
      *
      * 流程:
      *   1. load(EnqueuePos)     -> 获取当前想要写入的位置 pos
      *   2. load(cell.Sequence)  -> 读取该 cell 的序列号 seq
      *   3. 如果 seq == pos      -> 表示该 cell 空闲可写,
      *      CAS(EnqueuePos, pos, pos+1) 抢占此位置
-     *   4. 写入数据, 更新 cell.Sequence = pos + 1 (标记为 "可读取")
+     *   4. 移动写入数据, 更新 cell.Sequence = pos + 1 (标记为 "可读取")
      */
-    [[nodiscard]] bool tryPush(Ty item)
+    [[nodiscard]] bool tryPush(Ty& item)
     {
         Cell_T* cell;
         size_t pos = EnqueuePos.load(std::memory_order_relaxed);
@@ -252,4 +261,4 @@ public:
     [[nodiscard]] static consteval size_t capacity() { return Capacity; }
 };
 
-} // namespace pictor::infra
+} // namespace infra

@@ -24,7 +24,7 @@
 
 #include <infra/memory/MemoryAllocator.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 template<typename T>
 class EncodedPtr {
@@ -60,7 +60,7 @@ private:
     explicit EncodedPtr(T *Raw) noexcept { Encoded = encode(Raw); }
 
     [[nodiscard]] static std::uintptr_t key() noexcept {
-        return SecurityContext::instance().Salt;
+        return impl::SecurityContext::instance().Salt;
     }
 
     [[nodiscard]] static std::uintptr_t encode(T *Raw) noexcept {
@@ -131,6 +131,6 @@ void releaseEncoded(EncodedPtr<T> &Ptr, const size_t Count = 1) {
     EncodedPtrFactory::releaseArray<T>(Ptr, Count);
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // PICTOR_ENCODEDPTR_HPP

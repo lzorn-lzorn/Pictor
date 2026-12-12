@@ -37,7 +37,7 @@
 #   define ANY_EXPORT
 #endif
 
-namespace pictor::infra{
+namespace infra{
 namespace impl{
 using TypeId_t = const void *;
 
@@ -454,6 +454,6 @@ Any makeAny(std::initializer_list<U> InitParamList, Args &&... ConsturctParams) 
     return Any(std::in_place_type_t<T>(), InitParamList, std::forward<Args>(ConsturctParams)...);
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_ANY_H

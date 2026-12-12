@@ -38,7 +38,7 @@
 #include <infra/string/BasicString.hpp>
 #include <infra/string/InternedString.hpp>
 
-namespace pictor::infra{
+namespace infra{
 /**
  * @brief 全局驻留表(非可拷贝; 引擎通常持有单个全局实例)
  */
@@ -222,7 +222,8 @@ public:
             setError(ErrorOut, "InternTable::load: 数据截断(代次)");
             return false;
         }
-        const auto StoredGeneration = static_cast<std::uint8_t>(In[Pos]);
+        // 文件内代次字段: 仅按格式读取与审计, 不参与句柄代次计算(见文末代次推进说明)
+        [[maybe_unused]] const auto StoredGeneration = static_cast<std::uint8_t>(In[Pos]);
         Pos += 1;
         if (In.size() < Pos + 4) {
             setError(ErrorOut, "InternTable::load: 数据截断(条目数)");
@@ -262,8 +263,10 @@ public:
             AllEntries.push_back(E);
         }
         EntryCount = Count;
-        // 代次推进: 旧句柄(旧代次)全部失效
-        Generation = StoredGeneration == 0xFF ? 1 : static_cast<std::uint8_t>(StoredGeneration + 1);
+        // 代次由【表当前代次】推进(文件内 StoredGeneration 不参与计算):
+        // 同一代次、不同内容的两份存档先后 load 也会使旧句柄全部失效,
+        // 不会因存档内代次相同而让旧句柄通过校验并解析成另一字符串.
+        Generation = Generation == 0xFF ? 1 : static_cast<std::uint8_t>(Generation + 1);
         return true;
     }
 
@@ -364,6 +367,6 @@ inline InternTable &getGlobalInternTable() {
     static InternTable GGlobalInternTable;
     return GGlobalInternTable;
 }
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_INTERNTABLE_HPP

@@ -13,7 +13,7 @@
 #include <thread>
 #include <unordered_map>
 
-namespace pictor::infra::task {
+namespace infra::task {
 
 // 每节点执行状态(持久分配, 每次执行原位重置) —— 从公开头下沉到内部实现.
 struct NodeRun {
@@ -93,11 +93,13 @@ inline constexpr auto     RunSyncSleepStep  = std::chrono::microseconds(100);
 
 /**
  * @brief 单次执行中每节点的入队负载(每次执行原位重置).
- * @note 持有执行核心的 shared_ptr: 已取消的迟到任务执行时核心仍存活,
- *       任务入口只做一次 CAS 检查即退出, 不悬空.
+ * @note 只持有执行核心的 weak_ptr(不构成强引用环): thunk 入口先 lock,
+ *       失败即退出(防御迟到任务); 执行期间核心由 GraphRun 的 RunCore
+ *       强引用保活, 在途任务由 InFlightJobs 计数协议保证在 doRunSync
+ *       返回前全部退出 —— 图存储随外部 GraphRun 释放, 不再泄漏.
  */
 struct NodeJobData {
-    std::shared_ptr<GraphRunCore> Core;
+    std::weak_ptr<GraphRunCore> Core;
     NodeId Node;
 };
 
@@ -114,8 +116,10 @@ struct NodeRunArrayDeleter {
 
 /**
  * @brief 执行核心: 单次执行的全部可变状态.
- * @note 由 GraphRun 与全部在途任务负载共享持有; 共享 GraphDef 的存储,
- *       因此迟到任务读取节点状态/定义永远安全(与 GraphDef 对象同寿命).
+ * @note 由 GraphRun(执行期间)与在途任务载荷(weak_ptr, 不形成强引用环)
+ *       共享: 载荷只持 weak_ptr, 执行期保活由 GraphRun::RunCore 承担;
+ *       doRunSync 以"全部节点终态 && 在途任务归零"为返回条件, 返回后
+ *       不再存在任何指向 JobDatas 的迟到任务, 核心可安全随 GraphRun 销毁.
  * @note 执行状态(NodeStates)属于本核心而非 GraphStorage: 同一 GraphDef
  *       的多个 GraphRun 并发执行互不干扰.
  */
@@ -128,6 +132,10 @@ struct GraphRunCore {
 
     std::stop_source      StopSource;
     std::atomic<uint32_t> CompletedCount{0};
+    // 在途任务计数: enqueueCore 入队前自增, invokeNodeThunk 退出时自减.
+    // doRunSync 的返回条件 = 全部节点终态 && 本计数归零 —— 保证返回后
+    // 队列中不再有指向 JobDatas 的迟到任务(载荷可随核心安全销毁).
+    std::atomic<uint32_t> InFlightJobs{0};
     // 终态计数即唤醒(acq_rel + release): doRunSync 空闲等待被即时唤醒,
     // 不再依赖最长 100µs 的轮询.
     std::counting_semaphore<1u << 30> Progress{0};
@@ -174,14 +182,46 @@ void failNodeCore(task::GraphRunCore& Core, NodeId Node, TaskError Error);
  * @brief 按亲和分发入队一个已 Queued 的节点.
  * @note 入队被拒绝(池停止 / 队列无驱动者等)时把节点转为 Failed 并触发
  *       可达取消 —— 绝不把节点永久卡死在 Queued 使整图挂起.
+ * @note Main 亲和采用【非阻塞入队 + 排空重试】: 驱动线程(非 worker)入队
+ *       失败时就地 pumpNamed(Main) 排空一次再重试 —— 主线程既是提交者
+ *       也是消费者, doRunSync 的超时检查始终可达, 大量 Main 根节点不再
+ *       因阻塞式提交死锁; worker 线程不代行 Main 亲和任务(渲染等主线程
+ *       独占资源), 仅退避重试(驱动线程持续泵队, 队列必然前进).
+ * @note 入队前先自增 InFlightJobs, 入队被拒时回退 —— 与 thunk 退出的
+ *       自减配合构成"在途任务"协议(见 GraphRunCore::InFlightJobs).
  */
 void enqueueCore(task::GraphRunCore& Core, NodeId const Node) {
     NodeDef const& Def = Core.Storage->Nodes[Node.Index];
     Job Item{&Core.JobDatas[Node.Index], &invokeNodeThunk};
-    bool const Accepted = (Def.Affinity == ENamedThread::Any)
-        ? Core.ActivePool->submit(Item, Def.Priority)
-        : Core.ActivePool->submitNamed(Item, Def.Affinity);
+    // 先计在途再入队: 保证 thunk 的自减不可能先于本自增(队列推入在自增之后).
+    Core.InFlightJobs.fetch_add(1, std::memory_order_relaxed);
+    bool Accepted = false;
+    if (Def.Affinity == ENamedThread::Any) {
+        Accepted = Core.ActivePool->submit(Item, Def.Priority);
+    } else if (Def.Affinity == ENamedThread::Main) {
+        for (;;) {
+            if (Core.ActivePool->tryPushNamed(Item, ENamedThread::Main)) {
+                Accepted = true;
+                break;
+            }
+            if (Core.ActivePool->isStopping()) {
+                break;
+            }
+            if (isOnAnyWorkerThread()) {
+                // worker 线程: 不代行 Main 亲和任务, 退避重试 —— doRunSync
+                // 驱动线程在等待循环中持续泵队, 队列必然前进(无死锁).
+                relax();
+            } else {
+                // 驱动线程自身: 就地排空一次再重试. 递归深度受"每次重试前
+                // 队列被重新填满"事件次数约束(总入队数有限), 实际极浅.
+                Core.ActivePool->pumpNamed(ENamedThread::Main);
+            }
+        }
+    } else {
+        Accepted = Core.ActivePool->submitNamed(Item, Def.Affinity);
+    }
     if (!Accepted) {
+        Core.InFlightJobs.fetch_sub(1, std::memory_order_relaxed);
         failNodeCore(Core, Node, makeNodeFailedError(
             "task queue rejected node (pool stopping or no driver for its affinity)"));
     }
@@ -286,17 +326,23 @@ void finishNodeCore(task::GraphRunCore& Core, NodeId const Node) {
 
 /**
  * @brief 节点执行 thunk(池任务入口).
- * @note 迟到的已取消任务: 核心经负载 shared_ptr 保活, 首次 CAS 失败即
- *       返回, 不再解引用核心的任何其它字段.
+ * @note 载荷只持核心 weak_ptr(无强引用环): lock 失败(核心已销毁, 防御
+ *       路径)直接退出; lock 成功后先 CAS Queued→Running, 失败即退出,
+ *       绝不进一步解引用执行状态. 在途计数 InFlightJobs 在本入口所有
+ *       退出路径结算, 供 doRunSync 判定"迟到任务已全部排空".
  */
 void invokeNodeThunk(void* Raw) noexcept {
     task::NodeJobData const& Data = *static_cast<task::NodeJobData const*>(Raw);
-    task::GraphRunCore& Core = *Data.Core;
-    NodeRun& State = Core.States[Data.Node.Index];
+    std::shared_ptr<task::GraphRunCore> const Core = Data.Core.lock();
+    if (!Core) {
+        return;   // 迟到任务: 核心已随 GraphRun 销毁(防御路径), 无动作
+    }
+    NodeRun& State = Core->States[Data.Node.Index];
 
     uint32_t Expected = stateValue(ENodeState::Queued);
     if (!State.State.compare_exchange_strong(
             Expected, stateValue(ENodeState::Running), std::memory_order_acq_rel)) {
+        Core->InFlightJobs.fetch_sub(1, std::memory_order_acq_rel);   // 迟到任务退出结算
         return;
     }
 
@@ -305,60 +351,61 @@ void invokeNodeThunk(void* Raw) noexcept {
            "invariant violation: running node still has pending predecessors");
 
     // 观测: 执行线程的追踪环记录本节点的 Begin/End(带节点与执行 id)
-    uint32_t const RunId = Core.CurrentRunId.load(std::memory_order_relaxed);
+    uint32_t const RunId = Core->CurrentRunId.load(std::memory_order_relaxed);
     TraceEvent Event;
     Event.Kind = ETraceEventKind::Begin;
     Event.NodeIndex = Data.Node.Index;
     Event.RunId = static_cast<uint16_t>(RunId);
     Event.TimestampNs = nowNanoseconds();
-    Core.ActivePool->threadLocalTrace().push(Event);
+    Core->ActivePool->threadLocalTrace().push(Event);
 
-    JobContext Context{Data.Core, Data.Node};
+    JobContext Context{Core, Data.Node};
     std::expected<void, TaskError> Result;
 #if HAS_EXCEPTIONS
     try {
-        Result = Core.Storage->Nodes[Data.Node.Index].Fn(Context);
+        Result = Core->Storage->Nodes[Data.Node.Index].Fn(Context);
     } catch (std::exception const& Exception) {
         Result = std::unexpected(makeNodeFailedError(Exception.what()));
     } catch (...) {
         Result = std::unexpected(makeNodeFailedError("node threw unknown exception"));
     }
 #else
-    Result = Core.Storage->Nodes[Data.Node.Index].Fn(Context);
+    Result = Core->Storage->Nodes[Data.Node.Index].Fn(Context);
 #endif
 
     Event.Kind = ETraceEventKind::End;
     Event.TimestampNs = nowNanoseconds();
-    Core.ActivePool->threadLocalTrace().push(Event);
+    Core->ActivePool->threadLocalTrace().push(Event);
 
     if (!Result) {
-        failNodeCore(Core, Data.Node, Result.error());
+        failNodeCore(*Core, Data.Node, Result.error());
     } else {
-        finishNodeCore(Core, Data.Node);
+        finishNodeCore(*Core, Data.Node);
     }
+    Core->InFlightJobs.fetch_sub(1, std::memory_order_acq_rel);
 }
 
 } // namespace
 
-} // namespace pictor::infra::task
+} // namespace infra::task
 
-namespace pictor::infra {
+namespace infra {
 // 内部类型与文件级助手经 using 引入: 公开方法仍以无前缀名引用内部实现.
-using pictor::infra::task::GraphRunCore;
-using pictor::infra::task::GraphStorage;
-using pictor::infra::task::NodeRun;
-using pictor::infra::task::NodeJobData;
-using pictor::infra::task::GNextGraphGeneration;
-using pictor::infra::task::MaxRecordedFailures;
-using pictor::infra::task::RunSyncSpinBudget;
-using pictor::infra::task::RunSyncSleepStep;
-using pictor::infra::task::nowNanoseconds;
-using pictor::infra::task::stateValue;
-using pictor::infra::task::packExtraDeps;
-using pictor::infra::task::getExtraDepsRunId;
-using pictor::infra::task::getExtraDepsCount;
-using pictor::infra::task::enqueueCore;
-using pictor::infra::task::propagateSuccessCore;
+using infra::task::GraphRunCore;
+using infra::task::GraphStorage;
+using infra::task::NodeRun;
+using infra::task::NodeJobData;
+using infra::task::GNextGraphGeneration;
+using infra::task::MaxRecordedFailures;
+using infra::task::RunSyncSpinBudget;
+using infra::task::RunSyncSleepStep;
+using infra::task::nowNanoseconds;
+using infra::task::stateValue;
+using infra::task::packExtraDeps;
+using infra::task::getExtraDepsRunId;
+using infra::task::getExtraDepsCount;
+using infra::task::enqueueCore;
+using infra::task::propagateSuccessCore;
 
 // ============================ GraphBuilder ==================================
 
@@ -676,6 +723,9 @@ void GraphRun::doReset() {
     task::GraphRunCore& Core = *RunCore;
     uint32_t const NodeCount = Define->getNodeCount();
     Core.CompletedCount.store(0, std::memory_order_relaxed);
+    // 在途计数清零: 上一轮 doRunSync 以其归零为返回条件, 队列中不存在
+    // 跨轮遗留的迟到任务(无驱动者亲和除外 —— 该类轮次本就不会返回).
+    Core.InFlightJobs.store(0, std::memory_order_relaxed);
     Core.Failures.clear();
     Core.TruncatedFailures = 0;
     Core.StopSource = std::stop_source{};
@@ -690,7 +740,10 @@ void GraphRun::doReset() {
         // 依赖字: RunId<<32 | 0(计数清零), 代际与计数绑定为单一原子存储.
         State.ExtraDeps.store(packExtraDeps(RunId, 0), std::memory_order_relaxed);
         State.Propagated.store(0, std::memory_order_relaxed);
-        Core.JobDatas[Index] = task::NodeJobData{RunCore, NodeId{Index, Define->getGeneration()}};
+        // 载荷只写 weak_ptr: 不形成核心自引用环(执行期保活见 doRunSync).
+        Core.JobDatas[Index] = task::NodeJobData{
+            .Core = std::weak_ptr<task::GraphRunCore>(RunCore),
+            .Node = NodeId{Index, Define->getGeneration()}};
     }
 }
 
@@ -786,7 +839,12 @@ GraphRunResult GraphRun::doRunSync(
     bool TimeoutFired = false;
 
     uint32_t SpinBudget = RunSyncSpinBudget;
-    while (!isFinished()) {
+    // 返回条件: 全部节点终态 且 在途任务归零 —— 后者保证返回后不存在仍
+    // 指向 JobDatas 的迟到任务(核心可随 GraphRun 安全销毁, 见
+    // GraphRunCore::InFlightJobs). 等待循环中的 pumpNamed(Main) 会同时
+    // 执行图外引擎的 Main 队列任务(每轮至多 WorkerPoolNamedDrainBound 个)
+    // —— 引擎初始化期无图外 Main 任务, 属既有设计(见 requestStop 排空语义).
+    while (!isFinished() || Core.InFlightJobs.load(std::memory_order_acquire) != 0) {
         if (Stop.stop_requested() || (Timeout.has_value() && std::chrono::steady_clock::now() >= Deadline)) {
             if (Timeout.has_value() && !Stop.stop_requested() && !TimeoutFired &&
                 std::chrono::steady_clock::now() >= Deadline) {
@@ -816,7 +874,7 @@ GraphRunResult GraphRun::doRunSync(
                     }
                 }
             }
-            // 取消全部未运行节点, 继续循环等待 Running 排空
+            // 取消全部未运行节点, 继续循环等待 Running 排空与在途任务退出
             requestStop();
             doCancelAll();
         }
@@ -825,7 +883,7 @@ GraphRunResult GraphRun::doRunSync(
             SpinBudget = RunSyncSpinBudget;
             continue;
         }
-        if (isFinished()) {
+        if (isFinished() && Core.InFlightJobs.load(std::memory_order_acquire) == 0) {
             break;
         }
         if (SpinBudget != 0) {
@@ -904,4 +962,4 @@ void ExtraDependency::release() const noexcept {
     }
 }
 
-} // namespace pictor::infra
+} // namespace infra

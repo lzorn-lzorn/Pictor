@@ -22,7 +22,7 @@
 #   include <unistd.h>
 #endif
 
-namespace pictor::infra{
+namespace infra{
 
 std::expected<std::string, IniError> readIniFile(std::string_view FilePath)
 {
@@ -277,4 +277,4 @@ std::expected<IniMappedFile, IniError> mapIniFile(std::string_view FilePath)
 #endif
 }
 
-} // namespace pictor::infra
+} // namespace infra

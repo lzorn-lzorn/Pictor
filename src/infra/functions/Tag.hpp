@@ -38,9 +38,9 @@
 #include <unordered_map>
 
 #include <infra/math/Hash.hpp>
-#include <infra/string/detail/FixedString.hpp>
+#include <infra/string/FixedString.hpp>
 
-namespace pictor::infra{
+namespace infra{
 
 // ===========================================================================
 // Tag: 8 字节唯一标识
@@ -522,15 +522,15 @@ inline TagTable &getGlobalTagTable() {
     return GGlobalTagTable;
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 namespace std{
 /**
  * @brief std::hash 特化: Tag 的哈希即 id(查找零哈希计算)
  */
 template<>
-struct hash<pictor::infra::Tag> {
-    size_t operator()(pictor::infra::Tag InTag) const noexcept {
+struct hash<infra::Tag> {
+    size_t operator()(infra::Tag InTag) const noexcept {
         return static_cast<size_t>(InTag.getId());
     }
 };

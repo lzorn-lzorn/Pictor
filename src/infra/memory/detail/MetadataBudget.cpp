@@ -12,7 +12,7 @@
 #include <infra/common/Basic.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 namespace {
 [[nodiscard]] size_t normalizeRequestSize(const size_t Size) noexcept {
     return Size == 0 ? 1 : Size;
@@ -96,7 +96,11 @@ void *MetadataBudget::tryBumpCurrentChunk(const EMetadataCategory Cat, const siz
             return nullptr;
         }
 
-        const size_t Padding  = -reinterpret_cast<uintptr_t>(Current->Data + Cur) & (Alignment - 1);
+        // 对齐填充: 与 BootstrapArena::allocate 同构; (Alignment - (Addr & Mask)) & Mask
+        // 等价于 (-Addr) & Mask, 但避免对无符号取负(MSVC C4146).
+        const size_t Padding =
+            (Alignment - (reinterpret_cast<uintptr_t>(Current->Data + Cur) & (Alignment - 1))) &
+            (Alignment - 1);
         const size_t Consumed = Padding + Size;
         if (Consumed > Current->Capacity - Cur) [[unlikely]] {
             return nullptr;
@@ -287,4 +291,4 @@ void MetadataBudget::clearRejectionInjection() noexcept {
 }
 #endif
 
-} // namespace pictor::infra::impl
+} // namespace infra::impl

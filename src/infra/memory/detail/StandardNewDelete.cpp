@@ -24,7 +24,7 @@
 #include <new>
 
 namespace {
-using pictor::infra::AllocatorFacade;
+using infra::AllocatorFacade;
 
 inline constexpr size_t DefaultNewAlignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
 } // namespace
@@ -115,8 +115,8 @@ void operator delete[](void *Ptr, std::align_val_t, const std::nothrow_t &) noex
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-namespace pictor::infra::impl {
+namespace infra::impl {
 // 占位引用: 强制链接器把本对象拉入最终二进制(见文件头说明).
 void EnsureStandardNewDeleteLinked() {
 }
-} // namespace pictor::infra::impl
+} // namespace infra::impl

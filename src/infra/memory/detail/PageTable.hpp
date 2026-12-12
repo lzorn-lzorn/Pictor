@@ -26,7 +26,7 @@
 #include <infra/memory/detail/MetadataBudget.hpp>
 #include <infra/memory/detail/MemSpan.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 
 class PageToSpanTable {
 public:
@@ -49,7 +49,7 @@ public:
      * @brief 以系统页大小构造页表(页大小必须为 2 的幂, 否则回退 4KB).
      */
     explicit PageToSpanTable(const size_t PageSize) noexcept
-        : PageShift(pictor::infra::isPowerOfTwo(PageSize) ? std::bit_width(PageSize) - 1 : 12) {
+        : PageShift(infra::isPowerOfTwo(PageSize) ? std::bit_width(PageSize) - 1 : 12) {
     }
 
     /**
@@ -146,6 +146,6 @@ private:
     const size_t                             PageShift       = 12; // 运行期系统页位移(4KB→12, 16KB→14)
 };
 
-} // namespace pictor::infra::impl
+} // namespace infra::impl
 
 #endif //PICTOR_PAGETABLE_HPP

@@ -11,13 +11,13 @@
 //
 // 命名: 类型大驼峰, 枚举 E- 前缀, 函数小驼峰动词开头(devnote.md).
 // 内部实现(std::error_category 单例)位于 impl/TaskErrorImpl.hpp,
-// 命名空间 pictor::infra::task, 不对外暴露.
+// 命名空间 infra::task, 不对外暴露.
 
 #include <cstdint>
 #include <string>
 #include <system_error>
 
-namespace pictor::infra {
+namespace infra {
 
 /**
  * @brief 任务系统业务错误码.
@@ -91,11 +91,11 @@ struct TaskError {
  */
 [[nodiscard]] TaskError makeTimeoutError(std::string Message = {});
 
-} // namespace pictor::infra
+} // namespace infra
 
 #include <infra/task/impl/TaskErrorImpl.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 inline std::error_code makeTaskErrorCode(ETaskErrorCode const Code) noexcept {
     return {static_cast<int>(Code), task::getTaskErrorCategory()};
@@ -121,4 +121,4 @@ inline TaskError makeTimeoutError(std::string Message) {
     return TaskError{makeTaskErrorCode(ETaskErrorCode::Timeout), std::move(Message)};
 }
 
-} // namespace pictor::infra
+} // namespace infra

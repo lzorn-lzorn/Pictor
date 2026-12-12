@@ -2,7 +2,7 @@
 #include <infra/memory/detail/VirtualMemory.hpp>
 #include <infra/common/Basic.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 void *BootstrapArena::allocate(size_t Size, size_t Alignment) noexcept {
     // 归一化：Size 至少 1, Alignment 至少 max_align_t
     if (Size == 0) {
@@ -18,7 +18,11 @@ void *BootstrapArena::allocate(size_t Size, size_t Alignment) noexcept {
     for (;;) {
         if (Chunk* Current = CurrentChunk.load(std::memory_order_acquire)) [[likely]] {
             size_t Cur = Current->Offset.load(std::memory_order_relaxed);
-            const size_t Padding = -reinterpret_cast<uintptr_t>(Current->Data + Cur) & (Alignment - 1);
+            // 对齐填充: (Alignment - (Addr & (Alignment-1))) & (Alignment-1),
+            // 与 (-Addr) & (Alignment-1) 等价, 但避免对无符号取负(MSVC C4146).
+            const size_t Padding =
+                (Alignment - (reinterpret_cast<uintptr_t>(Current->Data + Cur) & (Alignment - 1))) &
+                (Alignment - 1);
             const size_t Consumed = Padding + Size;
             if (Consumed <= Current->Capacity - Cur) {
                 // 快路径：无锁 CAS 抢占块内空间

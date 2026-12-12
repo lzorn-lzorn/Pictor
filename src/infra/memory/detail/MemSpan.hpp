@@ -10,7 +10,7 @@
 #include <infra/memory/detail/MemoryCommon.hpp>
 #include <infra/memory/detail/VirtualMemory.hpp>
 
-namespace pictor::infra::impl{
+namespace infra::impl{
 /**
  * @brief span 元数据：一个 span 仅服务一个 size class，内部块通过侵入式单链表组织。
  * @note 通过 FreeBlocks 驱动 Full / Partial / Empty 状态机；页级内存由 PageSpan 描述。

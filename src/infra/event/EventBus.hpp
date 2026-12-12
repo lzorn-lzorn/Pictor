@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <string>
@@ -39,11 +40,12 @@
 #include <utility>
 #include <vector>
 
+#include <infra/common/Exception.hpp>
 #include <infra/containers/MPMCQueue.hpp>
 #include <infra/containers/ObjectPool.hpp>
 #include <infra/event/Event.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 // ---- 总线配置 ----
 struct BusConfig {
@@ -55,7 +57,7 @@ struct BusConfig {
     BusConfig() = default;
 };
 
-// ---- 统计(owner 线程读取;inbox 相关计数为原子,由任意线程写入) ----
+// ---- 统计(owner 线程读取;inbox / 池化相关计数为原子,由任意线程写入) ----
 struct BusStats {
     uint64_t EmittedImmediate   = 0;
     uint64_t EmittedDeferred    = 0;
@@ -63,13 +65,13 @@ struct BusStats {
     uint64_t Dispatched         = 0;
     uint64_t DroppedDeferred    = 0;
     std::atomic<uint64_t> DroppedInbox{0};
-    uint64_t OversizeAllocated  = 0;  // 池化分配次数(槽位获取,非底层块)
+    std::atomic<uint64_t> OversizeAllocated{0};  // 池化分配次数(任意线程 pushInbox 也计入)
     uint64_t SweptNodes         = 0;
 };
 
 // ---- inbox 策略:单线程总线用空实现(与真实队列同接口,派发代码零分支) ----
 struct NoInbox {
-    bool tryPush(EventPacket) { return false; }
+    bool tryPush(EventPacket&) { return false; }
     std::optional<EventPacket> tryPop() { return std::nullopt; }
     template <class OutputIt>
     size_t tryPopBulk(OutputIt, size_t) { return 0; }
@@ -113,6 +115,10 @@ private:
 };
 
 // ---- 超大事件池:分块平板(槽位地址永不失效,嵌套派发/扩容安全) ----
+// 线程模型: FreeHead 是无锁 CAS 空闲链(任意线程压/弹); 块表(Chunks)与扩容
+// 由 Mutex 互斥 —— 块对象一经创建地址永不变(vector 重分配只移动 unique_ptr
+// 数组, 不移动块本身), 因此定位块之后, 槽位首 4 字节的链指针可在锁外无锁
+// 读写(先写链指针、再 CAS 发布槽号, release/acquire 配对)。
 class OversizePool {
     static constexpr uint32_t SlotsPerChunk = 8;
     struct alignas(16) Chunk {
@@ -120,42 +126,75 @@ class OversizePool {
     };
 
 public:
+    // 取槽(任意线程): 无锁 CAS 弹栈; 空栈时加锁扩容(冷路径)
     uint32_t alloc() {
-        if (FreeHead != EmptyNodeIndex) {
-            const uint32_t Slot = FreeHead;
-            FreeHead = linkOf(Slot);
-            return Slot;
+        for (;;) {
+            uint32_t Head = FreeHead.load(std::memory_order_acquire);
+            if (Head == EmptyNodeIndex) {
+                std::lock_guard Lock(Mutex);
+                // 双检: 并发弹空后他线程可能刚扩容完
+                if (FreeHead.load(std::memory_order_relaxed) == EmptyNodeIndex) {
+                    Chunks.push_back(std::make_unique<Chunk>());
+                    const uint32_t Base =
+                        static_cast<uint32_t>((Chunks.size() - 1) * SlotsPerChunk);
+                    Chunk* const NewChunk = Chunks.back().get();
+                    // 新块槽 1..N-1 以与 free 相同的 CAS 协议压栈(锁内直接用裸块指针)
+                    for (uint32_t I = 1; I < SlotsPerChunk; ++I) {
+                        pushSlotRaw(NewChunk, I, Base + I);
+                    }
+                    return Base;  // 新块槽 0 直接取走
+                }
+                continue;  // 重新弹栈
+            }
+            Chunk* const C = chunkOf(Head);
+            const uint32_t Next = linkOf(C, Head % SlotsPerChunk);
+            if (FreeHead.compare_exchange_weak(Head, Next, std::memory_order_acq_rel,
+                                               std::memory_order_acquire)) {
+                return Head;
+            }
         }
-        Chunks.push_back(std::make_unique<Chunk>());
-        const uint32_t Base = static_cast<uint32_t>((Chunks.size() - 1) * SlotsPerChunk);
-        for (uint32_t I = 1; I < SlotsPerChunk; ++I) {
-            setLink(Base + I, FreeHead);
-            FreeHead = Base + I;
-        }
-        return Base;  // 新块槽位 0 直接取走
     }
 
-    void free(uint32_t Slot) {
-        setLink(Slot, FreeHead);
-        FreeHead = Slot;
+    // 归还槽(任意线程): 无锁 CAS 压栈
+    void free(uint32_t Slot) noexcept {
+        pushSlotRaw(chunkOf(Slot), Slot % SlotsPerChunk, Slot);
     }
 
-    [[nodiscard]] void* data(uint32_t Slot) const noexcept {
-        return Chunks[Slot / SlotsPerChunk]->Data + (Slot % SlotsPerChunk) * MaxPayloadSize;
+    // 槽位 → 负载地址(任意线程; 槽位在占用期内地址稳定)
+    [[nodiscard]] void* data(uint32_t Slot) const {
+        return chunkOf(Slot)->Data + (Slot % SlotsPerChunk) * MaxPayloadSize;
     }
 
 private:
-    void setLink(uint32_t Slot, uint32_t Next) {
-        std::memcpy(data(Slot), &Next, sizeof(Next));
+    // 定位槽位所属块(与扩容互斥; 返回的块指针长期有效)
+    [[nodiscard]] Chunk* chunkOf(uint32_t Slot) const {
+        std::lock_guard Lock(Mutex);
+        return Chunks[Slot / SlotsPerChunk].get();
     }
-    [[nodiscard]] uint32_t linkOf(uint32_t Slot) const {
+
+    static void setLink(Chunk* C, uint32_t SlotInChunk, uint32_t Next) noexcept {
+        std::memcpy(C->Data + SlotInChunk * MaxPayloadSize, &Next, sizeof(Next));
+    }
+    [[nodiscard]] static uint32_t linkOf(Chunk* C, uint32_t SlotInChunk) noexcept {
         uint32_t Next = 0;
-        std::memcpy(&Next, data(Slot), sizeof(Next));
+        std::memcpy(&Next, C->Data + SlotInChunk * MaxPayloadSize, sizeof(Next));
         return Next;
+    }
+    // 空闲链压栈: 先写链指针、再 CAS 发布槽号(release), 弹栈侧 acquire 配对
+    void pushSlotRaw(Chunk* C, uint32_t SlotInChunk, uint32_t Slot) noexcept {
+        for (;;) {
+            uint32_t Head = FreeHead.load(std::memory_order_relaxed);
+            setLink(C, SlotInChunk, Head);
+            if (FreeHead.compare_exchange_weak(Head, Slot, std::memory_order_release,
+                                               std::memory_order_relaxed)) {
+                return;
+            }
+        }
     }
 
     std::vector<std::unique_ptr<Chunk>> Chunks;
-    uint32_t FreeHead = EmptyNodeIndex;
+    std::atomic<uint32_t> FreeHead{EmptyNodeIndex};
+    mutable std::mutex Mutex;   // 保护 Chunks 块表与扩容(冷路径)
 };
 
 // ---- 延迟环:定长 SPSC,owner 线程独占,零原子;水位线防重入 ----
@@ -387,9 +426,8 @@ public:
         EventPacket Pkt;
         constructPayload<E>(Pkt, Idx, std::forward<A>(Args)...);
         ++Stats.EmittedImmediate;
-        ++DispatchDepth;
+        DispatchScope Scope(DispatchDepth);  // RAII: 回调异常同样回退深度
         dispatchNow(Pkt);
-        --DispatchDepth;
     }
 
     template <event E, class... A>
@@ -401,8 +439,11 @@ public:
             onOverflow<E>(false);
             return;
         }
-        EventPacket& Pkt = Deferred.slot(Deferred.Tail);
-        constructPayload<E>(Pkt, Idx, std::forward<A>(Args)...);
+        // constructPayload 会先析构槽内残留(flush 移出后遗留的已移动内联对象),
+        // 再原位构造新负载 —— 满环回调内重入 emitDeferred 亦不会覆盖正在派发
+        // 的事件(该事件已被 flush 移出环, 驻留在派发栈上)。
+        EventPacket& Slot = Deferred.slot(Deferred.Tail);
+        constructPayload<E>(Slot, Idx, std::forward<A>(Args)...);
         ++Deferred.Tail;  // 单调计数,索引时 & Mask;u32 回绕按 2^32 计
         ++Stats.EmittedDeferred;
     }
@@ -414,10 +455,10 @@ public:
         const uint32_t Idx = EventMetaInfo<E>::index();
         EventPacket Pkt;
         constructPayload<E>(Pkt, Idx, std::forward<A>(Args)...);
-        if (InboxStore.tryPush(std::move(Pkt))) {
+        if (InboxStore.tryPush(Pkt)) {  // 入队成功才移动转移所有权;失败时 Pkt 完好
             Stats.EmittedInbox.fetch_add(1, std::memory_order_relaxed);
         } else {
-            release(Pkt);  // 丢弃:归还负载
+            release(Pkt);  // 丢弃:归还负载(队列已满)
             onOverflow<E>(true);
         }
     }
@@ -430,23 +471,34 @@ public:
         Deferred.Watermark = Deferred.Tail;
         uint32_t Dispatched = 0;
 
-        ++DispatchDepth;  // 排空期间退订走墓碑路径,末尾统一清扫
+        DispatchScope Scope(DispatchDepth);  // 排空期间退订走墓碑路径,末尾统一清扫
         EventPacket Batch[64];
-        for (size_t Count = InboxStore.tryPopBulk(Batch, 64); Count > 0;
-             Count = InboxStore.tryPopBulk(Batch, 64)) {
-            for (size_t I = 0; I < Count; ++I) {
-                Batch[I].Seq = ++Seq;
-                dispatchNow(Batch[I]);
+        try {
+            for (size_t Count = InboxStore.tryPopBulk(Batch, 64); Count > 0;
+                 Count = InboxStore.tryPopBulk(Batch, 64)) {
+                for (size_t I = 0; I < Count; ++I) {
+                    Batch[I].Seq = ++Seq;
+                    dispatchNow(Batch[I]);
+                    ++Dispatched;
+                }
+            }
+            while (Deferred.Head != Deferred.Watermark) {
+                // 先把事件包整体移出环再派发: 回调内重入 emitDeferred 复用同槽
+                // 也不会覆盖正在派发的负载(负载已在本函数栈上); 移出后槽内仅剩
+                // 可析构残留(内联)或空槽(池化), 下次写入前由 constructPayload 清理。
+                EventPacket Pkt = std::move(Deferred.slot(Deferred.Head++));
+                Pkt.Seq = ++Seq;
+                dispatchNow(Pkt);
                 ++Dispatched;
             }
+        } catch (...) {
+            // 回调抛出: 当前批次中尚未派发的包统一归还(已释放的包钩子已清空,
+            // 重复释放为安全空操作); 延迟环中未取出的槽不受影响, 下一轮继续。
+            for (EventPacket& P : Batch) {
+                release(P);
+            }
+            throw;
         }
-        while (Deferred.Head != Deferred.Watermark) {
-            EventPacket& Pkt = Deferred.slot(Deferred.Head++);
-            Pkt.Seq = ++Seq;
-            dispatchNow(Pkt);
-            ++Dispatched;
-        }
-        --DispatchDepth;
 
         sweepTombstones();
         Stats.Dispatched += Dispatched;
@@ -471,6 +523,18 @@ public:
     [[nodiscard]] const std::string& name() const noexcept { return Name; }
 
 private:
+    // 派发深度守卫: 回调异常等所有退出路径统一回退(替代手工 ++/-- 的泄漏窗口)
+    class DispatchScope {
+    public:
+        explicit DispatchScope(uint32_t& Depth) noexcept : DepthRef(Depth) { ++DepthRef; }
+        ~DispatchScope() noexcept { --DepthRef; }
+        DispatchScope(const DispatchScope&)            = delete;
+        DispatchScope& operator=(const DispatchScope&) = delete;
+
+    private:
+        uint32_t& DepthRef;
+    };
+
     void checkThread() const {
 #ifndef NDEBUG
         assert(OwnerThreadId == std::this_thread::get_id() &&
@@ -616,55 +680,93 @@ private:
     // ---- 负载构造 / 归还 ----
     template <event E, class... A>
     void constructPayload(EventPacket& Pkt, uint32_t Idx, A&&... Args) {
+        // 槽位复用(延迟环移出后的残留 / 复用包): 先析构残留负载; 池化残留
+        // (防御性: 正常移动已转移所有权, 不应出现)归还槽位。
+        const bool WasPooled = (Pkt.Flags & PooledFlag) != 0;
+        const uint32_t Slot  = WasPooled ? Pkt.pooledSlot() : 0;
+        Pkt.destroySelf();  // 析构负载并清空生命周期钩子
+        if (WasPooled) {
+            Oversize.free(Slot);
+        }
+
         Pkt.TypeIndex   = Idx;
         Pkt.PayloadSize = static_cast<uint16_t>(sizeof(E));
-        Pkt.Flags       = 0;
+        Pkt.Seq         = 0;
         void* Where = Pkt.InlineStorage;
         if constexpr (sizeof(E) > InlineSize) {
-            const uint32_t Slot = Oversize.alloc();
-            ++Stats.OversizeAllocated;
-            Where = Oversize.data(Slot);
+            const uint32_t NewSlot = Oversize.alloc();
+            Stats.OversizeAllocated.fetch_add(1, std::memory_order_relaxed);
+            Where = Oversize.data(NewSlot);
             Pkt.Flags |= PooledFlag;
-            Pkt.setPooled(Where, Slot);
+            Pkt.setPooled(Where, NewSlot);
         }
-        std::construct_at(reinterpret_cast<E*>(Where), std::forward<A>(Args)...);
+        // 事件构造可能抛出(用户类型构造失败): 池化路径须归还已取出的槽位,
+        // 否则每次构造失败泄漏一个槽(池只有固定 chunk, 反复失败会耗尽)。
+        // PICTOR_TRY 兼容无异常构建(此时 construct_at 不可能抛出, catch 体为死代码).
+        PICTOR_TRY {
+            std::construct_at(reinterpret_cast<E*>(Where), std::forward<A>(Args)...);
+        }
+        PICTOR_CATCH_ALL {
+            if constexpr (sizeof(E) > InlineSize) {
+                Stats.OversizeAllocated.fetch_sub(1, std::memory_order_relaxed);
+                Oversize.free(Pkt.pooledSlot());
+                Pkt.Flags &= ~PooledFlag;   // 清池化标记: 避免后续 release 双归还
+            }
+            PICTOR_RETHROW;
+        }
+        // 捕获类型擦除生命周期钩子: 此后移动 / 析构 / 归还全程不查注册表
+        // (派发路径零注册表访问; 平凡类型钩子为 nullptr, 零开销)。放在构造
+        // 之后: 事件构造抛出时钩子仍为空, 包析构不触碰未构造对象。
+        if constexpr (!std::is_trivially_destructible_v<E>) {
+            Pkt.Dtor = &destroyPayload<E>;
+        }
+        if constexpr (!std::is_trivially_copyable_v<E>) {
+            Pkt.MoveCtor = &moveConstructPayload<E>;
+        }
     }
 
+    // 归还负载: 析构 + 池化槽位回池 + 清空生命周期钩子(复用/析构安全)。
+    // 任意线程可调用(pushInbox 溢出丢弃路径在生产者线程执行)。
     void release(EventPacket& Pkt) {
-        EventTypeRegistry& Registry = EventTypeRegistry::instance();
-        if (Pkt.Flags & PooledFlag) {
-            Registry.destroy(Pkt.TypeIndex, Pkt.pooledPayload());
-            Oversize.free(Pkt.pooledSlot());
-        } else {
-            Registry.destroy(Pkt.TypeIndex, Pkt.InlineStorage);
+        const bool WasPooled = (Pkt.Flags & PooledFlag) != 0;
+        const uint32_t Slot  = WasPooled ? Pkt.pooledSlot() : 0;
+        Pkt.destroySelf();
+        if (WasPooled) {
+            Oversize.free(Slot);
         }
-        Pkt.Flags = 0;
     }
 
-    // ---- 扇出:单次间接调用,零分配、零锁 ----
+    // ---- 扇出:单次间接调用,零分配、零锁、零注册表访问 ----
     void dispatchNow(EventPacket& Pkt) {
         ensureTypeCapacity(Pkt.TypeIndex);  // 可预测分支;兜底跨线程 inbox 的新类型
-        uint32_t Node = Types[Pkt.TypeIndex].Head;
-        while (Node != EmptyNodeIndex) {
-            auto It = NodePool.getIterator(Node);
-            const uint32_t Next = It->Next;
-            if (!It->IsTombstone) {
-                // 限次计数在调用前捕获:Fn 可能触发嵌套订阅 → 节点池重分配,It 失效
-                const uint32_t Remaining = It->TimesRemaining;
-                It->Fn(Pkt, It->Userdata);
-                if (Remaining != 0) {  // 限次订阅:实际被调用才计数(被 Consumed 截断不算)
-                    auto It2 = NodePool.getIterator(Node);  // 重取迭代器,安全
-                    if (Remaining == 1) {
-                        It2->IsTombstone = true;  // 派发中:打标,flush 末尾清扫
-                    } else {
-                        It2->TimesRemaining = Remaining - 1;
+        try {
+            uint32_t Node = Types[Pkt.TypeIndex].Head;
+            while (Node != EmptyNodeIndex) {
+                auto It = NodePool.getIterator(Node);
+                const uint32_t Next = It->Next;
+                if (!It->IsTombstone) {
+                    // 限次订阅: 先扣减/打墓碑、再调用回调 —— 回调内重入同类型
+                    // 事件不再命中本节点(subscribeOnce 恰被调用一次); 本节点即将
+                    // 被调用, 计数语义与"实际被调用才计数"一致(被 Consumed 截断
+                    // 的后继节点根本不会走到这里)。
+                    const uint32_t Remaining = It->TimesRemaining;
+                    if (Remaining != 0) {
+                        if (Remaining == 1) {
+                            It->IsTombstone = true;  // 派发中: 打标, flush 末尾清扫
+                        } else {
+                            It->TimesRemaining = Remaining - 1;
+                        }
+                    }
+                    It->Fn(Pkt, It->Userdata);
+                    if (Pkt.Flags & ConsumedFlag) {
+                        break;  // 可中断事件: 已被消费, 停止扇出
                     }
                 }
-                if (Pkt.Flags & ConsumedFlag) {
-                    break;  // 可中断事件:已被消费,停止扇出
-                }
+                Node = Next;
             }
-            Node = Next;
+        } catch (...) {
+            release(Pkt);  // 回调抛出: 先归还负载再重抛, 不泄漏、不破坏后续 flush
+            throw;
         }
         release(Pkt);  // 负载析构 + 池化槽位归还(平凡类型为 no-op)
     }
@@ -679,8 +781,8 @@ private:
         if (!OverflowLogged.exchange(true, std::memory_order_relaxed)) {
             std::fprintf(stderr,
                          "[EventBus] 队列溢出: 事件 %s 被丢弃(后续丢弃仅计数)\n",
-                         std::string(EventTypeRegistry::instance().nameOf(
-                                         EventMetaInfo<E>::index()))
+                         EventTypeRegistry::instance()
+                             .nameOf(EventMetaInfo<E>::index())
                              .c_str());
         }
         assert(false && "EventBus 队列溢出(Debug 策略: 断言; Release 策略: 丢弃+计数)");
@@ -734,6 +836,6 @@ inline SubscriptionHandle::Control::~Control() {
     }
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // PICTOR_EVENT_BUS_HPP

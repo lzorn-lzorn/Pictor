@@ -2,19 +2,17 @@
 // Initializer.cpp — 引擎初始化编排实现
 //
 
-#include <runtime/engine/Initializer.hpp>
+#include <engine/initializer/Initializer.hpp>
 
 #include <infra/memory/MemoryAllocator.hpp>
 
 #include <cstdio>
 
 // 已存在的真实子系统(渲染 = SDL 窗口 + Vulkan 后端)
-#include <runtime/renderer/Renderer.h>
+#include <engine/renderer/Renderer.h>
 
-namespace pictor::runtime {
+namespace pictor {
 namespace {
-
-// ============================ 具体子系统 ====================================
 
 // 渲染子系统: 包装 SDL 窗口 + Vulkan 后端(主线程亲和).
 class RendererSubsystem final : public IEngineSubsystem {
@@ -233,4 +231,4 @@ void Initializer::ShutdownInitialized() noexcept {
     IsInitialized = false;
 }
 
-} // namespace pictor::runtime
+} // namespace pictor

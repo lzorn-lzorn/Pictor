@@ -18,9 +18,10 @@
 //   * 终态计数(completeNode)是每个执行路径对运行状态的【最后一次访问】:
 //     计数到达节点总数时, 任何线程都不再触碰运行状态 —— 调用方看到
 //     isFinished() 后销毁 GraphRun/GraphDef 无悬空;
-//   * 迟到的已取消任务(stale job): 执行核心 GraphRunCore 由任务负载
-//     shared_ptr 持有, 任务入口先 CAS Queued→Running, 失败即返回, 不解引用
-//     已结束的执行;
+//   * 迟到的已取消任务(stale job): 节点载荷仅持有执行核心的 weak_ptr,
+//     任务入口先 lock + CAS Queued→Running, 失败即返回, 不解引用已结束的
+//     执行; doRunSync 以 InFlightJobs 计数保证返回时无在途任务, 核心随
+//     GraphRun 销毁而安全释放(无自引用环);
 //   * NodeId 带代际: 图重建后旧句柄被拒绝, 不产生野指针.
 //
 // 调度: 节点经 WorkerPool 执行; 亲和 Any 走池, Main 等命名线程走命名队列
@@ -28,7 +29,7 @@
 // Job::fromCoroutine 与池桥接.
 //
 // 内部实现(GraphStorage / NodeRun / GraphRunCore / 节点 thunk)位于
-// impl/TaskGraph.cpp, 命名空间 pictor::infra::task, 不对外暴露.
+// impl/TaskGraph.cpp, 命名空间 infra::task, 不对外暴露.
 
 #include <atomic>
 #include <cassert>
@@ -47,7 +48,7 @@
 #include <infra/task/TaskError.hpp>
 #include <infra/task/WorkerPool.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 namespace task {
     struct GraphRunCore;
@@ -279,9 +280,10 @@ private:
 
 /**
  * @brief 一次图执行(GraphRun).
- * @note 可移动不可拷贝; doRunSync 阻塞至全部节点终态后返回, 此后才可销毁.
- *       执行核心经 shared_ptr 与在途任务共享: 即使销毁后仍有迟到的已取消
- *       任务进入, 它们也只做一次 CAS 检查即退出, 不悬空.
+ * @note 可移动不可拷贝; doRunSync 阻塞至全部节点终态且无在途任务后返回,
+ *       此后才可销毁. 执行核心经 weak_ptr 与在途任务共享、以 InFlightJobs
+ *       计数 + doRunSync 局部 shared_ptr 保活: 返回时不存在迟到任务, 核心
+ *       不悬空、不泄漏.
  */
 class GraphRun {
 public:
@@ -375,4 +377,4 @@ private:
     std::shared_ptr<task::GraphRunCore> RunCore;
 };
 
-} // namespace pictor::infra
+} // namespace infra

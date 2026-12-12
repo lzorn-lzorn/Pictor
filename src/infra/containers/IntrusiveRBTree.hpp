@@ -39,7 +39,7 @@
  *         （对齐 boost::intrusive 的 compact 红黑节点表示）；因此要求
  *         指针至少 2 字节对齐（见文件尾 static_assert）。
  */
-namespace pictor::infra{
+namespace infra{
 class RBNodeBase {
 public:
     static constexpr bool Red   = false; ///< 红色（颜色位 = 0）
@@ -1258,6 +1258,6 @@ void swap(IntrusiveRBTree<T, CompareCallable, KeyOfValue, ConstantTimeSize> &L,
     L.swap(R);
 }
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // PICTOR_INTRUSIVERBTREE_H

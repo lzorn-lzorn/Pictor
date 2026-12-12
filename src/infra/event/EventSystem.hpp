@@ -26,7 +26,7 @@
 #include <infra/event/EventBus.hpp>
 #include <infra/memory/MemoryAllocator.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 class EventSystem {
 public:
@@ -72,6 +72,6 @@ private:
     static std::mutex& mutex();
 };
 
-} // namespace pictor::infra
+} // namespace infra
 
 #endif // PICTOR_EVENTSYSTEM_HPP

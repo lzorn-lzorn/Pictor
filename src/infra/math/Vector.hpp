@@ -9,7 +9,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace pictor::infra
+namespace infra
 {
 
 template <Arithmetic Ty, size_t Dimensions>
@@ -493,4 +493,4 @@ using Vec4i = Vector<int32_t, 4>;
     return std::abs(Left.dot(Right)) <= Tolerance * Left.length() * Right.length();
 }
 
-} // namespace pictor::infra
+} // namespace infra

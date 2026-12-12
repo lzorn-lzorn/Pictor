@@ -7,7 +7,7 @@
 
 /**
  * @file Normalize.hpp
- * @brief Unicode 规范化(pictor::infra::unicode): NFC / NFD / NFKC / NFKD(UAX #15)。
+ * @brief Unicode 规范化(infra::unicode): NFC / NFD / NFKC / NFKD(UAX #15)。
  *
  * 算法: 递归分解(含 Hangul 音节算法分解) → 规范排序(按组合类稳定排序)
  *       → 规范重组(码点对表 + Hangul 算法 + 组合排除集)。
@@ -26,7 +26,7 @@
 #include <infra/string/Unicode.hpp>
 #include <infra/string/impl/tables/unicode_tables/UnicodeData.hpp>
 
-namespace pictor::infra{
+namespace infra{
 namespace unicode{
 /** @brief 规范化形式 */
 enum class ENormalizeForm {
@@ -72,8 +72,11 @@ inline char32_t composeHangul(char32_t First, char32_t Second) noexcept {
         return HangulSBase +
                ((First - HangulLBase) * HangulVCount + (Second - HangulVBase)) * HangulTCount;
     }
+    // 合法尾辅音为 U+11A8..U+11C2(HangulTBase+1 起; HangulTBase=U+11A7 本身
+    // 不是尾辅音, 只是索引基准). 旧区间 [TBase, TBase+TCount) 错误包含 U+11A7,
+    // 使输入 U+AC00 U+11A7 被错误组合为 U+AC00 并删除第二个码点(NFC 应保留两码点).
     if (First >= HangulSBase && First < HangulSBase + HangulSCount &&
-        (First - HangulSBase) % HangulTCount == 0 && Second >= HangulTBase &&
+        (First - HangulSBase) % HangulTCount == 0 && Second > HangulTBase &&
         Second < HangulTBase + HangulTCount) {
         return First + (Second - HangulTBase);
     }
@@ -117,20 +120,27 @@ inline void decompose(char32_t CodePoint, bool Compatible, std::vector<char32_t>
 
 /** @brief 规范排序: 非起始组合标记按组合类稳定排序(UAX #15 3.11) */
 inline void canonicalOrder(std::vector<char32_t> *Buffer) noexcept {
-    for (std::size_t I = 1; I < Buffer->size(); ++I) {
-        const std::uint8_t Class = impl::combiningClassOf((*Buffer)[I]);
-        if (Class == 0) {
-            continue;
+    // 按组合段(相邻非零组合类的连续区间, 段界为组合类 0 的起始字符)分别
+    // 稳定排序: std::stable_sort 保证同类标记相对顺序不变(与旧插入排序语义
+    // 一致), 并把长组合标记序列的最坏复杂度从 O(n²) 降到 O(n log n).
+    std::size_t I = 0;
+    while (I < Buffer->size()) {
+        while (I < Buffer->size() && impl::combiningClassOf((*Buffer)[I]) == 0) {
+            ++I;
         }
-        std::size_t J = I;
-        while (J > 0) {
-            const std::uint8_t PrevClass = impl::combiningClassOf((*Buffer)[J - 1]);
-            if (PrevClass == 0 || PrevClass <= Class) {
-                break; // 起始字符阻挡, 或已有序(稳定)
-            }
-            std::swap((*Buffer)[J - 1], (*Buffer)[J]);
-            --J;
+        if (I >= Buffer->size()) {
+            break;
         }
+        const std::size_t SegmentBegin = I;
+        while (I < Buffer->size() && impl::combiningClassOf((*Buffer)[I]) != 0) {
+            ++I;
+        }
+        std::stable_sort(
+            Buffer->begin() + static_cast<std::ptrdiff_t>(SegmentBegin),
+            Buffer->begin() + static_cast<std::ptrdiff_t>(I),
+            [](char32_t Left, char32_t Right) noexcept {
+                return impl::combiningClassOf(Left) < impl::combiningClassOf(Right);
+            });
     }
 }
 
@@ -139,9 +149,13 @@ inline void compose(std::vector<char32_t> *Buffer) noexcept {
     if (Buffer->size() < 2) {
         return;
     }
+    // 读写下标压实: 被组合掉的标记不写入(Write 不推进), 结束统一 resize ——
+    // 消除逐项从 vector 中间 erase 的最坏 O(n²).
+    std::size_t Write      = 0;
     std::size_t StarterPos = 0;
     char32_t StarterCh     = (*Buffer)[0];
     std::uint8_t LastClass = impl::combiningClassOf(StarterCh);
+    (*Buffer)[Write++]     = StarterCh;
     for (std::size_t I = 1; I < Buffer->size(); ++I) {
         const char32_t Current   = (*Buffer)[I];
         const std::uint8_t Class = impl::combiningClassOf(Current);
@@ -151,20 +165,21 @@ inline void compose(std::vector<char32_t> *Buffer) noexcept {
                 Composed = composeHangul(StarterCh, Current);
             }
             if (Composed != 0) {
+                // 与 starter 组合成功: 覆盖 starter 槽并丢弃当前标记
                 (*Buffer)[StarterPos] = Composed;
                 StarterCh             = Composed;
-                Buffer->erase(Buffer->begin() + static_cast<std::ptrdiff_t>(I));
-                LastClass = 0; // 组合结果组合类恒 0
-                --I;           // 原地继续检查新码点
+                LastClass             = 0; // 组合结果组合类恒 0
                 continue;
             }
         }
         if (Class == 0) {
-            StarterPos = I;
+            StarterPos = Write; // 压实后的 starter 落点
             StarterCh  = Current;
         }
         LastClass = Class;
+        (*Buffer)[Write++] = Current;
     }
+    Buffer->resize(Write);
 }
 } // namespace impl
 
@@ -236,6 +251,6 @@ inline BasicString<CharType> normalizeNfkd(BasicStringView<CharType> View) {
     return normalize(View, ENormalizeForm::Nfkd);
 }
 } // namespace unicode
-} // namespace pictor::infra
+} // namespace infra
 
 #endif //PICTOR_INFRA_NORMALIZE_HPP

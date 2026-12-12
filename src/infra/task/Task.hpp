@@ -19,7 +19,7 @@
 //       Task<std::expected<T, TaskError>> 值通道.
 //
 // 内部实现(promise / awaiter / 完成哨兵 / 契约 fatal)位于 impl/TaskImpl.hpp,
-// 命名空间 pictor::infra::task, 不对外暴露.
+// 命名空间 infra::task, 不对外暴露.
 
 #include <atomic>
 #include <cassert>
@@ -28,7 +28,7 @@
 
 #include <infra/task/impl/TaskImpl.hpp>
 
-namespace pictor::infra {
+namespace infra {
 
 /**
  * @brief 惰性启动、单消费者、可移动的协程任务.
@@ -115,17 +115,17 @@ private:
     std::coroutine_handle<promise_type> Handle_ = nullptr;
 };
 
-} // namespace pictor::infra
+} // namespace infra
 
-namespace pictor::infra::task {
+namespace infra::task {
 
 template <typename T>
-inline pictor::infra::Task<T> TaskPromise<T>::get_return_object() noexcept {
-    return pictor::infra::Task<T>(std::coroutine_handle<TaskPromise>::from_promise(*this));
+inline infra::Task<T> TaskPromise<T>::get_return_object() noexcept {
+    return infra::Task<T>(std::coroutine_handle<TaskPromise>::from_promise(*this));
 }
 
-inline pictor::infra::Task<void> TaskPromise<void>::get_return_object() noexcept {
-    return pictor::infra::Task<void>(std::coroutine_handle<TaskPromise>::from_promise(*this));
+inline infra::Task<void> TaskPromise<void>::get_return_object() noexcept {
+    return infra::Task<void>(std::coroutine_handle<TaskPromise>::from_promise(*this));
 }
 
-} // namespace pictor::infra::task
+} // namespace infra::task
