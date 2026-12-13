@@ -103,49 +103,50 @@ struct Job {
             StoredType Callable;
             TaskError* ErrorSink;
         };
-        void* const Storage = AllocatorFacade::allocate(
-            sizeof(Payload), alignof(Payload), TaskResourceId, false, false);
+        void* const Storage = AllocatorFacade::allocate(sizeof(Payload), alignof(Payload), TaskResourceId, false, false);
         try {
-            return Job{new (Storage) Payload{
+            return Job{
+                new (Storage) Payload {
                            .Callable  = StoredType(std::forward<CallableType>(Func)),
-                           .ErrorSink = ErrorSink},
-                       [](void* Raw) noexcept {
-                Payload* const Self = static_cast<Payload*>(Raw);
-                // 恰好一次: 首个进入者认领; 重复/迟到票据直接返回, 除认领
-                // 标志外不解引用任何载荷字段(闭包可能已被就地析构).
-                if (Self->Claimed.exchange(1, std::memory_order_acq_rel) != 0) {
-                    return;
-                }
+                           .ErrorSink = ErrorSink
+                        },
+                [](void* Raw) noexcept {
+                    Payload* const Self = static_cast<Payload*>(Raw);
+                    // 恰好一次: 首个进入者认领; 重复/迟到票据直接返回, 除认领
+                    // 标志外不解引用任何载荷字段(闭包可能已被就地析构).
+                    if (Self->Claimed.exchange(1, std::memory_order_acq_rel) != 0) {
+                        return;
+                    }
 #if HAS_EXCEPTIONS
-                try {
-                    Self->Callable();
-                } catch (std::exception const& Exception) {
-                    if (Self->ErrorSink != nullptr) {
-                        *Self->ErrorSink = makeScopeFailedError(Exception.what());
-                    } else {
-                        // 无错误槽: 契约要求沿 noexcept 边界终止进程. 直接 throw;
-                        // 会触发 MSVC C4297, 改用显式 terminate 并保留异常上下文.
-                        std::fprintf(stderr, "[infra:task] 任务异常且无错误槽, 终止进程: %s\n",
-                                     Exception.what());
-                        std::terminate();
+                    try {
+                        Self->Callable();
+                    } catch (std::exception const& Exception) {
+                        if (Self->ErrorSink != nullptr) {
+                            *Self->ErrorSink = makeScopeFailedError(Exception.what());
+                        } else {
+                            // 无错误槽: 契约要求沿 noexcept 边界终止进程. 直接 throw;
+                            // 会触发 MSVC C4297, 改用显式 terminate 并保留异常上下文.
+                            std::fprintf(stderr, "[infra:task] 任务异常且无错误槽, 终止进程: %s\n", Exception.what());
+                            std::terminate();
+                        }
+                    } catch (...) {
+                        // 非 std 异常(如 int / 自定义非标准类型)同样经错误槽收敛,
+                        // 无错误槽时与上分支一致显式终止(保留原 noexcept 边界语义).
+                        if (Self->ErrorSink != nullptr) {
+                            *Self->ErrorSink = makeScopeFailedError("task threw non-std exception");
+                        } else {
+                            std::fprintf(stderr, "[infra:task] 任务抛出非 std 异常且无错误槽, 终止进程\n");
+                            std::terminate();
+                        }
                     }
-                } catch (...) {
-                    // 非 std 异常(如 int / 自定义非标准类型)同样经错误槽收敛,
-                    // 无错误槽时与上分支一致显式终止(保留原 noexcept 边界语义).
-                    if (Self->ErrorSink != nullptr) {
-                        *Self->ErrorSink = makeScopeFailedError("task threw non-std exception");
-                    } else {
-                        std::fprintf(stderr, "[infra:task] 任务抛出非 std 异常且无错误槽, 终止进程\n");
-                        std::terminate();
-                    }
-                }
 #else
-                Self->Callable();
+                    Self->Callable();
 #endif
-                // 闭包由认领者就地析构(资源恰好释放一次); 外壳本身不在此
-                // 归还 —— 见 @note 外壳保留.
-                Self->Callable.~StoredType();
-            }};
+                    // 闭包由认领者就地析构(资源恰好释放一次); 外壳本身不在此
+                    // 归还 —— 见 @note 外壳保留.
+                    Self->Callable.~StoredType();
+                }
+            }; // Job Over
         } catch (...) {
             // placement-new 抛异常: 票据尚未发布, 归还已分配内存, 不泄漏
             AllocatorFacade::deallocate(Storage, sizeof(Payload), alignof(Payload), TaskResourceId);

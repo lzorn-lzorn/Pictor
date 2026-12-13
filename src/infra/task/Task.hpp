@@ -42,15 +42,15 @@ public:
     using promise_type = task::TaskPromise<T>;
 
     Task() noexcept = default;
-    explicit Task(std::coroutine_handle<promise_type> Handle) noexcept : Handle_(Handle) {}
+    explicit Task(std::coroutine_handle<promise_type> Handle) noexcept : Handle(Handle) {}
 
-    Task(Task&& Other) noexcept : Handle_(std::exchange(Other.Handle_, nullptr)) {}
+    Task(Task&& Other) noexcept : Handle(std::exchange(Other.Handle, nullptr)) {}
     Task& operator=(Task&& Other) noexcept {
         if (this != &Other) {
-            if (Handle_) {
-                Handle_.destroy();
+            if (Handle) {
+                Handle.destroy();
             }
-            Handle_ = std::exchange(Other.Handle_, nullptr);
+            Handle = std::exchange(Other.Handle, nullptr);
         }
         return *this;
     }
@@ -58,18 +58,18 @@ public:
     Task& operator=(Task const&) = delete;
 
     ~Task() {
-        if (Handle_) {
-            assert((Handle_.promise().Done.load(std::memory_order_relaxed) ||
-                    !Handle_.promise().Started.load(std::memory_order_relaxed)) &&
+        if (Handle) {
+            assert((Handle.promise().Done.load(std::memory_order_relaxed) ||
+                    !Handle.promise().Started.load(std::memory_order_relaxed)) &&
                    "Task 只能在完成后(或从未启动时)销毁: 挂起中销毁会悬空其续体");
-            Handle_.destroy();
+            Handle.destroy();
         }
     }
 
     /**
      * @brief 谓词: 是否持有协程.
      */
-    explicit operator bool() const noexcept { return Handle_ != nullptr; }
+    explicit operator bool() const noexcept { return Handle != nullptr; }
 
     /**
      * @brief 谓词: 是否已完成(可无阻塞读取结果).
@@ -77,14 +77,35 @@ public:
      *       co_await(await_resume) 返回之后或任务从未启动时进行.
      */
     [[nodiscard]] bool isReady() const noexcept {
-        return Handle_ != nullptr && Handle_.promise().Done.load(std::memory_order_acquire);
+        return Handle != nullptr && Handle.promise().Done.load(std::memory_order_acquire);
+    }
+
+    /**
+     * @brief 非协程侧取结果(前置条件: isReady()).
+     * @return T  任务返回值(移出); 异常构建下任务内异常在此重新抛出.
+     * @note 供 TaskSystem::runAndWait 等主线程引导路径使用; 值取走即空,
+     *       同一 Task 只允许取一次.
+     */
+    [[nodiscard]] T get() {
+        assert(Handle != nullptr && isReady() && "Task::get: 任务未完成");
+        task::TaskPromise<T>& Promise = Handle.promise();
+#if HAS_EXCEPTIONS
+        if (Promise.Exception) {
+            std::rethrow_exception(Promise.Exception);
+        }
+#endif
+        if constexpr (std::is_void_v<T>) {
+            return;
+        } else {
+            return Promise.Value.takeValue();
+        }
     }
 
     /**
      * @brief 获取类型擦除的协程句柄(供调度器桥接, 如 Job::fromCoroutine).
      */
     [[nodiscard]] std::coroutine_handle<> getHandle() const noexcept {
-        return Handle_ ? std::coroutine_handle<>(Handle_) : std::coroutine_handle<>();
+        return Handle ? std::coroutine_handle<>(Handle) : std::coroutine_handle<>();
     }
 
     /**
@@ -92,8 +113,8 @@ public:
      * @note 与 detach() 配合: 标记 → 提交 → 放弃所有权.
      */
     Task& markDetached() & noexcept {
-        if (Handle_) {
-            Handle_.promise().IsDetached.store(true, std::memory_order_release);
+        if (Handle) {
+            Handle.promise().IsDetached.store(true, std::memory_order_release);
         }
         return *this;
     }
@@ -103,16 +124,16 @@ public:
      * @note 须先 markDetached() 并配合 Job::fromDetachedCoroutine(任务自毁);
      *       未提交即 detach 会泄漏帧.
      */
-    void detach() && noexcept { Handle_ = nullptr; }
+    void detach() && noexcept { Handle = nullptr; }
 
     /**
      * @brief 单消费者等待: 移动后 co_await, 内联启动未启动任务.
      */
-    task::TaskAwaiter<T> operator co_await() && noexcept { return task::TaskAwaiter<T>(Handle_); }
+    task::TaskAwaiter<T> operator co_await() && noexcept { return task::TaskAwaiter<T>(Handle); }
     task::TaskAwaiter<T> operator co_await() & = delete;
 
 private:
-    std::coroutine_handle<promise_type> Handle_ = nullptr;
+    std::coroutine_handle<promise_type> Handle = nullptr;
 };
 
 } // namespace infra

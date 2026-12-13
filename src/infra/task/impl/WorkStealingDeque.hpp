@@ -7,14 +7,18 @@
 // steal(公平性). Top/Bottom 各占独立缓存行, 单调递增且不回绕.
 //
 // 槽位直接存放 16 字节 Job(而非指针)且无数据竞争:
-//   * push: 槽位写入严格先于 Bottom 的 release 存储; 写入目标 Bottom&Mask
-//     只在 Bottom-Top < Capacity(未满)时发生, 此时该槽与任何窃取者已认领
-//     的槽位(Top&Mask, Top < Bottom)必不重合;
-//   * steal: 【先 CAS 赢取槽位、后读槽】—— 赢取者取得该槽位的独占读权.
-//     拥有者后续 push 读 Top(acquire) 必见认领推进: 若未满, 其写入目标与
-//     已认领槽不同; 若已满, 则先扩容换块, 旧块槽位不再被写. 因此"认领后读"
-//     与任何并发写不同槽, 不存在写读同槽并发(撕裂); 认领失败的窃取者未读
-//     任何槽位, 重试即可 —— 不存在"投机读 + CAS 事后失败"的复用竞争;
+//   * push: 槽位写入严格先于 Bottom 的 release 存储;
+//   * steal: 【先读槽、后 CAS 认领】(经典 Chase-Lev / Lê 修正算法顺序)——
+//     读取在程序序上先于认领, 因此任何"看见 Top 已推进"的拥有者动作都经
+//     acquire 与认领 CAS 的 release 同步而晚于该读取:
+//       - 满队列边界(Bottom-Top == Capacity): push 无扩容时写目标与认领槽
+//         同槽 —— 但该写入晚于认领者的读取, 认领者拿到的仍是旧条目, 新条目
+//         留在队列中由后续认领, 无双执行、无撕裂读;
+//       - 扩容拷贝范围 [Top, Bottom) 以拥有者观察到的 Top 为准: 若观察值
+//         已推进(槽被跳过), 则认领者要么早已读过旧块(旧块退役后不再被写),
+//         要么其认领 CAS 必败(读数作废, 绝不返回).
+//     认领失败时的作废读数在扩容竞态下可能来自未初始化槽位 —— 属 Chase-Lev
+//     修正算法的固有性质(读数绝不逃逸, 无实际危害);
 //   * 增长: 仅拥有者触发; 旧 buffer 延迟到析构归还(窃取者可能仍持有旧指针).
 
 #include <atomic>
@@ -117,28 +121,30 @@ public:
      * @brief 从顶部窃取任务(FIFO, 任意线程).
      * @param OutItem Job&  输出任务.
      * @return bool  窃取成功为 true.
-     * @note 先 CAS 赢取槽位、后读槽(见文件头注释的正确性论证): 认领失败时
-     *       本线程从未读取任何槽位, 与拥有者 push 的复用写之间无数据竞争.
+     * @note 先读槽、后认领(CAS): 读取在程序序上先于认领 —— 满队列边界下
+     *       "看见 Top 已推进"的拥有者写入/扩容拷贝必然晚于本次读取(见文件头
+     *       论证), 返回的条目与队列中条目绝不重叠(无双执行、无同槽写读撕裂).
+     *       认领失败(与其它窃取者/pop 竞争)时读数作废返回 false, 条目留给胜者.
      */
     bool steal(Job& OutItem) noexcept {
-        for (;;) {
-            int64_t const Top    = Top_.load(std::memory_order_acquire);
-            int64_t const Bottom = Bottom_.load(std::memory_order_acquire);
-            if (Top >= Bottom) {
-                return false;   // 空(近似视图)
-            }
-            // 认领槽位: 成功后本线程独占该槽的读权; 拥有者 pop 末位元素时
-            // 同样经 Top CAS 竞争 —— 败者(读到已推进的 Top)直接重试.
-            int64_t Expected = Top;
-            if (!Top_.compare_exchange_strong(Expected, Top + 1,
-                                              std::memory_order_acq_rel,
-                                              std::memory_order_relaxed)) {
-                continue;
-            }
-            BufferHeader* const Buffer = Buffer_.load(std::memory_order_acquire);
-            OutItem = Buffer->Slots[static_cast<size_t>(Top) & Buffer->Mask];
-            return OutItem.isValid();
+        int64_t const Top    = Top_.load(std::memory_order_acquire);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        int64_t const Bottom = Bottom_.load(std::memory_order_acquire);
+        if (Top >= Bottom) {
+            return false;   // 空(近似视图)
         }
+
+        // 先读槽(此刻尚无任何"看见认领"的写者能触碰该槽)……
+        BufferHeader* const Buffer = Buffer_.load(std::memory_order_acquire);
+        OutItem = Buffer->Slots[static_cast<size_t>(Top) & Buffer->Mask];
+        // ……后认领: 拥有者 pop 末位元素同样经 Top CAS 竞争, 败者读数作废.
+        int64_t Expected = Top;
+        if (!Top_.compare_exchange_strong(Expected, Top + 1,
+                                          std::memory_order_acq_rel,
+                                          std::memory_order_relaxed)) {
+            return false;
+        }
+        return OutItem.isValid();
     }
 
     /**

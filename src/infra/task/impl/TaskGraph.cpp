@@ -357,7 +357,7 @@ void invokeNodeThunk(void* Raw) noexcept {
     Event.NodeIndex = Data.Node.Index;
     Event.RunId = static_cast<uint16_t>(RunId);
     Event.TimestampNs = nowNanoseconds();
-    Core->ActivePool->threadLocalTrace().push(Event);
+    Core->ActivePool->getThreadLocalTrace().push(Event);
 
     JobContext Context{Core, Data.Node};
     std::expected<void, TaskError> Result;
@@ -375,7 +375,7 @@ void invokeNodeThunk(void* Raw) noexcept {
 
     Event.Kind = ETraceEventKind::End;
     Event.TimestampNs = nowNanoseconds();
-    Core->ActivePool->threadLocalTrace().push(Event);
+    Core->ActivePool->getThreadLocalTrace().push(Event);
 
     if (!Result) {
         failNodeCore(*Core, Data.Node, Result.error());

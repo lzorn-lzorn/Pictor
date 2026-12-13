@@ -245,7 +245,7 @@ public:
     /**
      * @brief 当前线程的追踪环形缓冲(worker 为私有实例, 其余线程为共享回退实例).
      */
-    [[nodiscard]] TraceRing<1024>& threadLocalTrace() noexcept;
+    [[nodiscard]] TraceRing<1024>& getThreadLocalTrace() noexcept;
 
 private:
     struct Impl;

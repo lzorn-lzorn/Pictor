@@ -215,7 +215,7 @@ private:
  */
 template <typename F>
     requires std::invocable<F, size_t>
-[[nodiscard]] Task<std::expected<void, TaskError>> parallelFor(
+[[nodiscard]] Task<std::expected<void, TaskError>> doParallelFor(
     WorkerPool& Pool, size_t Count, F Func, size_t Grain = 0) {
     using ItemResult = std::invoke_result_t<F, size_t>;
     static_assert(std::is_void_v<ItemResult> || std::convertible_to<ItemResult, std::expected<void, TaskError>>,
@@ -271,7 +271,7 @@ template <typename F>
 template <typename F>
     requires std::invocable<F, size_t>
 [[nodiscard]] Task<std::expected<void, TaskError>> parallelFor(size_t Count, F&& Func, size_t Grain = 0) {
-    co_return co_await parallelFor(WorkerPool::global(), Count, std::forward<F>(Func), Grain);
+    co_return co_await doParallelFor(WorkerPool::global(), Count, std::forward<F>(Func), Grain);
 }
 
 } // namespace infra

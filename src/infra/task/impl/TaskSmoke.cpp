@@ -56,7 +56,7 @@ namespace {
 }
 
 [[maybe_unused]] infra::Task<std::expected<void, infra::TaskError>> smokeParallelFor(WorkerPool& Pool) {
-    co_return co_await parallelFor(Pool, 64, [](size_t) {}, 8);
+    co_return co_await doParallelFor(Pool, 64, [](size_t) {}, 8);
 }
 
 // 延迟模式 API 面的编译期校验(函数不被调用, 不启动任何线程):
@@ -77,6 +77,53 @@ namespace {
     Job const First = Job::fromCallable([] { /* noop */ });
     Job const Second = First;   // 平凡拷贝: 重复票据提交必须安全(恰好一次执行)
     (void)Second;
+}
+
+// Future/Promise 端口协议的编译期校验(不执行: 仅实例化模板路径).
+[[maybe_unused]] infra::Promise<int> smokeFutureProducer() {
+    infra::Promise<int> P;
+    (void)P.setValue(42);
+    return P;
+}
+
+[[maybe_unused]] infra::Task<std::expected<void, infra::TaskError>> smokeFutureConsumer() {
+    auto P = smokeFutureProducer();
+    auto const Value = co_await P.getFuture();
+    if (!Value) {
+        co_return std::unexpected(Value.error());
+    }
+    co_return {};
+}
+
+// Fiber 类型的编译期校验(不执行: 不切换上下文, 不触碰栈).
+[[maybe_unused]] void smokeFiber() {
+    infra::Fiber<infra::TaskSystemFiberStackBytes> Fiber;
+    Fiber.reset([] { /* noop */ });
+    (void)Fiber.getState();
+}
+
+// FlowGraph 构建期路径的编译期校验(不执行: 只验证模板/类型戳/接线 API).
+[[maybe_unused]] infra::Task<std::expected<void, infra::TaskError>> smokeNodeFn(NodeContext& Ctx) {
+    (void)Ctx.getOutput<int>(0).setValue(1);
+    co_return {};
+}
+
+[[maybe_unused]] void smokeFlowGraph() {
+    infra::FlowGraph Graph("smoke");
+    auto& A = Graph.addNode("A", &smokeNodeFn);
+    A.addOutput<int>(0);
+    auto& B = Graph.addNode("B", &smokeNodeFn);
+    B.addOutput<int>(0);
+    B.addInput<int>(0, A, 0);
+    (void)Graph.build();
+}
+
+// TaskSystem 入口面的编译期校验(不执行: 不初始化单例、不启动线程).
+[[maybe_unused]] void smokeTaskSystemSurface() {
+    auto& System = infra::TaskSystem::self();
+    (void)System.isInitialized();
+    (void)System.isStopping();
+    (void)System.pool();
 }
 
 } // namespace

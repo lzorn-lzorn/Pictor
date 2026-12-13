@@ -1,11 +1,4 @@
 #pragma once
-// ============================================================================
-// TaskScopeImpl.hpp — TaskScope / parallelFor 内部实现
-// ============================================================================
-//
-// 内部实现(命名空间 infra::task): 作用域共享状态、join 等待器、
-// 失败记录与 ParallelFor 的单次迭代分派. 由公开头 TaskScope.hpp 引入.
-
 #include <atomic>
 #include <coroutine>
 #include <expected>

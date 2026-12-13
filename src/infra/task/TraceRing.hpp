@@ -65,13 +65,13 @@ public:
      *       一次 release 存储.
      */
     void push(TraceEvent const& Event) noexcept {
-        uint32_t const Head = Head_.load(std::memory_order_relaxed);
-        uint32_t const Tail = Tail_.load(std::memory_order_relaxed);
-        if (Head - Tail >= Capacity) {
+        uint32_t const TmpHead = Head.load(std::memory_order_relaxed);
+        uint32_t const TmpTail = Tail.load(std::memory_order_relaxed);
+        if (TmpHead - TmpTail >= Capacity) {
             return;   // 满: 丢弃新事件(不覆盖最旧, 不触碰读者在途槽位)
         }
-        Buffer_[Head & (Capacity - 1)] = Event;
-        Head_.store(Head + 1, std::memory_order_release);
+        Buffer[TmpHead & (Capacity - 1)] = Event;
+        Head.store(TmpHead + 1, std::memory_order_release);
     }
 
     /**
@@ -87,26 +87,26 @@ public:
     template <typename ConsumerFn>
         requires std::invocable<ConsumerFn, TraceEvent const&>
     void consume(ConsumerFn&& Consumer) noexcept {
-        uint32_t Tail = Tail_.load(std::memory_order_relaxed);
-        uint32_t const Head = Head_.load(std::memory_order_acquire);
-        while (Tail != Head) {
-            Consumer(Buffer_[Tail & (Capacity - 1)]);
-            ++Tail;
+        uint32_t TmpTail = Tail.load(std::memory_order_relaxed);
+        uint32_t const TmpHead = Head.load(std::memory_order_acquire);
+        while (TmpTail != TmpHead) {
+            Consumer(Buffer[TmpTail & (Capacity - 1)]);
+            ++TmpTail;
         }
-        Tail_.store(Tail, std::memory_order_relaxed);
+        Tail.store(TmpTail, std::memory_order_relaxed);
     }
 
     /**
      * @brief 丢弃全部未消费事件.
      */
     void clear() noexcept {
-        Tail_.store(Head_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        Tail.store(Head.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
 
 private:
-    alignas(CacheLineSize) std::atomic<uint32_t> Head_{0};
-    alignas(CacheLineSize) std::atomic<uint32_t> Tail_{0};
-    TraceEvent Buffer_[Capacity];
+    alignas(CacheLineSize) std::atomic<uint32_t> Head{0};
+    alignas(CacheLineSize) std::atomic<uint32_t> Tail{0};
+    TraceEvent Buffer[Capacity];
 };
 
 } // namespace infra

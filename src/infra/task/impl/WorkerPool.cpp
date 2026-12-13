@@ -427,13 +427,13 @@ void WorkerPool::doRunJob(Job Item, PerWorkerStats& Stats) noexcept {
     TraceEvent Event;
     Event.Kind = ETraceEventKind::Begin;
     Event.TimestampNs = task::nowNanoseconds();
-    threadLocalTrace().push(Event);
+    getThreadLocalTrace().push(Event);
 
     Item.Invoke(Item.Data);   // noexcept 契约
 
     Event.Kind = ETraceEventKind::End;
     Event.TimestampNs = task::nowNanoseconds();
-    threadLocalTrace().push(Event);
+    getThreadLocalTrace().push(Event);
 
     Stats.ExecutedCount.fetch_add(1, std::memory_order_relaxed);
 }
@@ -527,7 +527,7 @@ void WorkerPool::requestStop() noexcept {
     // jthread 析构时自动 join
 }
 
-TraceRing<1024>& WorkerPool::threadLocalTrace() noexcept {
+TraceRing<1024>& WorkerPool::getThreadLocalTrace() noexcept {
     if (task::GCurrentWorkerState != nullptr) {
         return task::GCurrentWorkerState->Trace;
     }
