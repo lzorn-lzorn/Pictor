@@ -45,6 +45,7 @@ bool TaskSystem::initialize(TaskSystemConfig Config) {
         return false;
     }
     NamedThreadIdleSleepUs = Config.NamedThreadIdleSleepUs;
+    FiberOwnerThread = std::this_thread::get_id();   // Fiber 池由初始化线程独占管理
     FiberPool = std::make_unique<Fiber<TaskSystemFiberStackBytes>[]>(Config.FiberPoolCount);
     FreeFibers.reserve(Config.FiberPoolCount);
     for (uint32_t Index = 0; Index < Config.FiberPoolCount; ++Index) {
@@ -70,9 +71,12 @@ void TaskSystem::shutdown() noexcept {
         Record.Thread.reset();
         Record.State.store(0, std::memory_order_relaxed);
     }
-    FreeFibers.clear();                                // ③ 纤程池归还(须均非 Running)
+    // P1 修复: 主池先于 Fiber 池回收 —— Pool.requestStop 现为完整生命周期
+    // 屏障(排空 + 显式 join 全部 worker), 返回后不再有在途任务触碰引擎资源,
+    // 此后才归还纤程池.
+    Pool.requestStop();                                // ③ 主池排空 + join
+    FreeFibers.clear();                                // ④ 纤程池归还(须均非 Running)
     FiberPool.reset();
-    Pool.requestStop();                                // ④ 主池排空语义
 }
 
 void TaskSystem::requestStop() noexcept {
@@ -162,8 +166,11 @@ bool TaskSystem::spawnNamedThread(ENamedThread Thread, std::function<void()> Hoo
 
 void TaskSystem::pumpNamedThread() {
     ENamedThread const Thread = task::GCurrentNamedThread;
+    // P1 修复: 未挂接命名线程时按主线程语义泵 Main 队列(帧循环/引导路径
+    // 无需额外泵即可推进 Main 亲和作业); Main 亲和与命名驱动统一入口.
     if (Thread == ENamedThread::Any || Thread == ENamedThread::Main) {
-        return;   // 主线程经 doRunSync/pumpUntilReady 泵 Main 队列
+        Pool.pumpNamed(ENamedThread::Main);
+        return;
     }
     if (std::to_underlying(Thread) - 2 >= TaskSystemNamedThreadSlots) {
         return;
@@ -180,9 +187,11 @@ NamedThreadStatus TaskSystem::getNamedThreadStatus(ENamedThread Thread) const no
         return Status;
     }
     NamedThreadRecord const& Record = NamedThreads[std::to_underlying(Thread) - 2];
-    Status.State     = static_cast<ENamedThreadState>(Record.State.load(std::memory_order_relaxed));
-    Status.Suspended = Record.Suspended.load(std::memory_order_relaxed);
-    Status.Executed  = Record.Executed.load(std::memory_order_relaxed);
+    Status.State      = static_cast<ENamedThreadState>(Record.State.load(std::memory_order_relaxed));
+    Status.Suspended  = Record.Suspended.load(std::memory_order_relaxed);
+    Status.Executed   = Record.Executed.load(std::memory_order_relaxed);
+    // P1 修复: 取真实队列深度(不再恒为 0).
+    Status.QueueDepth = Pool.getNamedQueueApproxDepth(Thread);
     return Status;
 }
 
@@ -201,8 +210,12 @@ void TaskSystem::notifyTaskResume(ENamedThread Thread) noexcept {
 }
 
 // ============================ Fiber 池 =======================================
+// P1 修复(契约明确化): 空闲表由初始化线程独占管理 —— 获取/归还均须在其上
+// 进行(debug 断言; 命名线程要使用纤程时, 由该线程经钩子移交所有权).
 
 FiberBase* TaskSystem::acquireFiber() noexcept {
+    assert(std::this_thread::get_id() == FiberOwnerThread &&
+           "acquireFiber: 必须在初始化线程上管理纤程池");
     if (FreeFibers.empty()) {
         return nullptr;
     }
@@ -212,6 +225,8 @@ FiberBase* TaskSystem::acquireFiber() noexcept {
 }
 
 void TaskSystem::releaseFiber(FiberBase& Fiber) noexcept {
+    assert(std::this_thread::get_id() == FiberOwnerThread &&
+           "releaseFiber: 必须在初始化线程上管理纤程池");
     assert(Fiber.getState() != FiberBase::EFiberState::Running &&
            Fiber.getState() != FiberBase::EFiberState::Suspended &&
            "releaseFiber: 不得归还 Running/Suspended 纤程");

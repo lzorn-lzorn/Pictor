@@ -66,7 +66,9 @@ public:
      */
     void push(TraceEvent const& Event) noexcept {
         uint32_t const TmpHead = Head.load(std::memory_order_relaxed);
-        uint32_t const TmpTail = Tail.load(std::memory_order_relaxed);
+        // P1 修复: 尾标 acquire 读 —— 消费完成(release 写 Tail)被观察到后,
+        // 槽位归还才构成 happens-before, 复用写与上一轮消费读无数据竞争.
+        uint32_t const TmpTail = Tail.load(std::memory_order_acquire);
         if (TmpHead - TmpTail >= Capacity) {
             return;   // 满: 丢弃新事件(不覆盖最旧, 不触碰读者在途槽位)
         }
@@ -93,7 +95,9 @@ public:
             Consumer(Buffer[TmpTail & (Capacity - 1)]);
             ++TmpTail;
         }
-        Tail.store(TmpTail, std::memory_order_relaxed);
+        // P1 修复: release 发布消费进度 —— 生产者 acquire 观察到新尾标后
+        // 才可安全复用槽位(与消费读构成 happens-before).
+        Tail.store(TmpTail, std::memory_order_release);
     }
 
     /**

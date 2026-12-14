@@ -215,12 +215,16 @@ bool WorkerPool::submit(Job Item, EPriority const Priority) {
         return true;
     }
     // 外部线程 / 他池 worker: 一律走 injector(归属校验见 trySubmit 同款注释).
-
+    // P0-8 修复: 停止检查移入重试循环且先于每次 tryPush —— 消除"通过检查后
+    // 暂停、排空结束后才入队"的窗口(已接受的作业不会在排空后成为孤儿).
     auto& Queue = Impl.Injectors[std::to_underlying(Priority)];
     uint32_t Failures = 0;
-    while (!Queue.tryPush(Item)) {
+    for (;;) {
         if (Impl.IsStopping.load(std::memory_order_relaxed)) {
             return false;
+        }
+        if (Queue.tryPush(Item)) {
+            break;
         }
         if (Failures++ < 64) {
             relax();
@@ -247,11 +251,15 @@ bool WorkerPool::submitNamed(Job Item, ENamedThread const Thread) {
     if (Item.Invoke == nullptr || Impl.IsStopping.load(std::memory_order_relaxed)) {
         return false;
     }
+    // P0-8: 停止检查先于每次 tryPush(同 submit).
     auto& Queue = Impl.NamedQueues[std::to_underlying(Thread)];
     uint32_t Failures = 0;
-    while (!Queue.tryPush(Item)) {
+    for (;;) {
         if (Impl.IsStopping.load(std::memory_order_relaxed)) {
             return false;
+        }
+        if (Queue.tryPush(Item)) {
+            break;
         }
         if (Failures++ < 64) {
             relax();
@@ -283,6 +291,14 @@ bool WorkerPool::tryPushNamed(Job Item, ENamedThread const Thread) noexcept {
     }
     Impl.IdleSemaphore.release();
     return true;
+}
+
+uint32_t WorkerPool::getNamedQueueApproxDepth(ENamedThread const Thread) const noexcept {
+    if (!ImplPtr || Thread == ENamedThread::Any ||
+        std::to_underlying(Thread) >= std::to_underlying(ENamedThread::Count)) {
+        return 0;
+    }
+    return static_cast<uint32_t>(ImplPtr->NamedQueues[std::to_underlying(Thread)].getSize());
 }
 
 bool WorkerPool::isStopping() const noexcept {
@@ -524,7 +540,15 @@ void WorkerPool::requestStop() noexcept {
             }
         }
     }
-    // jthread 析构时自动 join
+    // P0-8 修复: 排空后【显式 join 全部 worker】再返回 —— ① 返回后不再有
+    // 在途 worker, 已接受作业全部完成; ② 消除"worker 数组元素逆序析构 +
+    // 逐元素 join 期间, 未 join 的低下标 worker 仍在窃取已析构高下标队列"
+    // 的析构竞态(此后 jthread 的析构 join 均为空操作).
+    for (size_t Index = 0; Index < ImplPtr->WorkerCount; ++Index) {
+        if (ImplPtr->Workers[Index].Thread.joinable()) {
+            ImplPtr->Workers[Index].Thread.join();
+        }
+    }
 }
 
 TraceRing<1024>& WorkerPool::getThreadLocalTrace() noexcept {

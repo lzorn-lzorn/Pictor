@@ -55,16 +55,16 @@ public:
 
     /**
      * @brief 把恢复任务提交回池并挂起.
-     * @return bool  await_suspend 的 bool 语义: false = 挂起(提交成功后让出,
-     *         控制权归还恢复者), true = 不挂起(提交失败/池停止时继续内联
-     *         执行, 由 await_resume 检测停止状态并返回 Cancelled —— 避免
-     *         池停止后协程永久悬挂).
-     * @note 语义切勿倒置: 提交成功却返回 true 会让协程不挂起继续执行, 而已
+     * @return bool  await_suspend 的 bool 语义(C++23 [expr.await]/5.3):
+     *        true  = 保持挂起(提交成功: 恢复作业稍后在池上唤醒本协程);
+     *        false = 不挂起立即继续(提交失败/池停止: 内联推进, await_resume
+     *        检测停止状态返回 Cancelled —— 避免池停止后协程永久悬挂).
+     * @note 语义切勿倒置: 提交成功却返回 false 会让协程不挂起继续执行, 而已
      *       入队的恢复任务稍后仍会恢复这个(可能已完成的)协程 —— 恢复已
      *       完成/已析构帧属未定义行为, 表现为跳入已释放内存的偶发崩溃.
      */
     bool await_suspend(std::coroutine_handle<> Handle) const noexcept {
-        return !Pool_->submit(Job::fromCoroutine(Handle));
+        return Pool_->submit(Job::fromCoroutine(Handle));
     }
 
     [[nodiscard]] std::expected<void, TaskError> await_resume() const {
@@ -161,7 +161,9 @@ public:
      */
     [[nodiscard]] Task<std::expected<void, TaskError>> join() {
         task::TaskScopeState& State = *State_;
-        if (State.Pending.load(std::memory_order_acquire) != 0) {
+        // P1 修复: 完成事件可能跨批次早到(计数归零、哨兵落位前又有新 spawn
+        // 落位的窗口内被唤醒)—— 循环复核 Pending, 保证返回时确无未完成子任务.
+        while (State.Pending.load(std::memory_order_acquire) != 0) {
             co_await task::ScopeJoinAwaiter{&State};
         }
         if (State.Failed.load(std::memory_order_acquire)) {
@@ -233,7 +235,8 @@ template <typename F>
 
     size_t const WorkerCount = std::max<size_t>(1, Pool.getWorkerCount());
     size_t const GrainSize   = Grain != 0 ? Grain : std::max<size_t>(1, Count / (WorkerCount * 4));
-    size_t const ChunkCount  = (Count + GrainSize - 1) / GrainSize;
+    // P1 修复: 除法形式避免 Count + GrainSize - 1 回绕.
+    size_t const ChunkCount  = Count / GrainSize + (Count % GrainSize != 0 ? 1 : 0);
 
     if (ChunkCount == 1) {
         for (size_t Index = 0; Index < Count; ++Index) {
@@ -267,11 +270,13 @@ template <typename F>
 
 /**
  * @brief 并行 for(默认全局线程池).
+ * @note P1 修复: 直接转发到按值入口(doParallelFor 在调用点完成拷贝/移动),
+ *       不再创建一层借用 F&& 的惰性协程 —— "保存任务、稍后再等待"时无悬空.
  */
 template <typename F>
     requires std::invocable<F, size_t>
 [[nodiscard]] Task<std::expected<void, TaskError>> parallelFor(size_t Count, F&& Func, size_t Grain = 0) {
-    co_return co_await doParallelFor(WorkerPool::global(), Count, std::forward<F>(Func), Grain);
+    return doParallelFor(WorkerPool::global(), Count, std::forward<F>(Func), Grain);
 }
 
 } // namespace infra

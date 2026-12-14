@@ -791,23 +791,24 @@ GraphRunResult GraphRun::makeResult() const noexcept {
     task::GraphRunCore const& Core = *RunCore;
     uint32_t const NodeCount = Define->getNodeCount();
 
-    uint32_t DoneCount = 0;
+    // P1 修复: 计数以节点状态为准 —— ExecutedCount 只计成功完成,
+    // Failed/Cancelled 各自独立统计, 与诊断采样(Failures, 上限 64)分离.
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         uint32_t const Value = Core.States[Index].State.load(std::memory_order_relaxed);
-        if (Value == stateValue(ENodeState::Done) || Value == stateValue(ENodeState::Failed)) {
-            ++DoneCount;
+        if (Value == stateValue(ENodeState::Done)) {
+            ++Result.ExecutedCount;
+        } else if (Value == stateValue(ENodeState::Failed)) {
+            ++Result.FailedCount;
         } else if (Value == stateValue(ENodeState::Cancelled)) {
             ++Result.CancelledCount;
         }
     }
-    Result.ExecutedCount = DoneCount;
     Result.DurationMs = static_cast<double>(nowNanoseconds() - Core.RunStartNs) / 1000000.0;
 
     // 失败表在互斥锁内写入: 拷贝同样持锁, 消除无锁读的形式数据竞争(TSan)
     {
         std::lock_guard Lock(Core.FailureMutex);
         Result.Failures = Core.Failures;
-        Result.FailedCount = static_cast<uint32_t>(Core.Failures.size());
         Result.TruncatedFailures = Core.TruncatedFailures;
     }
     Result.Succeeded = Result.FailedCount == 0 && Result.CancelledCount == 0 &&
@@ -845,8 +846,12 @@ GraphRunResult GraphRun::doRunSync(
     // 执行图外引擎的 Main 队列任务(每轮至多 WorkerPoolNamedDrainBound 个)
     // —— 引擎初始化期无图外 Main 任务, 属既有设计(见 requestStop 排空语义).
     while (!isFinished() || Core.InFlightJobs.load(std::memory_order_acquire) != 0) {
-        if (Stop.stop_requested() || (Timeout.has_value() && std::chrono::steady_clock::now() >= Deadline)) {
-            if (Timeout.has_value() && !Stop.stop_requested() && !TimeoutFired &&
+        // P1 修复: requestStop() 经内部 stop_source 独立生效 —— 外部 stop 与
+        // 内部请求任一成立即触发取消(不再依赖外部 token/超时).
+        if (Stop.stop_requested() || Core.StopSource.stop_requested() ||
+            (Timeout.has_value() && std::chrono::steady_clock::now() >= Deadline)) {
+            if (Timeout.has_value() && !Stop.stop_requested() &&
+                !Core.StopSource.stop_requested() && !TimeoutFired &&
                 std::chrono::steady_clock::now() >= Deadline) {
                 TimeoutFired = true;
                 // 超时诊断: 记录未终态节点名(有界), 取消全部未运行节点

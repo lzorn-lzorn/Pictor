@@ -126,6 +126,19 @@ namespace {
     (void)System.pool();
 }
 
+// 公开并行三原语的强制实例化(不执行): CI 可捕获转发目标改名/签名回归等
+// "模板从未被实例化"类错误.
+[[maybe_unused]] void smokeParallelPrimitives() {
+    auto& System = infra::TaskSystem::self();
+    [[maybe_unused]] auto For = System.parallelFor(size_t{4}, [](size_t) {}, size_t{1});
+    [[maybe_unused]] auto Invoke = System.doParallelInvoke(
+        [] { return 1; },
+        [] { return 2.0; });
+    [[maybe_unused]] auto Reduce = System.doParallelReduce<int>(
+        8, 0, [](size_t I) { return static_cast<int>(I); },
+        [](int A, int B) { return A + B; }, 2);
+}
+
 } // namespace
 
 } // namespace infra::task

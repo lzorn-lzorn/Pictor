@@ -17,12 +17,13 @@ namespace infra::task {
 // ============================ Future 状态基类实现 ===========================
 
 bool FutureStateBase::trySetError(TaskError NewError) {
+    // P0-1 修复: 载荷先于终态发布(单生产者契约: 先写成员, 再 CAS 发布).
+    Error = std::move(NewError);
     uint32_t Expected = 0;
     if (!Status.compare_exchange_strong(Expected, 2, std::memory_order_acq_rel,
                                         std::memory_order_acquire)) {
-        return false;
+        return false;   // 竞争失败: 本错误作废, 由胜者发布
     }
-    Error = std::move(NewError);
     drain();
     return true;
 }
@@ -47,17 +48,17 @@ void FutureStateBase::drain() noexcept {
     FutureContinuation* Head = Continuations.exchange(nullptr, std::memory_order_acq_rel);
     while (Head != nullptr) {
         FutureContinuation* const Next = Head->Next;
-        if (Head->Claimed.exchange(1, std::memory_order_acq_rel) == 0) {
-            Job const Item = makeContinuationJob(Head);
-            bool Enqueued = false;
-            if (Head->Affinity == ENamedThread::Any) {
-                Enqueued = Sink.Submit != nullptr && Sink.Submit(Sink.Owner, Item, Head->Priority);
-            } else {
-                Enqueued = Sink.SubmitNamed != nullptr && Sink.SubmitNamed(Sink.Owner, Item, Head->Affinity);
-            }
-            if (!Enqueued) {
-                Item.Invoke(Item.Data);   // 无 Sink / 被拒: 内联恢复(收敛兜底)
-            }
+        // P0-2: 弹栈即独占 —— 被弹出的每个节点恰好投递一次(无需认领标志):
+        // 摘链仲裁保证"自恢复的节点绝不留在栈上、留在栈上的节点绝不双投递".
+        Job const Item = makeContinuationJob(Head);
+        bool Enqueued = false;
+        if (Head->Affinity == ENamedThread::Any) {
+            Enqueued = Sink.Submit != nullptr && Sink.Submit(Sink.Owner, Item, Head->Priority);
+        } else {
+            Enqueued = Sink.SubmitNamed != nullptr && Sink.SubmitNamed(Sink.Owner, Item, Head->Affinity);
+        }
+        if (!Enqueued) {
+            Item.Invoke(Item.Data);   // 无 Sink / 被拒: 内联恢复(回退模式的既有契约)
         }
         Head = Next;
     }
@@ -106,7 +107,11 @@ struct FlowStorage {
 
 /** @brief 每节点执行状态. */
 struct FlowNodeRun {
-    std::atomic<uint32_t> State{0};   // EFlowNodeState 底层值
+    std::atomic<uint32_t> State{0};         // EFlowNodeState 底层值
+    // P0-3 修复: 挂起窗口期间的恢复作业拦截标记 —— thunk 的 CAS 门卫在
+    // 状态仍为 Running(协程正在挂起)时置位, 原 thunk 落位 Suspended 后据此
+    // 补投递, 消除"登记等待与落位 Suspended 之间丢失唯一唤醒"的窗口.
+    std::atomic<uint32_t> ResumePending{0};
 };
 
 /** @brief 节点入队载荷(只持核心 weak_ptr, 无强引用环). */
@@ -125,6 +130,9 @@ struct FlowRunCore {
     std::unique_ptr<FlowJobData[]>                              JobDatas;
 
     std::stop_source      StopSource;
+    // P1 修复: 独立取消请求位 —— 等待循环据此触发端口级取消(requestStop
+    // 不再只能经外部 stop_token 生效).
+    std::atomic<bool>     StopRequested{false};
     std::atomic<uint32_t> CompletedCount{0};
     std::atomic<uint32_t> InFlight{0};
     std::counting_semaphore<1u << 30> Progress{0};
@@ -291,23 +299,43 @@ void flowNodeThunk(void* Raw) noexcept {
 
     uint32_t Expected = Node.State.load(std::memory_order_acquire);
     for (;;) {
-        if (Expected != task::stateValue(EFlowNodeState::Idle) &&
-            Expected != task::stateValue(EFlowNodeState::Suspended)) {
-            Core->InFlight.fetch_sub(1, std::memory_order_acq_rel);   // 迟到/重复恢复: 只结算
-            return;
+        if (Expected == task::stateValue(EFlowNodeState::Idle) ||
+            Expected == task::stateValue(EFlowNodeState::Suspended)) {
+            if (Node.State.compare_exchange_weak(Expected, task::stateValue(EFlowNodeState::Running),
+                                                 std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed)) {
+                break;
+            }
+            continue;
         }
-        if (Node.State.compare_exchange_weak(Expected, task::stateValue(EFlowNodeState::Running),
-                                             std::memory_order_acq_rel,
-                                             std::memory_order_relaxed)) {
-            break;
+        // 迟到/重复恢复: 只结算. 若节点正处于 Running(原 resume 尚在执行、
+        // 可能即将挂起), 置拦截标记, 由原 thunk 落位 Suspended 后补投递
+        // (P0-3: 消除"登记等待"与"落位 Suspended"之间的丢失唤醒窗口).
+        if (Expected == task::stateValue(EFlowNodeState::Running)) {
+            Node.ResumePending.store(1, std::memory_order_release);
         }
+        Core->InFlight.fetch_sub(1, std::memory_order_acq_rel);
+        return;
     }
 
     Task<std::expected<void, TaskError>>& NodeTask = Core->NodeTasks[Data.Index];
     NodeTask.getHandle().resume();
 
     if (NodeTask.isReady()) {
-        auto Result = NodeTask.get();
+        std::expected<void, TaskError> Result;
+#if HAS_EXCEPTIONS
+        try {
+            // P1 修复: 节点协程异常经 get 重抛 —— 转为图失败, 不在 noexcept
+            // thunk 边界直接 terminate.
+            Result = NodeTask.get();
+        } catch (std::exception const& Exception) {
+            Result = std::unexpected(makeNodeFailedError(Exception.what()));
+        } catch (...) {
+            Result = std::unexpected(makeNodeFailedError("node coroutine threw unknown exception"));
+        }
+#else
+        Result = NodeTask.get();
+#endif
         if (!Result) {
             failNode(*Core, Data.Index, Result.error());
         } else {
@@ -315,6 +343,11 @@ void flowNodeThunk(void* Raw) noexcept {
         }
     } else {
         Node.State.store(task::stateValue(EFlowNodeState::Suspended), std::memory_order_release);
+        // 挂起窗口期间有恢复作业被门卫拦截: 补投递一次(state 已为 Suspended,
+        // 下一次 CAS 必然成功; 与端口自身的正常扇出经 CAS 门卫互斥, 无双恢复).
+        if (Node.ResumePending.exchange(0, std::memory_order_acq_rel)) {
+            graphEnqueue(*Core, Data.Index);
+        }
     }
     Core->InFlight.fetch_sub(1, std::memory_order_acq_rel);
 }
@@ -390,9 +423,13 @@ void FlowGraph::registerInput(uint32_t const Consumer, uint32_t const Slot,
 
 void FlowGraph::registerSignal(uint32_t const Consumer, uint32_t const Producer) {
     assert(!ImplPtr->HasBuilt);
+    // P1 修复: 信号边必须有对应的 FutureState<void> 工厂 —— 与数据槽分开
+    // 编号、各自创建, 运行期按 void 类型取用(不再别名数据槽).
+    uint32_t const ProducerSlot = ImplPtr->SignalOutputCounts[Producer]++;
+    ImplPtr->OutputFactories[Producer].push_back(&task::makeFutureStateErased<void>);
     task::FlowEdge Edge;
     Edge.Producer     = Producer;
-    Edge.ProducerSlot = ImplPtr->SignalOutputCounts[Producer]++;   // 信号槽绝对下标
+    Edge.ProducerSlot = ProducerSlot;
     Edge.ConsumerSlot = static_cast<uint32_t>(ImplPtr->SignalEdges[Consumer].size());
     ImplPtr->SignalEdges[Consumer].push_back(Edge);
 }
@@ -512,6 +549,10 @@ bool FlowGraph::isValid() const noexcept {
 }
 
 std::string_view FlowGraph::getBuildError() const noexcept {
+    // P1 修复: 构建失败时 Storage 尚未安装 —— 回退到 builder 侧诊断.
+    if (ImplPtr && !ImplPtr->BuildError.empty()) {
+        return ImplPtr->BuildError;
+    }
     if (!Storage || Storage->BuildError.empty()) return {};
     return Storage->BuildError;
 }
@@ -556,6 +597,7 @@ uint32_t FlowRun::getCompletedCount() const noexcept {
 
 void FlowRun::requestStop() noexcept {
     if (Core) {
+        Core->StopRequested.store(true, std::memory_order_release);
         Core->StopSource.request_stop();
     }
 }
@@ -569,17 +611,18 @@ void doReset(std::shared_ptr<task::FlowRunCore> const& Core) {
 
     Core->CompletedCount.store(0, std::memory_order_relaxed);
     Core->InFlight.store(0, std::memory_order_relaxed);
+    Core->StopRequested.store(false, std::memory_order_relaxed);
     Core->Failures.clear();
     Core->TruncatedFailures = 0;
     Core->StopSource = std::stop_source{};
 
     task::SchedulerSink const Sink{&task::graphSubmit, &task::graphSubmitNamed, Core.get()};
 
+    // P0-5 修复: 两阶段装配 —— 先为【全部】节点创建输出端口状态, 再统一
+    // 接线输入(输入可能指向添加顺序更靠后的生产者, 单遍循环会索引空向量).
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         task::FlowNodeDef const& Def = Storage.Nodes[Index];
         task::FlowNodeRunData& Run = Core->NodeRuns[Index];
-
-        // ① 输出端口状态(每轮全新; 扇出目的地 = 本执行核心)
         Run.Outputs.clear();
         Run.Outputs.reserve(Def.OutputFactories.size());
         for (auto const& Make : Def.OutputFactories) {
@@ -587,12 +630,18 @@ void doReset(std::shared_ptr<task::FlowRunCore> const& Core) {
             State->Sink = Sink;
             Run.Outputs.push_back(std::move(State));
         }
-        // ② 输入端口装配(内部边指向生产者输出; 外部边复位复用)
+    }
+    for (uint32_t Index = 0; Index < NodeCount; ++Index) {
+        task::FlowNodeDef const& Def = Storage.Nodes[Index];
+        task::FlowNodeRunData& Run = Core->NodeRuns[Index];
+
+        // 输入端口装配(内部边指向生产者输出; 外部边不再复位调用方共享状态,
+        // 仅为本轮执行改挂图内 Sink —— 在途计数与扇出都经图内核, 见 P0-3)
         Run.Inputs.clear();
         Run.Inputs.reserve(Def.DataEdges.size() + Def.SignalEdges.size());
         auto const Wire = [&](task::FlowEdge const& Edge) {
             if (Edge.External) {
-                Edge.ExternalState->resetForReuse();
+                Edge.ExternalState->Sink = Sink;   // 归属本轮执行(单发契约: 外部状态每轮一次性使用)
                 Run.Inputs.push_back(Edge.ExternalState);
             } else {
                 Run.Inputs.push_back(Core->NodeRuns[Edge.Producer].Outputs[Edge.ProducerSlot]);
@@ -606,14 +655,15 @@ void doReset(std::shared_ptr<task::FlowRunCore> const& Core) {
         Run.Priority       = Def.Priority;
         Run.Affinity       = Def.Affinity;
 
-        // ③ 状态/载荷/上下文
+        // 状态/载荷/上下文
         Core->States[Index].State.store(task::stateValue(EFlowNodeState::Idle), std::memory_order_relaxed);
+        Core->States[Index].ResumePending.store(0, std::memory_order_relaxed);
         Core->JobDatas[Index] = task::FlowJobData{
             .Core = std::weak_ptr<task::FlowRunCore>(Core),
             .Index = Index};
         Core->Contexts[Index] = NodeContext{Def.User, Core->StopSource.get_token(), &Run};
 
-        // ④ 节点协程急切创建(帧分配失败等创建期异常 → 节点失败)
+        // 节点协程急切创建(帧分配失败等创建期异常 → 节点失败)
         bool Created = false;
 #if HAS_EXCEPTIONS
         try {
@@ -636,22 +686,22 @@ void doReset(std::shared_ptr<task::FlowRunCore> const& Core) {
 
 [[nodiscard]] FlowRunResult makeResult(task::FlowRunCore const& Core, uint32_t const NodeCount) {
     FlowRunResult Result;
+    // P1 修复: 计数以节点状态为准(Failed/Cancelled 各自独立统计), 与
+    // 诊断采样(Failures, 上限 64)分离.
     for (uint32_t Index = 0; Index < NodeCount; ++Index) {
         uint32_t const Value = Core.States[Index].State.load(std::memory_order_relaxed);
         if (Value == task::stateValue(EFlowNodeState::Done)) {
             ++Result.ExecutedCount;
+        } else if (Value == task::stateValue(EFlowNodeState::Failed)) {
+            ++Result.FailedCount;
+        } else if (Value == task::stateValue(EFlowNodeState::Cancelled)) {
+            ++Result.CancelledCount;
         }
     }
     {
         std::lock_guard Lock(Core.FailureMutex);
         Result.Failures          = Core.Failures;
-        Result.FailedCount       = static_cast<uint32_t>(Core.Failures.size());
         Result.TruncatedFailures = Core.TruncatedFailures;
-        for (auto const& Failure : Core.Failures) {
-            if (Failure.Code == makeTaskErrorCode(ETaskErrorCode::Cancelled)) {
-                ++Result.CancelledCount;
-            }
-        }
     }
     Result.Succeeded = Result.FailedCount == 0 && Result.ExecutedCount == NodeCount &&
                        Core.CompletedCount.load(std::memory_order_acquire) == NodeCount;
@@ -688,9 +738,12 @@ FlowRunResult FlowRun::doRunSync(
     uint32_t SpinBudget = task::FlowRunSyncSpinBudget;
 
     while (!isFinished() || RunCore->InFlight.load(std::memory_order_acquire) != 0) {
-        if (Stop.stop_requested() || (Timeout.has_value() && std::chrono::steady_clock::now() >= Deadline)) {
-            if (Timeout.has_value() && !Stop.stop_requested() && !TimeoutFired &&
-                std::chrono::steady_clock::now() >= Deadline) {
+        if (Stop.stop_requested() ||
+            RunCore->StopRequested.load(std::memory_order_acquire) ||
+            (Timeout.has_value() && std::chrono::steady_clock::now() >= Deadline)) {
+            if (Timeout.has_value() && !Stop.stop_requested() &&
+                !RunCore->StopRequested.load(std::memory_order_acquire) &&
+                !TimeoutFired && std::chrono::steady_clock::now() >= Deadline) {
                 TimeoutFired = true;
                 std::string Stuck;
                 for (uint32_t Index = 0; Index < NodeCount && Stuck.size() < 256; ++Index) {

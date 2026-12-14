@@ -198,6 +198,11 @@ public:
     bool tryPushNamed(Job Item, ENamedThread Thread) noexcept;
 
     /**
+     * @brief 命名线程队列近似深度(观测用; 与 pumpNamed 的排水语义对应).
+     */
+    [[nodiscard]] uint32_t getNamedQueueApproxDepth(ENamedThread Thread) const noexcept;
+
+    /**
      * @brief 驱动某命名线程队列(消费并执行, 有界排水防活锁).
      * @param Thread ENamedThread  目标命名线程.
      * @note 主线程等待语义: 循环中调用本函数 + tryExecuteOne.

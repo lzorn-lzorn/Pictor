@@ -62,10 +62,11 @@ enum class EFutureStatus : uint32_t { Pending = 0, Value = 1, Error = 2, Cancell
 
 /**
  * @brief 端口上的一个等待者记录(经引擎分配器分配, 恢复后归还).
+ * @note 无认领标志: 恢复的恰好一次由"栈摘链/排空"原子协议仲裁(见
+ *       FutureAwaiter::await_suspend 与 FutureStateBase::drain).
  */
 struct FutureContinuation {
     FutureContinuation*  Next{nullptr};
-    std::atomic<uint32_t> Claimed{0};          // 恰好一次恢复认领(防双 resume)
     std::coroutine_handle<> Handle{};          // ResumeInvoke 为空时使用
     void* ResumeData = nullptr;                // 节点恢复载荷(经 thunk, 带回状态机)
     void (*ResumeInvoke)(void*) noexcept = nullptr;
@@ -99,12 +100,23 @@ struct FutureState final : FutureStateBase {
     std::optional<T> Value;
 
     [[nodiscard]] bool trySetValue(T Item) {
+        // P0-1 修复: 载荷先于终态发布 —— 消费者经 acquire 读到终态时值必已构造;
+        // 值构造抛出时发布 Error 终态并扇出(等待者不悬挂), 异常交还调用方.
+#if HAS_EXCEPTIONS
+        try {
+            Value.emplace(std::move(Item));
+        } catch (...) {
+            (void)trySetError(makeScopeFailedError("future value construction threw"));
+            throw;
+        }
+#else
+        Value.emplace(std::move(Item));
+#endif
         uint32_t Expected = 0;
         if (!Status.compare_exchange_strong(Expected, 1, std::memory_order_acq_rel,
                                             std::memory_order_acquire)) {
             return false;
         }
-        Value.emplace(std::move(Item));
         drain();
         return true;
     }
@@ -207,17 +219,26 @@ struct FutureAwaiter {
         while (!State->Continuations.compare_exchange_weak(
             Head, C, std::memory_order_acq_rel, std::memory_order_relaxed));
 
-        // 完成竞态: 压栈后复核. 若已完成且本次压栈晚于 drain 弹栈,
-        // 自我认领并对称转移恢复; 否则挂起(drain 认领后负责恢复).
-        if (State->Status.load(std::memory_order_acquire) != 0 &&
-            C->Claimed.exchange(1, std::memory_order_acq_rel) == 0) {
-            AllocatorFacade::deallocate(C, sizeof(FutureContinuation), alignof(FutureContinuation), FlowResourceId);
-            if (Affinity != ENamedThread::Any) {
-                if (auto const Hook = GNamedThreadResumeHook.load(std::memory_order_relaxed)) {
-                    Hook(Affinity);
+        // P0-2 修复: 完成竞态经"摘链"原子仲裁, 恢复恰好一次且节点无悬空访问:
+        //   * 仍 Pending: 挂起, 由完成方 drain 弹栈投递;
+        //   * 已终态: 尝试把 C 从栈头摘回 —— 摘回成功 = 压栈晚于 drain 弹栈,
+        //     本线程独占 C(自恢复, 对称转移), 并代为排空其余竞态压入者;
+        //     摘回失败 = C 已被 drain 取走或位于其后压入者之下, 由对应的
+        //     drain 投递 —— 两条路径互斥, 无双恢复、无已释放节点访问.
+        if (State->Status.load(std::memory_order_acquire) != 0) {
+            FutureContinuation* Expected = C;
+            if (State->Continuations.compare_exchange_strong(
+                    Expected, C->Next, std::memory_order_acq_rel,
+                    std::memory_order_acquire)) {
+                State->drain();   // 排空剩余竞态压入者(C 已摘回, 不在其中)
+                AllocatorFacade::deallocate(C, sizeof(FutureContinuation), alignof(FutureContinuation), FlowResourceId);
+                if (Affinity != ENamedThread::Any) {
+                    if (auto const Hook = GNamedThreadResumeHook.load(std::memory_order_relaxed)) {
+                        Hook(Affinity);
+                    }
                 }
+                return Caller;
             }
-            return Caller;
         }
         return std::noop_coroutine();
     }

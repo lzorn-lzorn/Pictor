@@ -202,7 +202,8 @@ private:
     WorkerPool                                            Pool;            // 延迟模式, 先声明
     std::array<NamedThreadRecord, TaskSystemNamedThreadSlots> NamedThreads;
     std::unique_ptr<Fiber<TaskSystemFiberStackBytes>[]>   FiberPool;
-    std::vector<FiberBase*>                               FreeFibers;      // 空闲栈(LIFO)
+    std::vector<FiberBase*>                               FreeFibers;      // 空闲栈(LIFO; 仅属主线程)
+    std::thread::id                                       FiberOwnerThread; // Fiber 池管理线程(initialize 记录)
     std::atomic<bool>                                     IsStopping{false};
     uint32_t                                              NamedThreadIdleSleepUs = TaskSystemNamedThreadIdleSleepUs;
 };
@@ -243,7 +244,8 @@ template <typename F>
     requires std::invocable<F, size_t>
 [[nodiscard]] Task<std::expected<void, TaskError>>
 TaskSystem::parallelFor(size_t Count, F&& Func, size_t Grain) {
-    return infra::parallelFor(Pool, Count, std::forward<F>(Func), Grain);
+    // P0-6 修复: 转发到真实存在的按值入口 doParallelFor(不是不存在的老名字).
+    return infra::doParallelFor(Pool, Count, std::forward<F>(Func), Grain);
 }
 
 template <typename... Fn>
@@ -253,8 +255,10 @@ TaskSystem::doParallelInvoke(Fn&&... Funcs) {
     auto Storage = std::make_shared<Results>();
     auto Out = makePromise<Results>();
     Future<Results> Result = Out.getFuture();
+    auto OutBackup = Out;   // 拒绝路径使用(Out 将被移入 Runner)
 
-    auto FuncTuple = std::forward_as_tuple(std::forward<Fn>(Funcs)...);
+    // 取得所有调用对象的按值所有权(副本/移动), 惰性启动下无借用悬空.
+    std::tuple<std::decay_t<Fn>...> FuncTuple(std::forward<Fn>(Funcs)...);
     auto Runner = [this, Storage = std::move(Storage), Out = std::move(Out),
                    FuncTuple = std::move(FuncTuple)]() mutable -> Task<void> {
         TaskScope Scope(Pool);
@@ -267,18 +271,20 @@ TaskSystem::doParallelInvoke(Fn&&... Funcs) {
         }(std::make_index_sequence<sizeof...(Fn)>{});
         auto Join = co_await Scope.join();
         if (!Join) {
-            Out.setError(Join.error());
+            (void)Out.setError(Join.error());
         } else {
-            Out.setValue(std::move(*Storage));
+            (void)Out.setValue(std::move(*Storage));
         }
         co_return;
     };
 
-    Runner.markDetached();
-    if (!Pool.submit(Job::fromDetachedCoroutine(Runner.getHandle()))) {
-        Out.setError(makeScopeFailedError("doParallelInvoke: pool rejected runner"));
+    // P0-6 修复: markDetached/getHandle/detach 必须作用于【Task】而非 lambda.
+    Task<void> RunnerTask = Runner();
+    RunnerTask.markDetached();
+    if (!Pool.submit(Job::fromDetachedCoroutine(RunnerTask.getHandle()))) {
+        (void)OutBackup.setError(makeScopeFailedError("doParallelInvoke: pool rejected runner"));
     } else {
-        std::move(Runner).detach();
+        std::move(RunnerTask).detach();
     }
     return Result;
 }
@@ -289,13 +295,14 @@ template <typename T, typename FMap, typename FReduce>
     size_t Count, T Identity, FMap Map, FReduce Reduce, size_t Grain) {
     auto Out = makePromise<T>();
     Future<T> Result = Out.getFuture();
+    auto OutBackup = Out;   // 拒绝路径使用(Out 将被移入 Runner)
     if (Count == 0) {
-        Out.setValue(std::move(Identity));
+        (void)Out.setValue(std::move(Identity));
         return Result;
     }
     size_t const Workers   = std::max<size_t>(1, Pool.getWorkerCount());
     size_t const GrainSize = Grain != 0 ? Grain : std::max<size_t>(1, Count / (Workers * 4));
-    size_t const Chunks    = (Count + GrainSize - 1) / GrainSize;
+    size_t const Chunks    = Count / GrainSize + (Count % GrainSize != 0 ? 1 : 0);
 
     auto Runner = [this, Out = std::move(Out), Identity = std::move(Identity),
                    Map = std::move(Map), Reduce = std::move(Reduce),
@@ -307,20 +314,23 @@ template <typename T, typename FMap, typename FReduce>
             size_t const End   = std::min(Count, Begin + GrainSize);
             auto P = makePromise<T>();
             Partials.push_back(P.getFuture());
+            auto PBackup = P;   // 拒绝路径使用(P 将被移入 Item)
             auto Item = [Begin, End, Map, Reduce, Identity, P = std::move(P)]() mutable -> Task<void> {
                 T Acc = Identity;
                 for (size_t I = Begin; I < End; ++I) {
                     Acc = Reduce(std::move(Acc), Map(I));
                 }
-                P.setValue(std::move(Acc));
+                (void)P.setValue(std::move(Acc));
                 co_return;
             };
-            Item.markDetached();
-            if (!Pool.submit(Job::fromDetachedCoroutine(Item.getHandle()))) {
-                Out.setError(makeScopeFailedError("doParallelReduce: pool rejected chunk"));
+            Task<void> ItemTask = Item();
+            ItemTask.markDetached();
+            if (!Pool.submit(Job::fromDetachedCoroutine(ItemTask.getHandle()))) {
+                (void)PBackup.setError(makeScopeFailedError("doParallelReduce: pool rejected chunk"));
+                (void)Out.setError(makeScopeFailedError("doParallelReduce: pool rejected chunk"));
                 co_return;
             }
-            std::move(Item).detach();
+            std::move(ItemTask).detach();
         }
         // 树形归约: 每层两两合并, 直到根
         while (Partials.size() > 1) {
@@ -333,37 +343,41 @@ template <typename T, typename FMap, typename FReduce>
                 }
                 auto P = makePromise<T>();
                 Next.push_back(P.getFuture());
+                auto PBackup = P;   // 拒绝路径使用(P 将被移入 Node)
                 auto Node = [Reduce, A = Partials[I], B = Partials[I + 1], P = std::move(P)]() mutable -> Task<void> {
                     auto Left  = co_await A;
-                    if (!Left)  { P.setError(Left.error());  co_return; }
+                    if (!Left)  { (void)P.setError(Left.error());  co_return; }
                     auto Right = co_await B;
-                    if (!Right) { P.setError(Right.error()); co_return; }
-                    P.setValue(Reduce(std::move(*Left), std::move(*Right)));
+                    if (!Right) { (void)P.setError(Right.error()); co_return; }
+                    (void)P.setValue(Reduce(std::move(*Left), std::move(*Right)));
                     co_return;
                 };
-                Node.markDetached();
-                if (!Pool.submit(Job::fromDetachedCoroutine(Node.getHandle()))) {
-                    P.setError(makeScopeFailedError("doParallelReduce: pool rejected reduce node"));
+                Task<void> NodeTask = Node();
+                NodeTask.markDetached();
+                if (!Pool.submit(Job::fromDetachedCoroutine(NodeTask.getHandle()))) {
+                    (void)PBackup.setError(makeScopeFailedError("doParallelReduce: pool rejected reduce node"));
+                    (void)Out.setError(makeScopeFailedError("doParallelReduce: pool rejected reduce node"));
                     break;
                 }
-                std::move(Node).detach();
+                std::move(NodeTask).detach();
             }
             Partials = std::move(Next);
         }
         auto Root = co_await Partials.front();
         if (!Root) {
-            Out.setError(Root.error());
+            (void)Out.setError(Root.error());
         } else {
-            Out.setValue(std::move(*Root));
+            (void)Out.setValue(std::move(*Root));
         }
         co_return;
     };
 
-    Runner.markDetached();
-    if (!Pool.submit(Job::fromDetachedCoroutine(Runner.getHandle()))) {
-        Out.setError(makeScopeFailedError("doParallelReduce: pool rejected runner"));
+    Task<void> RunnerTask = Runner();
+    RunnerTask.markDetached();
+    if (!Pool.submit(Job::fromDetachedCoroutine(RunnerTask.getHandle()))) {
+        (void)OutBackup.setError(makeScopeFailedError("doParallelReduce: pool rejected runner"));
     } else {
-        std::move(Runner).detach();
+        std::move(RunnerTask).detach();
     }
     return Result;
 }
