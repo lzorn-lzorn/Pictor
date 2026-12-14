@@ -1,0 +1,7 @@
+[submodule "external/SDL"]
+    path = external/SDL
+    url = https://github.com/libsdl-org/SDL.git
+
+[submodule "src/infra/task/vendor/context"]
+    path = src/infra/task/vendor/context
+    url = https://github.com/boostorg/context.git

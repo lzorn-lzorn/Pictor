@@ -11,7 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # (SpinLock / MPMCQueue / PerWorkerStats / TraceRing / 工作窃取双端队列 /
 # 分配器元数据预算单元格等), 编译器为对齐插入的填充正是期望布局, 属预期
 # 噪声; 关闭该单项提示, 其余警告仍按各目标的 /W4 生效.
-add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/wd4324>)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/wd4324>)
 
 # ---------------------------------------------------------------------------
 # Modules — infra / engine / game 三个平级模块, 各自拥有独立的构建逻辑与依赖.
