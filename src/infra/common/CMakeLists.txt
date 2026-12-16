@@ -4,6 +4,7 @@ add_library(InfraCommon INTERFACE
         SIMDControlByte.hpp
         Basic.hpp
         Exception.hpp
+        AtomicShared.hpp
 )
 
 # Expose the src root so consumers include headers with the "infra/" prefix,
