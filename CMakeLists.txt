@@ -13,6 +13,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 噪声; 关闭该单项提示, 其余警告仍按各目标的 /W4 生效.
 add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/wd4324>)
 
+# 项目级 CMake 工具函数(如 pictor_enable_pic)必须在各子模块配置之前可用,
+# 因此先于所有 add_subdirectory 引入.
+include(cmake/Utilities.cmake)
+
 # ---------------------------------------------------------------------------
 # Modules — infra / engine / game 三个平级模块, 各自拥有独立的构建逻辑与依赖.
 # ---------------------------------------------------------------------------

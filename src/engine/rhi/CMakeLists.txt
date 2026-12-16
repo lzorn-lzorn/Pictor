@@ -6,9 +6,10 @@ target_include_directories(Rhi
     PRIVATE ${SHADER_GENERATED_DIR}
 )
 
-# vulkan.hpp / vulkan_raii.hpp (via Vulkan::Headers) and SDL_video.h are part
-# of Rhi.h's interface, so they propagate to consumers.
-target_link_libraries(Rhi PUBLIC Vulkan::Headers SDL3::SDL3)
+# 本目标自行链接自己需要的库(各自链接各自的): Vulkan 头、Infra 动态库与
+# GenericPlatform 平台抽象; 依赖经 PUBLIC 传播给上层 Engine。
+target_link_libraries(Rhi PUBLIC Vulkan::Headers)
+target_link_libraries(Rhi PUBLIC Infra GenericPlatform)
 
 target_compile_features(Rhi PUBLIC cxx_std_23)
 

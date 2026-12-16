@@ -1,5 +1,8 @@
 // Renderer.cpp — implementation of the renderer: SDL window ownership and the
-// event loop, delegating all rendering to the Rhi.
+// event loop.
+//
+// TODO(Rhi 重构中): 渲染后端(Rhi)按 pictor::rhi 方向重建中, 本文件当前只保留
+// 窗口生命周期与事件轮询; 渲染相关调用为占位, 待新 Rhi 落地后接回.
 
 #include "Renderer.h"
 
@@ -24,13 +27,13 @@ Renderer::Renderer(const std::string& Title, int Width, int Height)
         throw std::runtime_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
     }
 
-    Rhi.emplace(Window);
+    // TODO(Rhi 重构中): 新 Rhi 落地后在此创建 Vulkan 后端(Rhi.emplace(Window)).
 }
 
 Renderer::~Renderer()
 {
-    // The Rhi owns the Vulkan surface, so it must go before the window.
-    Rhi.reset();
+    // TODO(Rhi 重构中): Vulkan 后端必须先于窗口销毁(它持有 surface), 届时
+    // 在 SDL_DestroyWindow 之前重置.
     if (Window) {
         SDL_DestroyWindow(Window);
     }
@@ -45,7 +48,7 @@ bool Renderer::pollEvents()
         if (Event.type == SDL_EVENT_QUIT) {
             IsQuit = true;
         } else if (Event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-            Rhi->setFramebufferResized(true);
+            // TODO(Rhi 重构中): 通知交换链重建(Rhi->setFramebufferResized(true)).
         }
     }
     return !IsQuit;

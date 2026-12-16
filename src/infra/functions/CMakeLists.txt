@@ -1,6 +1,7 @@
 # InfraFunctions — 通用函数库(GId 实现; Optional / Tag / Delegate / Flag /
 # FileWriter 等为 header-only, 无编译单元).
-add_library(InfraFunctions STATIC
+# OBJECT 库: 目标文件由伞形目标 Infra(共享库)整体打包, 不再独立归档.
+add_library(InfraFunctions OBJECT
     GId.cpp
 )
 

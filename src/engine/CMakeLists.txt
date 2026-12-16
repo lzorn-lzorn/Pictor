@@ -7,8 +7,15 @@
 #   rhi/          Vulkan 渲染硬件接口(嵌入 renderer 生成的 SPIR-V 头)
 #   initializer/  初始化编排器(Initializer)与子系统接口(EngineSubsystem)
 #
-# 模块级目标 Engine 由 Engine.cpp + initializer/Initializer.cpp 组成,
-# 对外暴露 src/ 作为 include 根, 使 <engine/...> / <infra/...> 前缀可用.
+# 构建模式(本文件只做【整合】, 不直接链接任何外部库):
+#   * 每个内部目标在自己目录的 CMakeLists 中链接自己需要的库, 各自链接各自的:
+#       renderer/CMakeLists.txt → Infra(动态库) + Rhi + SDL3::SDL3
+#       rhi/CMakeLists.txt      → Infra(动态库) + Vulkan::Headers + GenericPlatform
+#       platform/CMakeLists.txt → 无依赖(纯接口)
+#     各模块对 Infra 的 PUBLIC 链接随下方整合传播给最终消费者;
+#   * Engine 作为 engine 整体的静态库, 只在本文件合并内部模块目标, 不再
+#     在此处链接 Infra 等库 —— Engine 自身对 Infra 的编译/链接要求经
+#     Renderer / Rhi 的 PUBLIC 链接传递。
 add_subdirectory(platform)
 add_subdirectory(renderer)
 add_subdirectory(rhi)
@@ -20,8 +27,9 @@ add_library(Engine STATIC
 
 target_include_directories(Engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
-# Engine 依赖: Infra(任务/内存/容器/事件) + Renderer(窗口/Vulkan) + GenericPlatform.
-target_link_libraries(Engine PUBLIC Infra Renderer GenericPlatform)
+# 整合内部模块目标(依赖已在各自 CMakeLists 中接好); Infra 动态库经
+# Renderer / Rhi 的 PUBLIC 链接流入最终链接行。
+target_link_libraries(Engine PUBLIC Renderer Rhi GenericPlatform)
 target_compile_features(Engine PUBLIC cxx_std_23)
 
 if(MSVC)

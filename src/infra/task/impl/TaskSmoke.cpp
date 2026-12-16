@@ -14,13 +14,21 @@
 
 #include <infra/task/TaskSystem.hpp>
 
-namespace infra::task {
-
-// 显式实例化: 强制公共模板的全体非模板成员被完整编译
+// 显式实例化: 强制公共模板的全体非模板成员被完整编译.
+// infra::Task<T> 位于 namespace infra, 显式实例化必须出现在其外围命名空间
+// (此处为全局作用域)内; 若放在 infra::task 内会触发
+// "explicit instantiation not in a namespace enclosing the template" 错误.
 template class infra::Task<void>;
 template class infra::Task<int>;
 template class infra::Task<std::expected<void, infra::TaskError>>;
-template struct TaskAwaiter<void>;
+
+namespace infra::task {
+
+// TaskAwaiter 位于 infra::task, 可直接在本命名空间内实例化.
+// 注意不实例化 TaskAwaiter<void>: void 已有显式特化, 对主模板的显式实例化
+// 是无操作(并触发 -Winstantiation-after-specialization); 主模板由下面的
+// int / std::expected 实例化覆盖, void 特化则由 smokeVoid 等协程函数编译期
+// 校验.
 template struct TaskAwaiter<int>;
 template struct TaskAwaiter<std::expected<void, infra::TaskError>>;
 

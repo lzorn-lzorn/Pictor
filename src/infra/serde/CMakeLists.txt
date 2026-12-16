@@ -5,7 +5,8 @@
 # impl/SerdeCompileSmoke.cpp 是编译期守门: 它实例化 JSON/TOML/INI 三个后端与
 # 工厂/反射转换的最小引用集合, 任何链接 InfraSerde 的构建都会强制编译这些
 # 公共头, 使头级编译阻断(如 vendor json 的检测宏查找错位)在构建期即暴露。
-add_library(InfraSerde STATIC
+# OBJECT 库: 目标文件由伞形目标 Infra(共享库)整体打包, 不再独立归档.
+add_library(InfraSerde OBJECT
         parser/Ini.cpp
         parser/IniFile.cpp
         impl/SerdeCompileSmoke.cpp

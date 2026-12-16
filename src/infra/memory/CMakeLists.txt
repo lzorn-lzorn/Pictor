@@ -2,7 +2,8 @@
 # 公共面: infra/memory/MemoryAllocator.hpp (AllocatorFacade 统一入口)。
 # 内部实现全部位于 impl/ 子目录, 外部只应包含根目录的 MemoryAllocator.hpp。
 # 依赖 common(Basic/Exception)与 containers(MPMCQueue)。
-add_library(InfraMemory STATIC
+# OBJECT 库: 目标文件由伞形目标 Infra(共享库)整体打包, 不再独立归档.
+add_library(InfraMemory OBJECT
     detail/MemoryAllocEngine.cpp
     detail/ThreadCache.cpp
     detail/CentralPool.cpp

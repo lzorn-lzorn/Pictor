@@ -160,9 +160,9 @@ add_library(Renderer STATIC Renderer.cpp)
 
 target_include_directories(Renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
-# Infra is this module's only cross-module dependency. Rhi is a sub-target of
-# this module; SDL3 and the Vulkan headers are rendering internals whose setup
-# is encapsulated in this file.
+# 本模块自行链接自己需要的库(各自链接各自的, 不依赖上层 engine/CMakeLists.txt
+# 代链接): Infra 是唯一的跨模块依赖(动态库), Rhi 是本模块的渲染后端子目标;
+# SDL3 与 Vulkan 头是渲染内部依赖, 其配置完全封装在本文件中。
 target_link_libraries(Renderer PUBLIC Infra Rhi SDL3::SDL3)
 
 target_compile_features(Renderer PUBLIC cxx_std_23)

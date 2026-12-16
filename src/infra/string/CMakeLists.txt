@@ -36,10 +36,10 @@ add_library(InfraString INTERFACE
         impl/tables/unicode_tables/UnicodeData.hpp
 )
 
-# Unicode 重表(M6): 单 TU 冷数据, 编译为静态库。
-# 需要裁剪二进制体积的使用方可选择不链接本库(此时 Classify/CaseMap/Normalize
-# 的重表路径不可用; 核心字符串模块不受影响)。
-add_library(InfraStringUnicode STATIC
+# Unicode 重表(M6): 单 TU 冷数据。OBJECT 库: 目标文件由伞形目标 Infra(共享库)
+# 整体打包, 不再独立归档(链接 InfraString 的消费者若使用重表路径, 实现来自
+# Infra 动态库, 无需再单独链接本目标)。
+add_library(InfraStringUnicode OBJECT
         impl/tables/unicode_tables/UnicodeDataTables.cpp
 )
 

@@ -56,8 +56,11 @@ struct GuardCanary {
     return Value;
 }
 
-/** @brief 按字节地址存储 u64(memcpy 实现): 同 loadU64, 消除未对齐写 UB. */
-void storeU64(void *Ptr, const uint64_t Value) noexcept {
+/** @brief 按字节地址存储 u64(memcpy 实现): 同 loadU64, 消除未对齐写 UB.
+ *  仅随机盐 canary 路径使用(if constexpr 门控); canary 关闭时本函数无调用点,
+ *  [[maybe_unused]] 压制对应的 -Wunneeded-internal-declaration, 同时保留名称
+ *  供 if constexpr 丢弃分支中的调用点做名字查找. */
+[[maybe_unused]] void storeU64(void *Ptr, const uint64_t Value) noexcept {
     std::memcpy(Ptr, &Value, sizeof(Value));
 }
 
