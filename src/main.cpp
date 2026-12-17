@@ -8,9 +8,9 @@
 //   * 后端:      接口 shared_ptr 所有权, 命令录制热路径在边界处截断为裸指针,
 //                在途保活由 RetainedResources / 队列 Pending 跟踪 / deferRelease 兜底
 
-#include <engine/platform/GenericPlatform.hpp>
-#include <engine/rhi/Rhi.hpp>
-#include <engine/rhi/RhiSystem.hpp>
+#include <infra/platform/GenericPlatform.hpp>
+#include <infra/rhi/Rhi.hpp>
+#include <infra/rhi/RhiSystem.hpp>
 
 #include <triangle_vert_spv.h>
 #include <triangle_frag_spv.h>

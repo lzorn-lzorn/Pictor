@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include <engine/platform/IGenericPlatform.h>
+#include <infra/platform/IGenericPlatform.h>
 
 namespace pictor::platform {
 

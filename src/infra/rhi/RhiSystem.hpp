@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include <engine/rhi/Rhi.hpp>
+#include <infra/rhi/Rhi.hpp>
 
 #include <atomic>
 #include <condition_variable>

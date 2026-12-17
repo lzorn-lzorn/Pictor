@@ -13,6 +13,11 @@
 #                depends on common + containers + memory.
 #   string     — string library, depends on common + math; Unicode heavy tables
 #                ship as the InfraStringUnicode static library (trim by not linking it).
+#   platform   — SDL3-backed platform abstraction (GenericPlatform/GenericWindow);
+#                SDL3 is vendored inside platform/CMakeLists.txt.
+#   rhi        — Vulkan render hardware interface; Vulkan headers, DXC and
+#                HLSL→SPIR-V shader compilation are all configured inside
+#                rhi/CMakeLists.txt.
 add_subdirectory(common)
 add_subdirectory(math)
 add_subdirectory(containers)
@@ -28,3 +33,8 @@ add_subdirectory(string)
 # target; include directories and compile features flow through the modules.
 add_library(Infra INTERFACE)
 target_link_libraries(Infra INTERFACE InfraCommon InfraMath InfraContainers InfraFunctions InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraString)
+
+# platform / rhi depend on the Infra umbrella target (and rhi also on
+# GenericPlatform), so they are added after it exists.
+add_subdirectory(platform)
+add_subdirectory(rhi)

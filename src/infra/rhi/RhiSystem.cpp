@@ -1,6 +1,6 @@
 // RhiSystem.cpp — RHI 系统单例与提交线程实现.
 
-#include <engine/rhi/RhiSystem.hpp>
+#include <infra/rhi/RhiSystem.hpp>
 
 #include <algorithm>
 #include <array>

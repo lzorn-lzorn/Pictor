@@ -1,7 +1,7 @@
 // GenericPlatform.cpp — SDL3-backed platform implementation.
 
-#include <engine/platform/GenericPlatform.hpp>
-#include <engine/platform/GenericWindow.hpp>
+#include <infra/platform/GenericPlatform.hpp>
+#include <infra/platform/GenericWindow.hpp>
 
 #include <SDL3/SDL.h>
 

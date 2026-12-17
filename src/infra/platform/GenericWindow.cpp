@@ -1,6 +1,6 @@
 // GenericWindow.cpp — SDL3-backed window implementation.
 
-#include <engine/platform/GenericWindow.hpp>
+#include <infra/platform/GenericWindow.hpp>
 
 #include <SDL3/SDL.h>
 
