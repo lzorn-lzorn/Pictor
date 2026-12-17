@@ -16,6 +16,18 @@
 #   * Engine 作为 engine 整体的静态库, 只在本文件合并内部模块目标, 不再
 #     在此处链接 Infra 等库 —— Engine 自身对 Infra 的编译/链接要求经
 #     Renderer / Rhi 的 PUBLIC 链接传递。
+#
+# SDL3 (vendored under external/SDL) 在 add_subdirectory 之前配置:
+# platform/(GenericWindow) 与 renderer/ 都直接依赖 SDL3, 而 SDL3::SDL3
+# 目标必须先于两者的 target_link_libraries 存在。
+set(SDL_SHARED ON CACHE BOOL "" FORCE)
+set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/SDL "${CMAKE_BINARY_DIR}/external/SDL"
+                 EXCLUDE_FROM_ALL)
+
 add_subdirectory(platform)
 add_subdirectory(renderer)
 add_subdirectory(rhi)

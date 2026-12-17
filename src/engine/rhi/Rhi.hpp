@@ -10,13 +10,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <variant>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <infra/functions/Flag.hpp>
@@ -210,7 +211,8 @@ enum class EBufferUsage_t : uint32_t {
     TransferSrc  = 1 << 5,
     TransferDst  = 1 << 6,
     UniformTexel = 1 << 7,
-    StorageTexel = 1 << 8
+    StorageTexel = 1 << 8,
+    DeviceAddress = 1 << 9   // GPU 虚拟地址(光追 SBT 等; 需设备支持)
 };
 
 using EBufferUsage = infra::Flags<EBufferUsage_t>;
@@ -255,7 +257,15 @@ enum class EShaderStage_t : uint32_t {
     Geometry       = 1 << 2,
     TessControl    = 1 << 3,
     TessEvaluation = 1 << 4,
-    Compute        = 1 << 5
+    Compute        = 1 << 5,
+    Mesh           = 1 << 6,   // 网格着色器(需 Capabilities.MeshShader)
+    Task           = 1 << 7,   // 任务/放大着色器(需 Capabilities.MeshShader)
+    RayGeneration  = 1 << 8,   // 光线追踪: 生成着色器
+    AnyHit         = 1 << 9,
+    ClosestHit     = 1 << 10,
+    Miss           = 1 << 11,
+    Intersection   = 1 << 12,
+    Callable       = 1 << 13
 };
 
 using EShaderStage = infra::Flags<EShaderStage_t>;
@@ -505,6 +515,8 @@ using EColorWriteMask = infra::Flags<EColorWriteMask_t>;
 
 // @brief 哪些状态在管线创建后仍可变
 // 动态状态: 在管线创建时声明 (Vulkan 需要; DX11/GL 为自由状态机, 声明仅作提示)
+// CullMode ~ VertexInput 为扩展动态状态(VK_EXT_extended_dynamic_state 1/2/3 与
+// VK_EXT_vertex_input_dynamic_state): 设备不支持时管线创建失败, 引擎应回退静态管线.
 enum class EDynamicState_t : uint32_t {
     None               = 0,
     Viewport           = 1 << 0,
@@ -515,7 +527,18 @@ enum class EDynamicState_t : uint32_t {
     DepthBounds        = 1 << 5,
     StencilCompareMask = 1 << 6,
     StencilWriteMask   = 1 << 7,
-    StencilReference   = 1 << 8
+    StencilReference   = 1 << 8,
+    // ---- 扩展动态状态(VK_EXT_extended_dynamic_state, 核心 1.3) ----
+    CullMode           = 1 << 9,
+    FrontFace          = 1 << 10,
+    PrimitiveTopology  = 1 << 11,
+    DepthTestEnable    = 1 << 12,
+    DepthWriteEnable   = 1 << 13,
+    DepthCompareOp     = 1 << 14,
+    StencilTestEnable  = 1 << 15,
+    StencilOp          = 1 << 16,
+    // ---- VK_EXT_vertex_input_dynamic_state ----
+    VertexInput        = 1 << 17
 };
 
 using EDynamicStates = infra::Flags<EDynamicState_t>;
@@ -625,6 +648,17 @@ struct BackendCapabilities {
     bool MultiViewport              = {false};
     bool PresentMailbox             = {false};
     bool DepthStencilReadOnlyLayout = {false}; // maintenance2 等
+    // ---- 高级能力(升级计划 Phase 2/5) ----
+    bool DynamicRendering           = {false}; // Vulkan 1.3 或 VK_KHR_dynamic_rendering
+    bool Synchronization2           = {false}; // Vulkan 1.3 或 VK_KHR_synchronization2
+    bool DescriptorIndexing         = {false}; // 部分绑定/update-after-bind/变长数组
+    bool MeshShader                 = {false}; // VK_EXT_mesh_shader
+    bool ExtendedDynamicState       = {false}; // VK_EXT_extended_dynamic_state(核心 1.3)
+    bool VertexInputDynamicState    = {false}; // VK_EXT_vertex_input_dynamic_state
+    bool RayTracing                 = {false}; // VK_KHR_ray_tracing_pipeline
+    bool AccelerationStructure      = {false}; // VK_KHR_acceleration_structure
+    bool RayQuery                   = {false}; // VK_KHR_ray_query
+    bool HdrMetadata                = {false}; // VK_EXT_hdr_metadata
 };
 
 // 引擎声明必备项; 不满足 则 createDevice 返回 nullptr
@@ -660,6 +694,7 @@ class RSwapchain;
 class RTransientHeap;
 class RTexture;
 class RDevice;
+class RAccelerationStructure;
 class IRHI;
 
 // ============================ 描述结构 ============================
@@ -886,6 +921,13 @@ struct TransientHeapDescriptor {
     std::string     DebugName;
 };
 
+// 资源在设备上的内存需求(供 placed resource / 预算查询)
+struct MemoryRequirements {
+    DeviceSizeType Size{0};
+    DeviceSizeType Alignment{1};
+    uint32_t       MemoryTypeBits{0};
+};
+
 // ---- Shader / 绑定 ----
 struct ShaderBinary {
     EShaderBinaryFormat    Format{EShaderBinaryFormat::SPIRV};
@@ -912,11 +954,22 @@ struct PipelineShaderStage {
     std::vector<SpecializationConstant> Specialization;
 };
 
+// 描述符绑定位的附加语义(需要 Capabilities.DescriptorIndexing 的项在缺失时创建失败)
+enum class EDescriptorBindingFlag_t : uint32_t {
+    None               = 0,
+    UpdateAfterBind    = 1 << 0,  // 更新后仍可被绑定的集使用
+    PartiallyBound     = 1 << 1,  // 允许部分绑定(未写入的绑定点访问结果未定义)
+    VariableArrayCount = 1 << 2   // 变长数组(必须是布局中最大 binding 号)
+};
+
+using EDescriptorBindingFlags = infra::Flags<EDescriptorBindingFlag_t>;
+
 struct BindGroupLayoutEntry {
-    uint32_t        Binding = 0;
-    EDescriptorType Type{EDescriptorType::UniformBuffer};
-    uint32_t        ArrayCount = 1;
-    EShaderStage    Visibility{EShaderStage_t::Vertex};
+    uint32_t               Binding = 0;
+    EDescriptorType        Type{EDescriptorType::UniformBuffer};
+    uint32_t               ArrayCount = 1;
+    EShaderStage           Visibility{EShaderStage_t::Vertex};
+    EDescriptorBindingFlags Flags{};
 };
 
 struct BindGroupLayoutDescriptor {
@@ -1056,14 +1109,19 @@ struct GraphicsPipelineDescriptor {
     RenderingSignature               Rendering{};       // 全后端通用兼容键
     std::shared_ptr<RRenderPass>     SubpassRenderPass; // 可选: 仅 Subpasses 后端
     uint32_t                         SubpassIndex{0};
+    // 经典路径与 mesh 路径互斥: Mesh 存在时 Vertex/Geometry/Tess* 必须为空(反之亦然)
     PipelineShaderStage              Vertex, Pixel, Geometry, TessControl, TessEvaluation;
+    PipelineShaderStage              Mesh, Task;        // 网格/任务着色器(需 Capabilities.MeshShader)
     VertexInputState                 VertexInput{};
     InputAssemblyState               InputAssembly{};
     RasterizerState                  Rasterizer{};
     MultisampleState                 Multisample{};
     DepthStencilState                DepthStencil{};
     BlendState                       Blend{};
-    EDynamicStates                   DynamicStates{EDynamicState_t::Viewport | EDynamicState_t::Scissor};
+    // 注: infra::Flags 的 operator| 仅作用于 Flags 对象; 默认成员初始化中
+    // 用 Flags(枚举) | 枚举 构造(裸枚举 | 裸枚举的自由函数在 infra 命名空间,
+    // 此处 ADL 不可见).
+    EDynamicStates DynamicStates{ infra::Flags<EDynamicState_t>(EDynamicState_t::Viewport) | EDynamicState_t::Scissor };
     std::shared_ptr<RPipelineCache>  Cache;
     std::string                      DebugName;
 };
@@ -1073,6 +1131,51 @@ struct ComputePipelineDescriptor {
     PipelineShaderStage              Compute;
     std::shared_ptr<RPipelineCache>  Cache;
     std::string                      DebugName;
+};
+
+// ---- 光线追踪(需 Capabilities.RayTracing; 缺失时创建返回 nullptr) ----
+enum class EAccelerationStructureType : uint8_t { BottomLevel, TopLevel };
+
+enum class ERayGroupType : uint8_t { General, TriangleHit, ProceduralHit };
+
+struct RayTracingShaderGroup {
+    ERayGroupType   Type{ERayGroupType::TriangleHit};
+    uint32_t        GeneralShader{QueueFamilyIgnored};   // General: 该 shader 索引
+    uint32_t        ClosestHitShader{QueueFamilyIgnored};
+    uint32_t        AnyHitShader{QueueFamilyIgnored};
+    uint32_t        IntersectionShader{QueueFamilyIgnored};
+};
+
+struct RayTracingPipelineDescriptor {
+    std::shared_ptr<RPipelineLayout> Layout;
+    std::vector<PipelineShaderStage> Stages;              // RayGeneration/Miss/Hit/Callable 各阶段
+    std::vector<RayTracingShaderGroup> Groups;
+    uint32_t                          MaxRecursionDepth{1};
+    std::shared_ptr<RPipelineCache>   Cache;
+    std::string                       DebugName;
+};
+
+struct AccelerationStructureDescriptor {
+    EAccelerationStructureType Type{EAccelerationStructureType::BottomLevel};
+    std::shared_ptr<RBuffer>   Buffer;                    // 存储加速结构的缓冲
+    DeviceSizeType             Offset{0};
+    DeviceSizeType             Size{0};                   // 需要的字节数(0 = 以缓冲余量为准)
+    std::shared_ptr<RAccelerationStructure> Structure;    // 已创建的加速结构对象(构建目标)
+    std::string                DebugName;
+};
+
+struct AccelerationStructureBuildSizes {
+    DeviceSizeType AccelerationStructureSize{0};
+    DeviceSizeType UpdateScratchSize{0};
+    DeviceSizeType BuildScratchSize{0};
+};
+
+struct TraceRaysDescriptor {
+    std::shared_ptr<RBuffer> RaygenShaderBindingTable;
+    std::shared_ptr<RBuffer> MissShaderBindingTable;
+    std::shared_ptr<RBuffer> HitShaderBindingTable;
+    std::shared_ptr<RBuffer> CallableShaderBindingTable;
+    uint32_t                 Width{1}, Height{1}, Depth{1};
 };
 
 struct QueryPoolDescriptor {
@@ -1107,6 +1210,9 @@ struct QueueSubmitDescriptor {
     std::span<const std::shared_ptr<RCommandList>> CommandLists;
     std::span<const SemaphoreWaitInfo>             Waits;
     std::span<const std::shared_ptr<RSemaphore>>   Signals;
+    // 时间线信号量取值(与 Waits/Signals 逐项对齐; 二元信号量忽略对应值)
+    std::span<const uint64_t>                      WaitValues{};
+    std::span<const uint64_t>                      SignalValues{};
     std::shared_ptr<RFence>                        Fence;
 };
 
@@ -1127,6 +1233,17 @@ struct SwapchainCapabilities {
     std::vector<EPresentMode>  PresentModes;
 };
 
+// HDR(静态 ST2084/元数据)呈现参数; 仅 Capabilities.HdrMetadata 后端生效
+struct HDRMetadata {
+    // CIE 1931 主色坐标(Display P3 默认), 行序 R/G/B
+    float DisplayPrimaries[3][2] = { { 0.708f, 0.292f }, { 0.170f, 0.797f }, { 0.131f, 0.046f } };
+    float WhitePoint[2]         = { 0.3127f, 0.3290f };
+    float MaxLuminance          = 1000.0f;
+    float MinLuminance          = 0.001f;
+    float MaxContentLightLevel  = 1000.0f;
+    float MaxFrameAverageLightLevel = 400.0f;
+};
+
 struct SwapchainDescriptor {
     uint32_t     Width{1}, Height{1};
     EFormat      PreferredFormat{EFormat::BGRA8_sRGB};
@@ -1135,8 +1252,13 @@ struct SwapchainDescriptor {
     EImageUsage  ImageUsage{EImageUsage_t::Target};
     uint32_t     MinImageCount{2};
     bool         Clipped{true};
+    // 严格模式: 首选格式/色彩空间不可用时报错(而非静默回退)
+    bool         RequireExactFormatAndColorSpace{false};
     std::string  DebugName;
 };
+
+// 交换链持久状态(跨帧累积; acquire 的瞬时状态另见 AcquireResult)
+enum class ESwapchainStatus : uint8_t { Ready, OutOfDate, SurfaceLost, DeviceLost };
 
 struct AcquireResult {
     EAcquireStatus Status{EAcquireStatus::NotReady};
@@ -1176,6 +1298,9 @@ public:
 
     virtual void flush(DeviceSizeType Offset, DeviceSizeType Size) = 0; // 非一致内存; 其余后端 no-op
     virtual void invalidate(DeviceSizeType Offset, DeviceSizeType Size) = 0;
+
+    // GPU 虚拟地址(需 BufferUsage::DeviceAddress 由后端协商); 不支持返回 0
+    [[nodiscard]] virtual uint64_t getDeviceAddress() const noexcept { return 0; }
 
 protected:
     RBuffer() = default;
@@ -1281,6 +1406,11 @@ public:
 
     [[nodiscard]] virtual void *getNativeHandle() const noexcept = 0;
 
+    // 跨对象等价比较键(供引擎层布局去重); 语义: hash 相等才比较 key 字节
+    [[nodiscard]] virtual uint64_t getCompatibilityHash() const noexcept { return 0; }
+
+    [[nodiscard]] virtual std::span<const std::byte> getCompatibilityKey() const noexcept { return {}; }
+
 protected:
     RBindGroupLayout() = default;
 };
@@ -1325,11 +1455,16 @@ public:
 
     [[nodiscard]] virtual void *getNativeHandle() const noexcept = 0;
 
+    // 跨对象等价比较键(供引擎层布局去重)
+    [[nodiscard]] virtual uint64_t getCompatibilityHash() const noexcept { return 0; }
+
+    [[nodiscard]] virtual std::span<const std::byte> getCompatibilityKey() const noexcept { return {}; }
+
 protected:
     RPipelineLayout() = default;
 };
 
-enum class EPipelineType : uint8_t { Graphics, Compute };
+enum class EPipelineType : uint8_t { Graphics, Compute, RayTracing };
 
 class RPipeline {
 public:
@@ -1350,6 +1485,14 @@ public:
     [[nodiscard]] virtual bool isValid() const noexcept = 0;
 
     [[nodiscard]] virtual void *getNativeHandle() const noexcept = 0;
+
+    // 全字段内容缓存键(动态状态声明字段已剔除): 供引擎层管线去重与磁盘缓存
+    [[nodiscard]] virtual uint64_t getCacheKey() const noexcept { return 0; }
+
+    [[nodiscard]] virtual const std::string &getDebugName() const noexcept {
+        static const std::string Empty;
+        return Empty;
+    }
 
 protected:
     RPipeline() = default;
@@ -1422,6 +1565,16 @@ public:
     [[nodiscard]] virtual RDevice &getDevice() const noexcept = 0;
 
     [[nodiscard]] virtual void *getNativeHandle() const noexcept = 0;
+
+    // ---- 时间线信号量(仅 createTimelineSemaphore 产物支持; 二元信号量调用以下
+    //      方法一律抛 std::logic_error, 后端不得产生未定义行为) ----
+    [[nodiscard]] virtual bool isTimeline() const noexcept = 0;
+
+    [[nodiscard]] virtual uint64_t getCompletedValue() const = 0;
+
+    virtual void signal(uint64_t Value) = 0;   // CPU 侧 signal
+
+    [[nodiscard]] virtual bool wait(uint64_t Value, uint64_t TimeoutNanoseconds = InfiniteTimeout) = 0;
 };
 
 class REvent // 仅 Capabilities.Events
@@ -1481,6 +1634,15 @@ public:
 
     virtual void recreate(uint32_t Width, uint32_t Height) = 0;
 
+    // 持久状态(Ready/OutOfDate/SurfaceLost/DeviceLost); 引擎每帧据此决定重建/恢复
+    [[nodiscard]] virtual ESwapchainStatus getStatus() const noexcept = 0;
+
+    // surface 代际更换后的恢复路径(如窗口句柄重建); 成功返回 true
+    [[nodiscard]] virtual bool recoverSurface(uint32_t Width, uint32_t Height) = 0;
+
+    // HDR 静态元数据(需 Capabilities.HdrMetadata); 不支持返回 false
+    [[nodiscard]] virtual bool setHDRMetadata(const HDRMetadata &Metadata) { (void) Metadata; return false; }
+
     [[nodiscard]] virtual void *getNativeHandle() const noexcept = 0;
 };
 
@@ -1497,6 +1659,9 @@ public:
     virtual void                   submit(const QueueSubmitDescriptor &Desc) = 0;
 
     [[nodiscard]] virtual EPresentStatus present(const PresentDescriptor &Desc) = 0;
+
+    // 增量回收已完成提交(命令列表回 Executable/Completed); 引擎可每帧或空闲时调用
+    virtual void poll() {}
 
     virtual void waitIdle() = 0;
 
@@ -1586,6 +1751,53 @@ public:
 
     virtual void setStencilReference(uint32_t Front, uint32_t Back) = 0;
 
+    // ---- 扩展动态状态(须在管线 DynamicStates 声明; 后端不支持返回 false, 命令不生效) ----
+    [[nodiscard]] virtual bool setCullMode(ECullMode Mode) {
+        (void) Mode;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setFrontFace(EFrontFace Face) {
+        (void) Face;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setPrimitiveTopology(EPrimitiveTopology Topology) {
+        (void) Topology;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setDepthTestEnable(bool Enable) {
+        (void) Enable;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setDepthWriteEnable(bool Enable) {
+        (void) Enable;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setDepthCompareOp(ECompareOp Op) {
+        (void) Op;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setStencilTestEnable(bool Enable) {
+        (void) Enable;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setStencilOp(const StencilFaceState &Front, const StencilFaceState &Back) {
+        (void) Front;
+        (void) Back;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool setVertexInput(const VertexInputState &State) {
+        (void) State;
+        return false;
+    }
+
     // ---- 绑定 ----
     virtual void pushConstants(const std::shared_ptr<RPipelineLayout> &Layout,
                                EShaderStage                            Stages,
@@ -1667,6 +1879,25 @@ public:
 
     virtual void dispatchIndirect(const std::shared_ptr<RBuffer> &Args, DeviceSizeType Offset) = 0;
 
+    // 网格着色器绘制(需 Capabilities.MeshShader; 否则抛 std::logic_error)
+    virtual void drawMeshTasks(uint32_t GroupCountX, uint32_t GroupCountY, uint32_t GroupCountZ) {
+        (void) GroupCountX;
+        (void) GroupCountY;
+        (void) GroupCountZ;
+        throw std::logic_error("drawMeshTasks: 当前后端不支持网格着色器");
+    }
+
+    // 光线追踪(需 Capabilities.RayTracing; 不支持返回 false, 整条命令不生效)
+    [[nodiscard]] virtual bool buildAccelerationStructures(std::span<const AccelerationStructureDescriptor> Builds) {
+        (void) Builds;
+        return false;
+    }
+
+    [[nodiscard]] virtual bool traceRays(const TraceRaysDescriptor &Desc) {
+        (void) Desc;
+        return false;
+    }
+
     // ---- 查询 ----
     virtual void resetQueries(const std::shared_ptr<RQueryPool> &Pool, uint32_t First, uint32_t Count) = 0;
 
@@ -1734,6 +1965,23 @@ public:
 
 protected:
     RTransientHeap() = default;
+};
+
+// 光线追踪加速结构(仅 Capabilities.AccelerationStructure; 其他后端创建返回 nullptr)
+class RAccelerationStructure {
+public:
+    virtual ~RAccelerationStructure() = default;
+
+    [[nodiscard]] virtual RDevice &getDevice() const noexcept = 0;
+
+    [[nodiscard]] virtual uint64_t getDeviceAddress() const noexcept = 0;
+
+    [[nodiscard]] virtual bool isValid() const noexcept = 0;
+
+    [[nodiscard]] virtual void *getNativeHandle() const noexcept = 0;
+
+protected:
+    RAccelerationStructure() = default;
 };
 
 class RTexture {
@@ -1811,6 +2059,17 @@ public:
 
     virtual std::shared_ptr<RPipeline> createComputePipeline(const ComputePipelineDescriptor &Desc) = 0;
 
+    // 光线追踪(仅 Capabilities.RayTracing; 其他后端返回 nullptr)
+    virtual std::shared_ptr<RPipeline> createRayTracingPipeline(const RayTracingPipelineDescriptor &Desc) {
+        (void) Desc;
+        return {};
+    }
+
+    virtual std::shared_ptr<RAccelerationStructure> createAccelerationStructure(const AccelerationStructureDescriptor &Desc) {
+        (void) Desc;
+        return {};
+    }
+
     // 可选 subpass 对象 (仅 Capabilities.Subpasses): DX11/GL 返回 nullptr
     virtual std::shared_ptr<RRenderPass> createRenderPass(const RenderPassDescriptor &Desc) {
         (void) Desc;
@@ -1822,16 +2081,43 @@ public:
         return {};
     }
 
+    // ---- 内存需求(placed resource 与预算查询用) ----
+    [[nodiscard]] virtual std::optional<MemoryRequirements> getBufferMemoryRequirements(const BufferDescriptor &Desc) {
+        (void) Desc;
+        return std::nullopt;
+    }
+
+    [[nodiscard]] virtual std::optional<MemoryRequirements> getImageMemoryRequirements(const ImageDescriptor &Desc) {
+        (void) Desc;
+        return std::nullopt;
+    }
+
     // ---- 同步 ----
     virtual std::shared_ptr<RFence> createFence(bool Signaled = false) = 0;
 
     virtual std::shared_ptr<RSemaphore> createSemaphore() = 0;
+
+    // 时间线信号量(仅 Capabilities.TimelineSemaphores; 否则返回 nullptr)
+    virtual std::shared_ptr<RSemaphore> createTimelineSemaphore(uint64_t InitialValue = 0) {
+        (void) InitialValue;
+        return {};
+    }
 
     virtual std::shared_ptr<REvent> createEvent() {
         return {};
     }
 
     [[nodiscard]] virtual bool deferRelease(std::shared_ptr<void> Resource, const std::shared_ptr<RFence> &Fence) = 0;
+
+    // 时间线完成点变体(仅 Capabilities.TimelineSemaphores; 否则返回 false)
+    [[nodiscard]] virtual bool deferRelease(std::shared_ptr<void>             Resource,
+                                            const std::shared_ptr<RSemaphore> &CompletionSemaphore,
+                                            uint64_t                           CompletionValue) {
+        (void) Resource;
+        (void) CompletionSemaphore;
+        (void) CompletionValue;
+        return false;
+    }
 
     virtual void collectDeferredReleases() = 0;
 
@@ -1876,8 +2162,17 @@ public:
     [[nodiscard]] virtual std::span<const AdapterInfo> getAdapters() const = 0; // GL 后端恒为 1 个
     virtual std::shared_ptr<RDevice>                   createDevice(uint32_t AdapterIndex, const DeviceRequirements &Requirements = {}) = 0;
 
+    // surface 代际重建(窗口句柄更换后调用); 各交换链随后经 RSwapchain::recoverSurface 恢复
+    virtual bool recoverSurface(const void *NativeWindowHandle) {
+        (void) NativeWindowHandle;
+        return false;
+    }
+
     // 必备项不满足 → nullptr; 引擎据此禁用功能或换后端/版本
 };
 
+// 创建 Vulkan 后端; 默认请求 Vulkan 1.0 实例(驱动向下兼容, 实际版本以驱动能力为准).
+// 实现位于 rhi/backends/vulkan.
 std::unique_ptr<IRHI> CreateVulkanRHI();
+std::unique_ptr<IRHI> CreateVulkanRHI(uint32_t RequestedApiVersion);   // 如 VK_API_VERSION_1_3
 } // namespace pictor::rhi

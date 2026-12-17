@@ -8,18 +8,6 @@
 include(FetchContent)
 
 # ---------------------------------------------------------------------------
-# SDL3 (vendored under external/SDL)
-# ---------------------------------------------------------------------------
-# Build only the shared SDL3 library, skip tests/examples/docs for speed.
-set(SDL_SHARED ON CACHE BOOL "" FORCE)
-set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-add_subdirectory(${CMAKE_SOURCE_DIR}/external/SDL "${CMAKE_BINARY_DIR}/external/SDL"
-                 EXCLUDE_FROM_ALL)
-
-# ---------------------------------------------------------------------------
 # Vulkan — headers (vulkan.h / vulkan.hpp / vulkan_raii.hpp), pinned tag.
 #
 # No Vulkan SDK is required: vk::raii loads the runtime loader (vulkan-1.dll,
