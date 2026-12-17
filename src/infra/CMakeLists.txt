@@ -13,8 +13,10 @@
 #                depends on common + containers + memory.
 #   string     — string library, depends on common + math; Unicode heavy tables
 #                ship as the InfraStringUnicode static library (trim by not linking it).
-#   platform   — SDL3-backed platform abstraction (GenericPlatform/GenericWindow);
-#                SDL3 is vendored inside platform/CMakeLists.txt.
+#   platform   — GenericApplication 平台抽象: 平台无关前端(窗口/显示器/
+#                事件/呈现面/服务五子模块) + 可插拔后端(SDL3 底座, Null/
+#                Mock 测试后端); SDL3 在 platform/CMakeLists.txt 内 vendoring,
+#               仅 PlatformSDL3 目标链接它.
 #   rhi        — Vulkan render hardware interface; Vulkan headers, DXC and
 #                HLSL→SPIR-V shader compilation are all configured inside
 #                rhi/CMakeLists.txt.

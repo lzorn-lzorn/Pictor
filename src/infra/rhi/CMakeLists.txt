@@ -171,6 +171,12 @@ if(WIN32)
     target_compile_definitions(Rhi PUBLIC VK_USE_PLATFORM_WIN32_KHR)
 endif()
 
+# macOS 上以 CAMetalLayer 创建 surface(VK_EXT_metal_surface); Metal 表面属于
+# beta 扩展, 包装器与创建函数都要求 VK_ENABLE_BETA_EXTENSIONS 才会展开.
+if(APPLE)
+    target_compile_definitions(Rhi PUBLIC VK_USE_PLATFORM_METAL_EXT VK_ENABLE_BETA_EXTENSIONS)
+endif()
+
 # 本目标自行链接自己需要的库(各自链接各自的): Vulkan 头、Infra 与
 # GenericPlatform 平台抽象; 依赖经 PUBLIC 传播给上层 Engine。
 target_link_libraries(Rhi PUBLIC Vulkan::Headers)

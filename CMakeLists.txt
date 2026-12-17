@@ -25,9 +25,17 @@ add_subdirectory(src/engine)
 add_subdirectory(src/game)
 
 # ---------------------------------------------------------------------------
+# Tests — 默认关闭(只构建引擎); -DPICTOR_BUILD_TESTS=ON 时构建 InfraTests.
+# ---------------------------------------------------------------------------
+option(PICTOR_BUILD_TESTS "Build the InfraTests executable (unit tests + benchmarks)" OFF)
+if(PICTOR_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
-# Debug / Release 两个构建配置均直接编译 Main.cpp, 不构建任何测试目标.
+# 默认只构建 Pictor 主程序; 测试经 -DPICTOR_BUILD_TESTS=ON 构建 InfraTests.
 # 初始化流程: Main.cpp 启动 Engine(Engine 拉起 Game 尚未实现).
 add_executable(Pictor src/main.cpp)
 

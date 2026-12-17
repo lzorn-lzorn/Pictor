@@ -1,0 +1,160 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace infra {
+
+// ============================ 不透明句柄 ===================================
+// 全部为前端(平台无关实现)分配的值语义句柄, 后端不感知其含义;
+// 窗口/呈现面句柄在对象销毁后立即失效, 显示器句柄在热插拔后失效.
+
+/// 窗口句柄; InvalidWindow 表示无效句柄.
+using WindowRef = uint32_t;
+
+/// 显示器句柄; 热插拔后旧句柄失效(以 MonitorDisconnected 事件通知).
+using MonitorRef = uint32_t;
+
+/// 呈现面句柄; 交换链的前端身份, 与 RHI 侧对象一一对应.
+using SurfaceRef = uint32_t;
+
+/// 输入设备唯一 id(键盘/鼠标/触摸/笔/手柄); 跨后端、热插拔稳定.
+using DeviceId = uint64_t;
+
+/// 事件时间戳: 单调时钟微秒(与墙上时钟无关, 用于排序与回放).
+using EventStamp = uint64_t;
+
+constexpr WindowRef  InvalidWindow  = 0xFFFFFFFFu;
+constexpr MonitorRef InvalidMonitor = 0xFFFFFFFFu;
+constexpr SurfaceRef InvalidSurface = 0xFFFFFFFFu;
+constexpr DeviceId   InvalidDevice  = 0;
+
+// ============================ 平台后端种类 =================================
+
+/**
+ * @brief 平台后端种类; 运行时可知当前生效的后端(能力查询与降级依据).
+ * @note 引擎核心只透传与比较本枚举; 按 Kind 解释 Handle 是 RHI 各后端的职责.
+ */
+enum class EBackendKind : uint8_t {
+    Null,     ///< 无窗口/无显示器的 headless 后端(CI / 服务器)
+    Mock,     ///< 可脚本化的模拟后端(单元测试)
+    SDL3,     ///< SDL3 底座后端(当前 Windows / macOS / Linux 的默认实现)
+    Win32,    ///< Windows 原生后端(HWND)
+    Cocoa,    ///< macOS 原生后端(NSWindow / NSView)
+    X11,      ///< X11 原生后端
+    Wayland,  ///< Wayland 原生后端
+    Android,  ///< Android 原生后端(ANativeWindow)
+    IOS,      ///< iOS 原生后端(UIView / CAMetalLayer)
+};
+
+/**
+ * @brief 平台原生窗口句柄: 带标签的联合, 供 RHI 创建 surface.
+ * @note RHI 按 Backend 标签解释 Handle(HWND / NSWindow* / SDL_Window* /
+ *       ANativeWindow* ...); 引擎核心只做比较与透传, 不解引用.
+ */
+struct NativeWindowHandle {
+    EBackendKind Backend{EBackendKind::Null};
+    void        *Handle{nullptr};  ///< 平台原生句柄(语义由 Backend 决定)
+    uint64_t     Extra{0};         ///< 附加上下文(如 Win32 的 HINSTANCE)
+};
+
+// ============================ 能力标志 =====================================
+
+/**
+ * @brief 当前后端的运行时能力; 引擎据此做降级与分支.
+ * @note 编译期宏(PLATFORM_*)只回答"构建目标", 本结构回答"当前环境能做什么",
+ *       例如同一二进制既可跑在有窗口桌面、也可跑在 headless CI.
+ */
+struct AppCapabilities {
+    EBackendKind Backend{EBackendKind::Null};
+    uint32_t     ApiVersion{0};
+
+    bool MultiWindow{false};    ///< 是否支持多窗口
+    bool PerMonitorDpi{false};  ///< 是否支持 per-monitor DPI 缩放
+    bool Hdr{false};            ///< 是否支持 HDR 显示器
+    bool DisplayCutout{false};  ///< 是否能上报显示器刘海/挖孔区域
+
+    bool SafeAreaInsets{false};    ///< 是否支持窗口安全区(移动端刘海/系统栏)
+    bool KeyboardInsets{false};    ///< 是否支持软键盘遮挡区上报
+
+    bool Ime{false};               ///< 是否支持输入法组合会话
+    bool ClipboardImage{false};    ///< 是否支持图片剪贴板
+    bool CustomCursor{false};      ///< 是否支持自定义光标图像
+    bool PointerWarp{false};       ///< 是否支持光标跳转(桌面)
+
+    bool Touch{false};             ///< 是否存在触摸输入设备
+    bool Pen{false};               ///< 是否存在笔输入设备
+    bool MultiTouch{false};        ///< 是否支持多点触控
+
+    bool NativePump{false};        ///< 是否存在原生消息泵(桌面有, 移动端事件由回调推入)
+    bool SuspendResume{false};     ///< 是否会被系统挂起/恢复(移动端)
+
+    bool FontEnumeration{false};   ///< 是否支持系统字体枚举
+    bool FontMatching{false};      ///< 是否支持家族/字重/样式匹配(含系统回退)
+    bool FontFallbackChain{false}; ///< 是否支持语言级回退链
+    bool VariableFonts{false};     ///< 是否能识别可变字体
+};
+
+// ============================ 状态码与错误 =================================
+
+/**
+ * @brief 平台操作返回码; 全部运行时错误均以本枚举 + lastError() 文本表达.
+ * @note 跨后端边界不抛异常(移动端回调跨语言边界), 调用方按 Code 分支处理.
+ */
+enum class EStatus : uint8_t {
+    Ok = 0,          ///< 成功
+    Error,           ///< 平台/后端错误(细节见 Message)
+    Unsupported,     ///< 当前平台/后端不支持该操作
+    InvalidArgument, ///< 参数无效(编译期无法约束的运行时输入)
+    InvalidHandle,   ///< 句柄无效(已销毁或从未存在)
+    NotInitialized,  ///< 平台尚未初始化
+};
+
+/**
+ * @brief 最近一次失败的结构化错误(各管理器独立维护).
+ * @note 成功的操作不修改本结构; Message 为 UTF-8 可读文本, 可直接落日志.
+ */
+struct PlatformError {
+    EStatus     Code{EStatus::Ok};
+    std::string Message;
+};
+
+// ============================ 应用生命周期 =================================
+
+/**
+ * @brief 应用生命周期状态(桌面端只使用 Active / Inactive).
+ */
+enum class EAppLifecycle : uint8_t {
+    Inactive,  ///< 未启动或不在前台
+    Active,    ///< 前台运行
+    Background,///< 后台(移动端可见性降低但未挂起)
+    Suspended, ///< 系统挂起(移动端; 恢复时重新加载 GPU 资源)
+};
+
+// ============================ 安全区 =======================================
+
+/**
+ * @brief 窗口安全区边距(逻辑点, 窗口本地坐标): 刘海/圆角/状态栏/Home 指示条
+ *        需要避让的区域; 桌面端恒为零.
+ * @note 坐标系: 窗口本地逻辑点, 与方向无关; 旋转/折叠/分屏变化以
+ *       SafeAreaChanged 事件通知.
+ */
+struct SafeAreaInsets {
+    int32_t Top{0};
+    int32_t Left{0};
+    int32_t Bottom{0};
+    int32_t Right{0};
+};
+
+/**
+ * @brief 软键盘(IME)遮挡区(逻辑点, 窗口本地坐标); 桌面端恒为零.
+ * @note 与 SafeAreaInsets 分离: 键盘是动态遮挡(随输入状态), 安全区是静态几何.
+ */
+struct KeyboardInsets {
+    int32_t Top{0};
+    int32_t Left{0};
+    int32_t Bottom{0};
+    int32_t Right{0};
+};
+
+} // namespace infra

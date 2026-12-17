@@ -23,6 +23,9 @@ bool RhiThread::start(std::shared_ptr<RQueue> InQueue, std::shared_ptr<RSwapchai
     Queue = std::move(InQueue);
     Swapchain = std::move(InSwapchain);
     SlotCommitted.assign(SlotCount, 1);   // 首帧所有槽位视为"已提交"(无在途)
+    AcquireOutcomes.assign(SlotCount, {});
+    AcquireDone.assign(SlotCount, 0);
+    ResizeDone = true;
     Stopping = false;
     Worker = std::thread(&RhiThread::run, this);
     return true;
@@ -42,16 +45,83 @@ void RhiThread::stop() noexcept {
     Swapchain.reset();
 }
 
+void RhiThread::clearPending() noexcept {
+    // 在途任务与归还队列中的命令列表/fence/信号量必须于设备与分发加载器
+    // 销毁前析构 —— 否则它们会滞留到 RhiSystem 静态单例析构(进程退出末段),
+    // 彼时加载器已销毁, 触发泄漏校验告警与 vulkan.hpp getVkHeaderVersion
+    // 的 m_valid 断言. 调用方须保证 GPU 已静止(命令缓冲不得在执行中释放).
+    std::lock_guard Lock(Mutex);
+    Tasks.clear();
+    Released.clear();
+}
+
 void RhiThread::submitFrame(FrameSubmit &&Submit) {
+    Task Work;
+    Work.Kind            = Task::EKind::Submit;
+    Work.Slot            = Submit.Slot;
+    Work.ImageIndex      = Submit.ImageIndex;
+    Work.Generation      = Submit.Generation;
+    Work.List            = std::move(Submit.List);
+    Work.WaitSemaphore   = std::move(Submit.WaitSemaphore);
+    Work.SignalSemaphore = std::move(Submit.SignalSemaphore);
+    Work.Fence           = std::move(Submit.Fence);
     {
         std::lock_guard Lock(Mutex);
         if (Stopping) {
             return;
         }
-        Tasks.push_back(std::move(Submit));   // move 交接: 零引用计数原子
+        Tasks.push_back(std::move(Work));   // move 交接: 零引用计数原子
     }
     Pending.fetch_add(1, std::memory_order_relaxed);
     Condition.notify_one();
+}
+
+void RhiThread::enqueueAcquire(uint32_t Slot, std::shared_ptr<RSemaphore> ImageAvailable) {
+    Task Work;
+    Work.Kind          = Task::EKind::Acquire;
+    Work.Slot          = Slot;
+    Work.WaitSemaphore = std::move(ImageAvailable);
+    {
+        std::lock_guard Lock(Mutex);
+        if (Stopping) {
+            return;
+        }
+        AcquireDone[Slot] = 0;
+        Tasks.push_back(std::move(Work));
+    }
+    Condition.notify_one();
+}
+
+RhiThread::AcquireOutcome RhiThread::waitAcquireResult(uint32_t Slot) {
+    std::unique_lock Lock(Mutex);
+    Condition.wait(Lock, [&] {
+        return Stopping || Slot >= AcquireDone.size() || AcquireDone[Slot] != 0;
+    });
+    if (Slot >= AcquireOutcomes.size()) {
+        return {};
+    }
+    return AcquireOutcomes[Slot];
+}
+
+void RhiThread::enqueueResize(uint32_t Width, uint32_t Height) {
+    Task Work;
+    Work.Kind        = Task::EKind::Resize;
+    Work.ResizeWidth = Width;
+    Work.ResizeHeight = Height;
+    {
+        std::lock_guard Lock(Mutex);
+        if (Stopping) {
+            return;
+        }
+        ResizeDone = false;
+        Tasks.push_back(std::move(Work));
+    }
+    Condition.notify_one();
+}
+
+void RhiThread::waitResizeDone() {
+    std::unique_lock Lock(Mutex);
+    Condition.wait(Lock, [&] { return Stopping || ResizeDone; });
 }
 
 bool RhiThread::tryReclaim(FrameSubmit &Out) {
@@ -83,52 +153,91 @@ void RhiThread::waitSlotCommitted(uint32_t Slot) {
 
 void RhiThread::run() noexcept {
     for (;;) {
-        FrameSubmit Task;
+        Task Work;
         {
             std::unique_lock Lock(Mutex);
             Condition.wait(Lock, [&] { return Stopping || !Tasks.empty(); });
             if (Stopping && Tasks.empty()) {
                 break;
             }
-            Task = std::move(Tasks.front());
+            Work = std::move(Tasks.front());
             Tasks.pop_front();
         }
-        try {
-            // 提交: 等待图像可用 → 信号渲染完成; fence 由槽位持有(主线程侧等待)
-            std::array<rhi::SemaphoreWaitInfo, 1> Waits{
-                rhi::SemaphoreWaitInfo{ Task.WaitSemaphore, rhi::EShaderStage_t::Pixel } };
-            std::array<std::shared_ptr<rhi::RSemaphore>, 1> Signals{ Task.SignalSemaphore };
-            std::array<std::shared_ptr<rhi::RCommandList>, 1> Lists{ Task.List };
-            rhi::QueueSubmitDescriptor Submit;
-            Submit.Waits = Waits;
-            Submit.Signals = Signals;
-            Submit.CommandLists = Lists;
-            Submit.Fence = Task.Fence;   // GPU 完成信号(槽位 fence)
-            Queue->submit(Submit);
-        } catch (const std::exception &Error) {
-            std::fprintf(stderr, "[rhi] 提交失败: %s\n", Error.what());
-        }
-        try {
-            // 呈现(等待渲染完成; 代际/过期由后端校验并置 OutOfDate 状态)
-            std::array<std::shared_ptr<rhi::RSemaphore>, 1> Waits{ Task.SignalSemaphore };
-            rhi::PresentDescriptor Present;
-            Present.Swapchain = Swapchain;
-            Present.ImageIndex = Task.ImageIndex;
-            Present.Generation = Task.Generation;
-            Present.Waits = Waits;
-            Queue->present(Present);
-        } catch (const std::exception &Error) {
-            std::fprintf(stderr, "[rhi] 呈现失败: %s\n", Error.what());
-        }
-        Pending.fetch_sub(1, std::memory_order_relaxed);
-        {
-            std::lock_guard Lock(Mutex);
-            Released.push_back(std::move(Task));   // 列表随任务归还(主线程回收)
-            if (Released.back().Slot < SlotCommitted.size()) {
-                SlotCommitted[Released.back().Slot] = 1;   // 提交确认: 该槽位 fence 已交给 vkQueueSubmit
+        switch (Work.Kind) {
+            case Task::EKind::Acquire: {
+                // acquire 与 present 同线程(MoltenVK 线程亲和约束); 阻塞上限
+                // 为一个垂直同步周期, 不会拖停主线程事件泵.
+                const auto Acquired = Swapchain->acquireNextImage(Work.WaitSemaphore, {}, rhi::InfiniteTimeout);
+                {
+                    std::lock_guard Lock(Mutex);
+                    AcquireOutcomes[Work.Slot] = AcquireOutcome{
+                        Acquired.Status, Acquired.ImageIndex, Acquired.Generation };
+                    AcquireDone[Work.Slot] = 1;
+                }
+                Condition.notify_all();
+                break;
+            }
+            case Task::EKind::Submit: {
+                try {
+                    // 提交: 等待图像可用 → 信号渲染完成; fence 由槽位持有(主线程侧等待)
+                    std::array<rhi::SemaphoreWaitInfo, 1> Waits{
+                        rhi::SemaphoreWaitInfo{ Work.WaitSemaphore, rhi::EShaderStage_t::Pixel } };
+                    std::array<std::shared_ptr<rhi::RSemaphore>, 1> Signals{ Work.SignalSemaphore };
+                    std::array<std::shared_ptr<rhi::RCommandList>, 1> Lists{ Work.List };
+                    rhi::QueueSubmitDescriptor Submit;
+                    Submit.Waits = Waits;
+                    Submit.Signals = Signals;
+                    Submit.CommandLists = Lists;
+                    Submit.Fence = Work.Fence;   // GPU 完成信号(槽位 fence)
+                    Queue->submit(Submit);
+                } catch (const std::exception &Error) {
+                    std::fprintf(stderr, "[rhi] 提交失败: %s\n", Error.what());
+                }
+                try {
+                    // 呈现(等待渲染完成; 代际/过期由后端校验并置 OutOfDate 状态)
+                    std::array<std::shared_ptr<rhi::RSemaphore>, 1> Waits{ Work.SignalSemaphore };
+                    rhi::PresentDescriptor Present;
+                    Present.Swapchain = Swapchain;
+                    Present.ImageIndex = Work.ImageIndex;
+                    Present.Generation = Work.Generation;
+                    Present.Waits = Waits;
+                    (void)Queue->present(Present);
+                } catch (const std::exception &Error) {
+                    std::fprintf(stderr, "[rhi] 呈现失败: %s\n", Error.what());
+                }
+                Pending.fetch_sub(1, std::memory_order_relaxed);
+                {
+                    std::lock_guard Lock(Mutex);
+                    FrameSubmit ReleasedTask;
+                    ReleasedTask.Slot = Work.Slot;
+                    ReleasedTask.ImageIndex = Work.ImageIndex;
+                    ReleasedTask.Generation = Work.Generation;
+                    ReleasedTask.List = std::move(Work.List);
+                    ReleasedTask.WaitSemaphore = std::move(Work.WaitSemaphore);
+                    ReleasedTask.SignalSemaphore = std::move(Work.SignalSemaphore);
+                    ReleasedTask.Fence = std::move(Work.Fence);
+                    Released.push_back(std::move(ReleasedTask));   // 列表随任务归还(主线程回收)
+                    if (Released.back().Slot < SlotCommitted.size()) {
+                        SlotCommitted[Released.back().Slot] = 1;   // 提交确认: 该槽位 fence 已交给 vkQueueSubmit
+                    }
+                }
+                Condition.notify_all();
+                break;
+            }
+            case Task::EKind::Resize: {
+                try {
+                    Swapchain->recreate(Work.ResizeWidth, Work.ResizeHeight);
+                } catch (const std::exception &Error) {
+                    std::fprintf(stderr, "[rhi] 交换链重建失败: %s\n", Error.what());
+                }
+                {
+                    std::lock_guard Lock(Mutex);
+                    ResizeDone = true;
+                }
+                Condition.notify_all();
+                break;
             }
         }
-        Condition.notify_all();
     }
 }
 
@@ -170,13 +279,18 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
         SwapDesc.MinImageCount = 3;   // 多帧在途 + Mailbox 需要 ≥ 槽位数 + 1
         Swapchain = Device->createSwapchain(SwapDesc);
 
-        // 帧槽位: 每槽独立 fence + 信号量对
+        // 帧槽位: 每槽独立 fence + acquire 完成信号量
         Slots.resize(FramesInFlight);
         for (auto &Slot : Slots) {
             Slot.Fence = Device->createFence(true);   // 首个槽位初始可用
             Slot.ImageAvailable = Device->createSemaphore();
-            Slot.RenderFinished = Device->createSemaphore();
             Slot.List = Device->createCommandList();
+        }
+        // 渲染完成信号量按交换链图像维度分配: 与图像索引一一对应, 避免
+        // 槽位维度信号量在图像轮转下被"前一次呈现尚未消费"时重复置位.
+        RenderFinishedByImage.resize(Swapchain->getImageCount());
+        for (auto &Semaphore : RenderFinishedByImage) {
+            Semaphore = Device->createSemaphore();
         }
 
         if (!SubmitThread.start(Queue, Swapchain, FramesInFlight)) {
@@ -198,11 +312,15 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
 }
 
 void RhiSystem::shutdown() noexcept {
+    // 顺序: 停提交线程(不再有新提交) → GPU 静止 → 清空提交线程在途队列
+    // (此时释放命令列表等资源是安全的) → 释放槽位/交换链/设备.
     SubmitThread.stop();
     if (Device) {
         Device->waitIdle();
     }
+    SubmitThread.clearPending();
     Slots.clear();
+    RenderFinishedByImage.clear();
     Swapchain.reset();
     Queue.reset();
     Device.reset();
@@ -227,26 +345,38 @@ std::optional<RhiSystem::FrameSlot> RhiSystem::beginFrame() {
     // ① 提交确认栅栏: 确保该槽位上一轮提交已由 RhiThread 执行 —— 之后主线程
     //    对 fence 的 wait/reset 才不会与 vkQueueSubmit 构成跨线程使用冲突
     SubmitThread.waitSlotCommitted(Index);
-    SubmitThread.clearSlotCommitted(Index);
 
-    // ② 等待该槽位上一帧 GPU 完成: 保证命令列表可复用
+    // ② 等待该槽位上一帧 GPU 完成: 保证命令列表可复用.
+    //    失败路径(fence 超时/设备丢失)不得消费槽位: 保持标志与 fence 原状,
+    //    下一轮 beginFrame 重试 —— 否则标志已被清掉而不再有新提交, 会在
+    //    waitSlotCommitted 上永久阻塞(macOS MoltenVK 窗口刚显示时 acquire
+    //    常返回 OutOfDate, 该路径必然会被走到, 原实现因此死锁).
     if (!Slot.Fence->wait(rhi::InfiniteTimeout)) {
-        return std::nullopt;   // 设备丢失等
+        return std::nullopt;
     }
-    Slot.Fence->reset();
     if (!Slot.List) {
-        return std::nullopt;   // 列表尚未归还(不应发生, 防御)
+        return std::nullopt;   // 列表尚未归还(防御; 保持槽位原状, 下轮重试)
     }
 
-    const auto Acquired = Swapchain->acquireNextImage(Slot.ImageAvailable, {}, rhi::InfiniteTimeout);
+    // ③ 请求 RhiThread 执行 acquire(与 present 同线程, 满足 MoltenVK 的
+    //    交换链线程亲和约束; 主线程只等待结果, 不直接触碰交换链)
+    SubmitThread.enqueueAcquire(Index, Slot.ImageAvailable);
+    RhiThread::AcquireOutcome const Acquired = SubmitThread.waitAcquireResult(Index);
     if (Acquired.Status == rhi::EAcquireStatus::OutOfDate ||
         Acquired.Status == rhi::EAcquireStatus::SurfaceLost) {
-        return std::nullopt;   // 主循环经 onResize 重建
+        return std::nullopt;   // 主循环经 onResize 重建; 槽位未消费, 保持原状
     }
     if (Acquired.Status != rhi::EAcquireStatus::Success &&
         Acquired.Status != rhi::EAcquireStatus::Suboptimal) {
         return std::nullopt;
     }
+
+    // ④ 槽位成功消费后才复位 fence 与提交确认标志:
+    //    fence 复位供 RhiThread 下一轮 vkQueueSubmit 重新置位; 标志清掉后,
+    //    下一轮 beginFrame 将等待本帧提交的确认.
+    Slot.Fence->reset();
+    SubmitThread.clearSlotCommitted(Index);
+
     ++FrameIndex;
     return FrameSlot{ Index, Acquired.ImageIndex, Acquired.Generation };
 }
@@ -271,7 +401,10 @@ void RhiSystem::submitFrame(FrameSlot InSlot) {
     Task.ImageIndex = InSlot.ImageIndex;
     Task.Generation = InSlot.Generation;
     Task.WaitSemaphore = Slot.ImageAvailable;
-    Task.SignalSemaphore = Slot.RenderFinished;
+    // 渲染完成信号量取图像维度(该图像上次呈现已退休, 可安全重复置位)
+    if (InSlot.ImageIndex < RenderFinishedByImage.size()) {
+        Task.SignalSemaphore = RenderFinishedByImage[InSlot.ImageIndex];
+    }
     Task.Fence = Slot.Fence;
     Task.List = std::move(Slot.List);        // 槽位交出所有权(move, 零原子)
     SubmitThread.submitFrame(std::move(Task));
@@ -283,7 +416,10 @@ void RhiSystem::onResize(uint32_t Width, uint32_t Height) {
     }
     try {
         Device->waitIdle();
-        Swapchain->recreate(Width, Height);
+        // 重建在提交线程执行: 交换链的全部操作(acquire/present/recreate)
+        // 归一到同一线程, 与 MoltenVK 的线程亲和约束保持一致.
+        SubmitThread.enqueueResize(Width, Height);
+        SubmitThread.waitResizeDone();
     } catch (const std::exception &Error) {
         std::fprintf(stderr, "[rhi] 交换链重建失败: %s\n", Error.what());
     }

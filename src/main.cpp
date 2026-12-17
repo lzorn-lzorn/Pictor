@@ -1,4 +1,4 @@
-// Pictor — 入口: GenericWindow + Vulkan RHI, 多线程提交架构.
+// Pictor — 入口: GenericApplication(平台抽象) + Vulkan RHI, 多线程提交架构.
 //
 // 线程模型(升级计划落地):
 //   * 主线程:    窗口事件 / 帧编排(beginFrame → 派发录制 → submitFrame)
@@ -8,7 +8,8 @@
 //   * 后端:      接口 shared_ptr 所有权, 命令录制热路径在边界处截断为裸指针,
 //                在途保活由 RetainedResources / 队列 Pending 跟踪 / deferRelease 兜底
 
-#include <infra/platform/GenericPlatform.hpp>
+#include <infra/platform/GenericApplication.hpp>
+#include <infra/platform/backends/SDL3Backend.hpp>
 #include <infra/rhi/Rhi.hpp>
 #include <infra/rhi/RhiSystem.hpp>
 
@@ -195,26 +196,55 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     try {
         // ------------------------------------------------------------------
-        // ① 平台层: GenericPlatform + GenericWindow
+        // ① 平台层: GenericApplication(前端) + SDL3 后端
         // ------------------------------------------------------------------
-        platform::GenericPlatform Platform;
-        if (!Platform.init()) {
-            fatal("GenericPlatform::init 失败");
+        infra::GenericApplication Application;
+        {
+            infra::AppInitDescriptor Desc;
+            Desc.AppName = "Pictor";
+            Desc.Backend = infra::platform::createSdl3Backend();
+            if (!Application.init(std::move(Desc))) {
+                fatal(Application.lastError().Message.c_str());
+            }
         }
-        auto Window = Platform.createWindow(platform::WindowDescriptor{ "Pictor — Vulkan Triangle (多线程提交)",
-                                                                        static_cast<int>(WindowWidth),
-                                                                        static_cast<int>(WindowHeight), true });
+        auto &WindowManager = Application.getWindowManager();
+        auto &Events        = Application.getEventSource();
+
+        infra::WindowDescriptor WindowDesc;
+        WindowDesc.Title  = "Pictor — Vulkan Triangle(多线程提交)";
+        WindowDesc.Bounds = infra::Rectangle{0, 0, static_cast<int32_t>(WindowWidth),
+                                             static_cast<int32_t>(WindowHeight)};
+        auto const Window = WindowManager.createWindow(WindowDesc);
+        if (Window == infra::InvalidWindow) {
+            fatal(WindowManager.lastError().Message.c_str());
+        }
+
+        // RHI 需要原生窗口句柄创建 surface, 按后端标签解释:
+        //   Windows = HWND, macOS = CAMetalLayer, Android = ANativeWindow.
+        // 其余平台(如 Linux/X11)句柄类型 RHI 尚不支持, 置空使其报出明确错误.
+        infra::NativeWindowHandle const Native = WindowManager.getNativeHandle(Window);
+        bool const RhiUnderstandsHandle =
+            Native.Backend == infra::EBackendKind::Win32 ||
+            Native.Backend == infra::EBackendKind::Cocoa ||
+            Native.Backend == infra::EBackendKind::Android;
+        void *const RhiWindowHandle = RhiUnderstandsHandle ? Native.Handle : nullptr;
 
         // ------------------------------------------------------------------
         // ② RHI 系统单例: 后端 + 设备 + 交换链 + 帧槽位 + 提交线程
         // ------------------------------------------------------------------
         auto &System = rhi::RhiSystem::self();
-        if (!System.initialize(Window->getNativeHandle(), Window->getPixelWidth(),
-                               Window->getPixelHeight(), 2 /*frames in flight*/)) {
+        if (!System.initialize(RhiWindowHandle, WindowManager.getState(Window).PixelWidth,
+                               WindowManager.getState(Window).PixelHeight, 2 /*frames in flight*/)) {
             fatal("RhiSystem::initialize 失败");
         }
         std::printf("[pictor] Vulkan 后端就绪(多线程提交: 2 录制线程 + RhiThread)\n");
 
+        {
+        // ------------------------------------------------------------------
+        // ③~⑤ 渲染会话作用域: 管线/缓冲/着色器/录制线程等 RHI 资源的析构
+        //     必须早于 System.shutdown() —— vk::raii 对象析构依赖分发加载器
+        //     的函数表, 加载器销毁后再析构会触发 vulkan_raii 的
+        //     getVkHeaderVersion 断言(退出时崩溃).
         // ------------------------------------------------------------------
         // ③ 三角形资源(着色器 / 顶点缓冲 / 管线)
         // ------------------------------------------------------------------
@@ -269,21 +299,35 @@ int main() {
         // ------------------------------------------------------------------
         // ⑤ 主循环
         // ------------------------------------------------------------------
-        uint32_t SwapWidth = Window->getPixelWidth();
-        uint32_t SwapHeight = Window->getPixelHeight();
+        infra::WindowState State = WindowManager.getState(Window);
+        uint32_t SwapWidth  = State.PixelWidth;
+        uint32_t SwapHeight = State.PixelHeight;
         bool Running = true;
         while (Running) {
-            if (!Window->pollEvents()) {
-                Running = false;
-                break;
+            Events.pump(infra::EPumpPolicy::Poll);
+
+            bool Resized = false;
+            for (infra::PlatformEvent const &Event : Events.drain()) {
+                switch (Event.Type) {
+                    case infra::EEventType::QuitRequested:
+                    case infra::EEventType::WindowCloseRequested:
+                        Running = false;
+                        break;
+                    case infra::EEventType::WindowPixelSizeChanged:
+                        Resized = true;
+                        break;
+                    default:
+                        break;
+                }
             }
-            if (Window->wasResized()) {
-                Window->clearResizedFlag();
-                const uint32_t W = Window->getPixelWidth();
-                const uint32_t H = Window->getPixelHeight();
+
+            if (Resized) {
+                infra::WindowState const NewState = WindowManager.getState(Window);
+                uint32_t const W = NewState.PixelWidth;
+                uint32_t const H = NewState.PixelHeight;
                 if (W > 0 && H > 0) {
                     System.onResize(W, H);
-                    SwapWidth = W;
+                    SwapWidth  = W;
                     SwapHeight = H;
                 }
                 continue;
@@ -301,13 +345,17 @@ int main() {
             System.submitFrame(*Slot);
         }
 
-        // ------------------------------------------------------------------
-        // ⑥ 收尾
-        // ------------------------------------------------------------------
+        // 渲染会话收尾: 停止录制线程
         for (auto &Recorder : Recorders) {
             Recorder.stop();
         }
+        }   // ← 渲染会话作用域结束: 管线/缓冲/着色器/Recorder 在此析构(先于 RHI 关闭)
+
+        // ------------------------------------------------------------------
+        // ⑥ 收尾: RHI 关闭必须晚于其资源的析构(见会话作用域注释)
+        // ------------------------------------------------------------------
         System.shutdown();
+        Application.shutdown();
         std::printf("[pictor] 正常退出\n");
         return 0;
     } catch (const std::exception &Error) {

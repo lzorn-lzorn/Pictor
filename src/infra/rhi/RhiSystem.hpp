@@ -38,6 +38,30 @@ public:
         std::shared_ptr<RFence> Fence;                // 槽位 fence(GPU 完成信号, 主线程侧等待)
     };
 
+    // 提交线程任务: acquire / 提交+呈现 / 交换链重建 三种.
+    // 交换链的全部操作(acquire 与 present)都收在本线程 —— MoltenVK 要求
+    // vkAcquireNextImageKHR 与 vkQueuePresentKHR 同线程, 跨线程会导致
+    // drawable 争用: acquire 长时间阻塞, 主线程事件泵停转(旋转等待光标).
+    struct Task {
+        enum class EKind : uint8_t { Acquire, Submit, Resize } Kind{EKind::Submit};
+        uint32_t Slot{0};
+        uint32_t ImageIndex{0};
+        uint64_t Generation{0};
+        uint32_t ResizeWidth{0};
+        uint32_t ResizeHeight{0};
+        std::shared_ptr<RCommandList> List;
+        std::shared_ptr<RSemaphore> WaitSemaphore;    // Acquire: imageAvailable; Submit: 等待
+        std::shared_ptr<RSemaphore> SignalSemaphore;  // Submit: renderFinished
+        std::shared_ptr<RFence> Fence;                // Submit: 槽位 fence
+    };
+
+    // acquire 结果(提交线程执行, 主线程读取)
+    struct AcquireOutcome {
+        rhi::EAcquireStatus Status{rhi::EAcquireStatus::NotReady};
+        uint32_t            ImageIndex{0};
+        uint64_t            Generation{0};
+    };
+
     RhiThread() = default;
     ~RhiThread();
 
@@ -54,6 +78,14 @@ public:
     bool slotCommitted(uint32_t Slot) noexcept;
     void clearSlotCommitted(uint32_t Slot) noexcept;
     void waitSlotCommitted(uint32_t Slot);
+    void clearPending() noexcept;
+
+    // acquire / 重建任务(主线程入队并等待结果; 执行在提交线程)
+    void enqueueAcquire(uint32_t Slot, std::shared_ptr<RSemaphore> ImageAvailable);
+    [[nodiscard]] AcquireOutcome waitAcquireResult(uint32_t Slot);
+    void enqueueResize(uint32_t Width, uint32_t Height);
+    void waitResizeDone();
+
     [[nodiscard]] uint32_t pendingFrames() const noexcept { return Pending.load(std::memory_order_relaxed); }
 
 private:
@@ -64,9 +96,12 @@ private:
     std::thread Worker;
     std::mutex Mutex;
     std::condition_variable Condition;
-    std::deque<FrameSubmit> Tasks;
+    std::deque<Task> Tasks;
     std::deque<FrameSubmit> Released;
     std::vector<uint8_t> SlotCommitted;      // 每槽位"上一轮提交已执行"标志
+    std::vector<AcquireOutcome> AcquireOutcomes;  // 每槽位 acquire 结果
+    std::vector<uint8_t> AcquireDone;             // 每槽位 acquire 完成标志
+    bool ResizeDone = true;                       // 重建完成标志(初始视为完成)
     bool Stopping = false;
     std::atomic<uint32_t> Pending{0};
 };
@@ -115,8 +150,7 @@ private:
 
     struct Slot {
         std::shared_ptr<RFence> Fence;
-        std::shared_ptr<RSemaphore> ImageAvailable;
-        std::shared_ptr<RSemaphore> RenderFinished;
+        std::shared_ptr<RSemaphore> ImageAvailable;   // acquire 完成信号(槽位维度, 同线程顺序消费)
         std::shared_ptr<RCommandList> List;
     };
 
@@ -125,6 +159,10 @@ private:
     std::shared_ptr<RQueue> Queue;
     std::shared_ptr<RSwapchain> Swapchain;
     std::vector<Slot> Slots;
+    // 渲染完成信号量(图像维度): 提交按图像索引置位, 呈现按同一图像索引等待.
+    // 与槽位维度解耦后, 同一信号量只在"该图像被重新 acquire"(上次呈现必已
+    // 退休)之后才会被再次置位, 消除跨图像混叠的校验违例与偶发 drawable 卡死.
+    std::vector<std::shared_ptr<RSemaphore>> RenderFinishedByImage;
     uint32_t FramesInFlight = 2;
     uint64_t FrameIndex = 0;
     RhiThread SubmitThread;

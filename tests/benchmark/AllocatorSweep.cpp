@@ -19,6 +19,13 @@
 
 #include <infra/memory/MemoryAllocator.hpp>
 
+// 兼容别名: 既有基准仍使用 2026-12-12 infra 重构前的嵌套布局 pictor::infra::
+// (infra 已平级提升为顶层命名空间 infra), 迁移后删除. 别名要求 infra 已声明,
+// 故位于 infra 头之后.
+namespace pictor {
+namespace infra = ::infra;
+}
+
 #include <atomic>
 #include <barrier>
 #include <chrono>

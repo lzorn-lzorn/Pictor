@@ -23,6 +23,16 @@
 #ifndef PICTOR_TEST_FRAMEWORK_H
 #define PICTOR_TEST_FRAMEWORK_H
 
+// 兼容别名: 部分既有测试套件仍使用 2026-12-12 infra 重构前的嵌套布局
+// pictor::infra::(infra 基础模块现已平级提升为顶层命名空间 infra).
+// 此处仅作编译兼容, 各套件后续应逐步迁移为 infra:: 后删除本别名.
+// Basic.hpp 声明 infra 命名空间, 别名必须在其后(命名空间别名要求被别名
+// 命名空间已声明).
+#include <infra/common/Basic.hpp>
+namespace pictor {
+namespace infra = ::infra;
+}
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>

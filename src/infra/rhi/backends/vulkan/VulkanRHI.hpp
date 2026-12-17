@@ -11,6 +11,14 @@
 #    define NOMINMAX
 #endif
 
+// CAMetalLayer 声明来自 vulkan_metal.h(beta 头, vulkan.hpp 不自动引入),
+// 必须先于 vulkan.hpp 出现 —— 其 Metal 分支的包装结构引用该类型;
+// vulkan_metal.h 自身不引入 C 核心类型, 故先包含 vulkan.h.
+#if defined(VK_USE_PLATFORM_METAL_EXT)
+#    include <vulkan/vulkan.h>
+#    include <vulkan/vulkan_metal.h>
+#endif
+
 #include <vulkan/vulkan_raii.hpp>
 
 #include <cstdint>
