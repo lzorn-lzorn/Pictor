@@ -4,17 +4,24 @@
 
 #include <engine/initializer/Initializer.hpp>
 
+#include <infra/logger/Logger.hpp>
 #include <infra/memory/MemoryAllocator.hpp>
+#include <infra/rhi/RhiSystem.hpp>
+
+#include <game/Game.hpp>
 
 #include <cstdio>
 
 // 已存在的真实子系统(渲染 = SDL 窗口 + Vulkan 后端)
 #include <engine/renderer/Renderer.h>
 
+DECLARE_LOG_CATEGORY(LogEngine, "#7E57C2");
+DECLARE_LOG_CATEGORY(LogRender, "#26A69A");
+
 namespace pictor {
 namespace {
 
-// 渲染子系统: 包装 SDL 窗口 + Vulkan 后端(主线程亲和).
+// 渲染子系统: SDL 窗口 + RHI 系统(设备/交换链/帧槽位 + RhiThread 提交线程).
 class RendererSubsystem final : public IEngineSubsystem {
 public:
     explicit RendererSubsystem(EngineConfig const& InConfig) : Config(InConfig) {}
@@ -35,10 +42,24 @@ public:
         // 异常(如 SDL/Vulkan 初始化失败)由图的节点 thunk 捕获并转为 NodeFailed,
         // 触发可达后继取消.
         Renderer = std::make_unique<render::Renderer>(Config.Title, Config.WindowWidth, Config.WindowHeight);
+
+        // RHI 系统: 后端/设备/交换链/帧槽位, 并启动 RhiThread(专用提交线程);
+        // 交换链的全部操作(acquire/present/recreate)由 RhiThread 独占执行.
+        if (!rhi::RhiSystem::self().initialize(Renderer->nativeWindowHandle(),
+                                               Renderer->pixelWidth(), Renderer->pixelHeight(),
+                                               2 /*frames in flight*/)) {
+            Renderer.reset();
+            return std::unexpected(infra::makeScopeFailedError("RHI 系统初始化失败(后端/表面不可用)"));
+        }
+        LOG_INFO(LogRender, "RHI 系统就绪(RhiThread 已启动, {} 帧在途)", 2);
         return {};
     }
 
-    void onShutdown() noexcept override { Renderer.reset(); }
+    void onShutdown() noexcept override {
+        // RHI 必须先于窗口销毁(设备/表面持有窗口句柄), 再释放窗口.
+        rhi::RhiSystem::self().shutdown();
+        Renderer.reset();
+    }
 
     [[nodiscard]] render::Renderer& renderer() noexcept { return *Renderer; }
 
@@ -47,7 +68,39 @@ private:
     std::unique_ptr<render::Renderer> Renderer;
 };
 
-// 按名字在已注册子系统里查找(初始化结束后用于缓存渲染指针).
+// 游戏子系统: 引擎初始化末段拉起 Game(渲染资源创建 + 帧逻辑).
+class GameplaySubsystem final : public IEngineSubsystem {
+public:
+    std::string_view name() const noexcept override { return "gameplay"; }
+
+    void declare(DependencyBuilder& Deps) override {
+        Deps.inStage(EStage::Gameplay);
+        // Game 的渲染资源依赖 RHI 系统就绪(由 renderer 子系统负责启动)
+        Deps.require("renderer", EReadiness::FullyReady);
+    }
+
+    std::expected<void, infra::TaskError> onInitialize(infra::JobContext& /*Ctx*/) override {
+        Game = std::make_unique<pictor::Game>();
+        if (!Game->init()) {
+            Game->shutdown();   // 失败路径自清理(该节点不进入 Done, 回滚不会回调 onShutdown)
+            Game.reset();
+            return std::unexpected(infra::makeScopeFailedError("Game 初始化失败"));
+        }
+        return {};
+    }
+
+    void onShutdown() noexcept override {
+        Game->shutdown();       // 逆拓扑保证先于 renderer(即先于 RHI 关闭)执行
+        Game.reset();
+    }
+
+    [[nodiscard]] pictor::Game& game() noexcept { return *Game; }
+
+private:
+    std::unique_ptr<pictor::Game> Game;
+};
+
+// 按名字在已注册子系统里查找(初始化结束后用于缓存渲染/游戏指针).
 [[nodiscard]] IEngineSubsystem* findSubsystem(
     std::vector<std::unique_ptr<IEngineSubsystem>> const& Subsystems,
     std::string_view Name) {
@@ -74,12 +127,19 @@ Initializer::~Initializer() {
 bool Initializer::PreInitialize(EngineConfig const& InConfig) {
     Config = InConfig;
 
-    // ① 内存分配器: 必须在首次分配前配置
+    // ① 底层系统: 内存分配器 —— 必须在首次分配前配置
     infra::AllocatorFacade::configure(infra::AllocatorConfig{});
     // TODO: 从 EngineConfig 解析分配器参数(分片数 / 页保留 / 观测器绑定).
 
-    // ② 日志系统
-    // TODO: LoggingSubsystem —— 分级日志 + 控制台/文件 sink; 目前用 std::fprintf 兜底.
+    // ② LOG 系统: 分级日志(程序控制台 + 文件 sink), 后台线程批量落盘.
+    //    必须先于一切子系统输出; 启动失败则引导失败(引擎无处报告错误).
+    runtime::Logger::Config LogConfig = runtime::Logger::DefaultConfig;
+    LogConfig.FilePath = "pictor.log";
+    LogConfig.MinimumLevel = runtime::levels::Trace;
+    if (!runtime::Logger::self().start(LogConfig)) {
+        std::fprintf(stderr, "[pictor] 日志系统启动失败\n");
+        return false;
+    }
 
     // ③ 任务线程池(之后 Task / TaskScope / Graph 才可用)
     TaskPool = std::make_unique<infra::WorkerPool>(infra::WorkerPoolConfig{
@@ -89,6 +149,7 @@ bool Initializer::PreInitialize(EngineConfig const& InConfig) {
     });
 
     Context.TaskPool = TaskPool.get();
+    LOG_INFO(LogEngine, "底层系统就绪(内存分配器 / 日志 / 任务线程池)");
     return true;
 }
 
@@ -110,13 +171,16 @@ std::expected<void, infra::TaskError> Initializer::Initialize() {
         return Result;
     }
 
-    // 缓存渲染器指针供主循环驱动
+    // 缓存渲染/游戏指针供主循环驱动
     if (auto* Sub = findSubsystem(Subsystems, "renderer")) {
         RendererPtr = &static_cast<RendererSubsystem*>(Sub)->renderer();
     }
+    if (auto* Sub = findSubsystem(Subsystems, "gameplay")) {
+        GamePtr = &static_cast<GameplaySubsystem*>(Sub)->game();
+    }
 
     IsInitialized = true;
-    std::fprintf(stderr, "[pictor] 引擎初始化完成\n");
+    LOG_INFO(LogEngine, "引擎初始化完成");
     return {};
 }
 
@@ -146,11 +210,38 @@ void Initializer::RegisterSubsystems() {
                 InitBuilder.addDependency(Found->second, Node);
             } else {
                 // TODO: 硬依赖缺失应视为构建错误(而非静默跳过); 待平台子系统落地后收紧.
-                std::fprintf(stderr, "[pictor] 警告: 子系统 '%s' 依赖缺失的 '%s', 已跳过\n",
-                             Decl.Name.data(), Dep.data());
+                LOG_WARNING(LogEngine, "子系统 '{}' 依赖缺失的 '{}', 已跳过", Decl.Name, Dep);
             }
         }
         // TODO: 软依赖(requireOptionally): 对方存在才加边, 缺失则本系统降级启动.
+
+        Subsystems.push_back(std::move(Sub));
+    }
+    {
+        auto Sub = std::make_unique<GameplaySubsystem>();
+        SubsystemDecl Decl;
+        Decl.Name = Sub->name();
+        {
+            DependencyBuilder Deps(Decl);
+            Sub->declare(Deps);
+        }
+
+        infra::NodeId Node = InitBuilder.addNode(Decl.Name, initSubsystemThunk, infra::GraphNodeOptions{
+            .Priority = Sub->priority(),
+            .Affinity = Sub->affinity(),
+            .User     = Sub.get(),
+        });
+        NodeByName.emplace(std::string(Decl.Name), Node);
+        SubsystemByIndex.emplace(Node.Index, Sub.get());
+
+        for (std::string_view Dep : Decl.HardDeps) {
+            auto Found = NodeByName.find(std::string(Dep));
+            if (Found != NodeByName.end()) {
+                InitBuilder.addDependency(Found->second, Node);
+            } else {
+                LOG_WARNING(LogEngine, "子系统 '{}' 依赖缺失的 '{}', 已跳过", Decl.Name, Dep);
+            }
+        }
 
         Subsystems.push_back(std::move(Sub));
     }
@@ -166,7 +257,7 @@ void Initializer::RegisterSubsystems() {
     // TODO: PhysicsSubsystem   (Stage::Simulation)
     // TODO: ScriptSubsystem    (脚本 VM, Stage::Simulation)
     // TODO: WorldSubsystem     (Stage::Simulation)
-    // TODO: GameplaySubsystem  (关卡/玩家/游戏逻辑, Stage::Gameplay)
+    // TODO: LevelSubsystem     (关卡/玩家, Stage::Gameplay)
 }
 
 std::expected<void, infra::TaskError> Initializer::BuildAndRun(std::chrono::milliseconds Timeout) {
@@ -190,15 +281,30 @@ std::expected<void, infra::TaskError> Initializer::BuildAndRun(std::chrono::mill
 }
 
 bool Initializer::Tick() {
-    if (!RendererPtr) {
+    if (!RendererPtr || !GamePtr) {
         return false;
     }
-    // 事件轮询(返回 false 表示请求退出)
+
+    // ① 事件轮询: 窗口关闭/退出请求 → false, 主循环退出
     if (!RendererPtr->pollEvents()) {
         return false;
     }
-    // 渲染一帧
-    RendererPtr->drawFrame();
+
+    // ② 窗口像素尺寸变化 → 交换链重建(RhiThread 内执行)
+    uint32_t ResizeWidth = 0, ResizeHeight = 0;
+    if (RendererPtr->takePendingResize(ResizeWidth, ResizeHeight)) {
+        rhi::RhiSystem::self().onResize(ResizeWidth, ResizeHeight);
+    }
+
+    // ③ 帧时间步进
+    auto const Now = std::chrono::steady_clock::now();
+    float const DeltaSeconds = LastTick
+        ? std::chrono::duration<float>(Now - *LastTick).count()
+        : 0.0f;
+    LastTick = Now;
+
+    // ④ 游戏逻辑 + 渲染(三角形录制 → RhiThread 提交/呈现)
+    GamePtr->tick(DeltaSeconds);
 
     // TODO: 运行期主线程命名队列 + 帮忙执行
     //       TaskPool->pumpNamed(infra::ENamedThread::Main);
@@ -212,6 +318,9 @@ void Initializer::Shutdown() noexcept {
         TaskPool->requestStop();
         TaskPool.reset();
     }
+    // LOG 系统最后停止(其余子系统日志均已落盘); 停止前输出关闭记录.
+    LOG_INFO(LogEngine, "引擎已关闭");
+    runtime::Logger::self().stop();
 }
 
 void Initializer::ShutdownInitialized() noexcept {
@@ -227,6 +336,7 @@ void Initializer::ShutdownInitialized() noexcept {
     }
     SubsystemByIndex.clear();
     RendererPtr = nullptr;
+    GamePtr = nullptr;
     Run.reset();
     IsInitialized = false;
 }

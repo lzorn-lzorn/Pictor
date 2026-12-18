@@ -135,6 +135,11 @@ public:
     // 主线程: 录制完成后把列表 move 到提交线程(零原子交接)
     void submitFrame(FrameSlot Slot);
 
+    // 主线程: 等待全部在途帧完成(逐槽位 fence, 不触碰队列对象 —— 供关闭路径
+    // 在 RhiThread 仍存活时安全排空 GPU; vkDeviceWaitIdle 会与提交线程的
+    // 队列使用构成跨线程冲突, 不能在此时调用)
+    void waitForAllFrames();
+
     // 窗口尺寸变化后调用(交换链重建)
     void onResize(uint32_t Width, uint32_t Height);
 
@@ -143,6 +148,9 @@ public:
     [[nodiscard]] const std::shared_ptr<rhi::RSwapchain> &swapchain() const { return Swapchain; }
     [[nodiscard]] uint32_t framesInFlight() const noexcept { return FramesInFlight; }
     [[nodiscard]] uint64_t frameIndex() const noexcept { return FrameIndex; }
+    // 当前交换链尺寸(视口/裁剪用; 随 initialize / onResize 更新)
+    [[nodiscard]] uint32_t swapchainWidth() const noexcept { return SwapchainWidth; }
+    [[nodiscard]] uint32_t swapchainHeight() const noexcept { return SwapchainHeight; }
 
 private:
     RhiSystem() = default;
@@ -165,6 +173,8 @@ private:
     std::vector<std::shared_ptr<RSemaphore>> RenderFinishedByImage;
     uint32_t FramesInFlight = 2;
     uint64_t FrameIndex = 0;
+    uint32_t SwapchainWidth = 0;     // 当前交换链尺寸(重建后更新)
+    uint32_t SwapchainHeight = 0;
     RhiThread SubmitThread;
 };
 

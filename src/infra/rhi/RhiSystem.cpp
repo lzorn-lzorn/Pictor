@@ -278,6 +278,8 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
         SwapDesc.PreferredPresentMode = rhi::EPresentMode::Mailbox;
         SwapDesc.MinImageCount = 3;   // 多帧在途 + Mailbox 需要 ≥ 槽位数 + 1
         Swapchain = Device->createSwapchain(SwapDesc);
+        SwapchainWidth = Width;
+        SwapchainHeight = Height;
 
         // 帧槽位: 每槽独立 fence + acquire 完成信号量
         Slots.resize(FramesInFlight);
@@ -410,6 +412,19 @@ void RhiSystem::submitFrame(FrameSlot InSlot) {
     SubmitThread.submitFrame(std::move(Task));
 }
 
+void RhiSystem::waitForAllFrames() {
+    if (!Device || !Swapchain) {
+        return;
+    }
+    // 先确认该槽位上一轮提交已由 RhiThread 执行(提交 + 呈现完成), 再等待
+    // 其 fence —— 与 beginFrame 的提交确认栅栏同一模式, 只等待 fence,
+    // 不触碰队列对象, 因此可在 RhiThread 存活期间安全调用.
+    for (uint32_t Index = 0; Index < Slots.size(); ++Index) {
+        SubmitThread.waitSlotCommitted(Index);
+        Slots[Index].Fence->wait(rhi::InfiniteTimeout);
+    }
+}
+
 void RhiSystem::onResize(uint32_t Width, uint32_t Height) {
     if (!Swapchain || Width == 0 || Height == 0) {
         return;
@@ -420,6 +435,8 @@ void RhiSystem::onResize(uint32_t Width, uint32_t Height) {
         // 归一到同一线程, 与 MoltenVK 的线程亲和约束保持一致.
         SubmitThread.enqueueResize(Width, Height);
         SubmitThread.waitResizeDone();
+        SwapchainWidth = Width;
+        SwapchainHeight = Height;
     } catch (const std::exception &Error) {
         std::fprintf(stderr, "[rhi] 交换链重建失败: %s\n", Error.what());
     }

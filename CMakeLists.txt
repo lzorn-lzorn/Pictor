@@ -36,7 +36,10 @@ endif()
 # Executable
 # ---------------------------------------------------------------------------
 # 默认只构建 Pictor 主程序; 测试经 -DPICTOR_BUILD_TESTS=ON 构建 InfraTests.
-# 初始化流程: Main.cpp 启动 Engine(Engine 拉起 Game 尚未实现).
+# 初始化流程: main 仅调用 Engine::initialize / loop / shutdown; Initializer 在
+# 初始化中依次配置底层系统(内存分配器 / LOG 系统 / 任务线程池)→ 图驱动子系统
+# (renderer: 窗口 + RHI 系统与 RhiThread; gameplay: Game 资源与帧逻辑), 事件
+# 循环由 Engine::loop 驱动, 三角形渲染在 Game::tick 中录制提交.
 add_executable(Pictor src/main.cpp)
 
 if(MSVC)

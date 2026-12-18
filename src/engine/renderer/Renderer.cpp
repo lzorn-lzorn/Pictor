@@ -1,57 +1,116 @@
-// Renderer.cpp — implementation of the renderer: SDL window ownership and the
-// event loop.
-//
-// TODO(Rhi 重构中): 渲染后端(Rhi)按 pictor::rhi 方向重建中, 本文件当前只保留
-// 窗口生命周期与事件轮询; 渲染相关调用为占位, 待新 Rhi 落地后接回.
+// Renderer.cpp — 窗口生命周期 / 原生句柄 / 事件轮询实现.
 
 #include "Renderer.h"
 
 #include <SDL3/SDL.h>
+#if defined(SDL_PLATFORM_MACOS)
+#include <SDL3/SDL_metal.h>
+#endif
 
 #include <stdexcept>
 #include <string>
 
-namespace pictor::render
-{
+namespace pictor::render {
 
-Renderer::Renderer(const std::string& Title, int Width, int Height)
-{
+Renderer::Renderer(std::string const& Title, int32_t Width, int32_t Height) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        throw std::runtime_error(std::string("SDL_Init failed: ") + SDL_GetError());
+        throw std::runtime_error(std::string("SDL_Init 失败: ") + SDL_GetError());
     }
 
-    Window = SDL_CreateWindow(Title.c_str(), Width, Height,
-                              SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    uint32_t Flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+#if defined(SDL_PLATFORM_MACOS)
+    // macOS: RHI 需要的原生句柄是 CAMetalLayer(VK_EXT_metal_surface), 必须经
+    // SDL_Metal_CreateView 为窗口附加 SDL 管理的 Metal 视图; 视图须在窗口显示
+    // 前创建, 故先以 HIDDEN 创建, 建视图后再显示(与 SDL3Backend 同策略).
+    Flags |= SDL_WINDOW_HIDDEN;
+#endif
+
+    Window = SDL_CreateWindow(Title.c_str(), Width, Height, Flags);
     if (!Window) {
         SDL_Quit();
-        throw std::runtime_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
+        throw std::runtime_error(std::string("SDL_CreateWindow 失败: ") + SDL_GetError());
     }
 
-    // TODO(Rhi 重构中): 新 Rhi 落地后在此创建 Vulkan 后端(Rhi.emplace(Window)).
+#if defined(SDL_PLATFORM_MACOS)
+    MetalView = SDL_Metal_CreateView(Window);
+    if (!MetalView) {
+        SDL_DestroyWindow(Window);
+        Window = nullptr;
+        SDL_Quit();
+        throw std::runtime_error(std::string("SDL_Metal_CreateView 失败: ") + SDL_GetError());
+    }
+    SDL_ShowWindow(Window);
+#endif
+
+    int PixelW = 0, PixelH = 0;
+    SDL_GetWindowSizeInPixels(Window, &PixelW, &PixelH);
+    PixelWidth = PixelW > 0 ? static_cast<uint32_t>(PixelW) : static_cast<uint32_t>(Width);
+    PixelHeight = PixelH > 0 ? static_cast<uint32_t>(PixelH) : static_cast<uint32_t>(Height);
 }
 
-Renderer::~Renderer()
-{
-    // TODO(Rhi 重构中): Vulkan 后端必须先于窗口销毁(它持有 surface), 届时
-    // 在 SDL_DestroyWindow 之前重置.
+Renderer::~Renderer() {
     if (Window) {
+#if defined(SDL_PLATFORM_MACOS)
+        // Metal 视图必须先于窗口销毁(SDL_Metal_DestroyView 契约)
+        if (MetalView) {
+            SDL_Metal_DestroyView(MetalView);
+        }
+#endif
         SDL_DestroyWindow(Window);
     }
     SDL_Quit();
 }
 
-bool Renderer::pollEvents()
-{
+bool Renderer::pollEvents() {
     bool IsQuit = false;
     SDL_Event Event;
     while (SDL_PollEvent(&Event)) {
-        if (Event.type == SDL_EVENT_QUIT) {
-            IsQuit = true;
-        } else if (Event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
-            // TODO(Rhi 重构中): 通知交换链重建(Rhi->setFramebufferResized(true)).
+        switch (Event.type) {
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                IsQuit = true;
+                break;
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                PixelWidth = static_cast<uint32_t>(Event.window.data1);
+                PixelHeight = static_cast<uint32_t>(Event.window.data2);
+                if (PixelWidth > 0 && PixelHeight > 0) {
+                    // 尺寸变化缓冲为待处理事件, 由引擎主循环驱动交换链重建
+                    PendingWidth = PixelWidth;
+                    PendingHeight = PixelHeight;
+                    HasPendingResize = true;
+                }
+                break;
+            default:
+                break;
         }
     }
     return !IsQuit;
 }
 
-}  // namespace pictor::render
+void* Renderer::nativeWindowHandle() const noexcept {
+    if (!Window) {
+        return nullptr;
+    }
+#if defined(SDL_PLATFORM_WINDOWS)
+    SDL_PropertiesID const Properties = SDL_GetWindowProperties(Window);
+    return SDL_GetPointerProperty(Properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+#elif defined(SDL_PLATFORM_MACOS)
+    // RHI 需要 CAMetalLayer(VK_EXT_metal_surface), 而非 NSWindow:
+    // 交出 SDL 管理的 Metal 视图的 backing layer, 生命周期随窗口.
+    return MetalView ? SDL_Metal_GetLayer(MetalView) : nullptr;
+#else
+    return nullptr;   // 其余平台 RHI 尚无 surface 支持, 交由其报出明确错误
+#endif
+}
+
+bool Renderer::takePendingResize(uint32_t& OutWidth, uint32_t& OutHeight) noexcept {
+    if (!HasPendingResize) {
+        return false;
+    }
+    OutWidth = PendingWidth;
+    OutHeight = PendingHeight;
+    HasPendingResize = false;
+    return true;
+}
+
+} // namespace pictor::render

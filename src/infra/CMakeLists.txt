@@ -11,6 +11,8 @@
 #   tracer     — tracing/benchmarking, depends on common + containers.
 #   event      — event system: SingleThread/ThreadSafe buses + EventSystem registry,
 #                depends on common + containers + memory.
+#   logger     — 异步多线程日志系统: Logger 单例 + MPSC 环形队列 + 后台线程 /
+#                手动帧泵两种消费模式, 输出屏幕/编辑器控制台/程序控制台/文件.
 #   string     — string library, depends on common + math; Unicode heavy tables
 #                ship as the InfraStringUnicode static library (trim by not linking it).
 #   platform   — GenericApplication 平台抽象: 平台无关前端(窗口/显示器/
@@ -29,12 +31,25 @@ add_subdirectory(task)
 add_subdirectory(serde)
 add_subdirectory(tracer)
 add_subdirectory(event)
+add_subdirectory(logger)
 add_subdirectory(string)
 
 # Umbrella target so consumers that want the whole infra can link a single
 # target; include directories and compile features flow through the modules.
-add_library(Infra INTERFACE)
-target_link_libraries(Infra INTERFACE InfraCommon InfraMath InfraContainers InfraFunctions InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraString)
+#
+# Infra 是聚合归档: OBJECT 库(InfraMemory / InfraTask / InfraFunctions /
+# InfraEvent / InfraSerde / InfraStringUnicode)经 INTERFACE 库链接时对象文件
+# 不会传播到最终链接行(CMake 限制), 因此以 $<TARGET_OBJECTS> 聚合为单个
+# 静态归档; INTERFACE 模块(头文件库)经 PUBLIC 链接传播用法要求.
+add_library(Infra STATIC
+    $<TARGET_OBJECTS:InfraFunctions>
+    $<TARGET_OBJECTS:InfraMemory>
+    $<TARGET_OBJECTS:InfraTask>
+    $<TARGET_OBJECTS:InfraEvent>
+    $<TARGET_OBJECTS:InfraSerde>
+    $<TARGET_OBJECTS:InfraStringUnicode>
+)
+target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraString)
 
 # platform / rhi depend on the Infra umbrella target (and rhi also on
 # GenericPlatform), so they are added after it exists.

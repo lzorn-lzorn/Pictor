@@ -47,6 +47,9 @@ public:
     // 主循环单帧; 返回 false 表示请求退出
     bool tick();
 
+    // 事件循环: 反复 tick() 直至请求退出; 返回进程退出码(0 = 正常)
+    int loop();
+
     // 逆拓扑关闭 + 停止线程池(幂等)
     void shutdown() noexcept;
 

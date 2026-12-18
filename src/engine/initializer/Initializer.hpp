@@ -4,8 +4,10 @@
 // ============================================================================
 //
 // 两层启动模型:
-//   * PreInitialize: 引导阶段 —— 任务系统可用之前的最小初始化(内存/日志/线程池);
-//   * Initialize:    子系统注册 → 依赖图构建 → 并行执行(尊重依赖/亲和/优先级).
+//   * PreInitialize: 引导阶段 —— 任务系统可用之前的最小初始化
+//     (底层系统: 内存分配器 / LOG 系统 / 任务线程池);
+//   * Initialize:    子系统注册 → 依赖图构建 → 并行执行(尊重依赖/亲和/优先级):
+//     renderer(窗口 + RHI 系统/RhiThread)→ gameplay(Game 资源与帧逻辑).
 //
 // 约定: 成员命名无后置下划线.
 
@@ -28,6 +30,8 @@
 namespace pictor::render { class Renderer; }
 
 namespace pictor {
+
+class Game;
 
 class Initializer {
 public:
@@ -66,7 +70,9 @@ private:
     std::vector<infra::NodeId> ShutdownOrder;      // 逆拓扑(后初始化先关)
     infra::GraphDef InitGraph;
     std::optional<infra::GraphRun> Run;
-    render::Renderer* RendererPtr = nullptr;       // 主循环驱动渲染
+    render::Renderer* RendererPtr = nullptr;       // 事件轮询 / 交换链重建
+    Game* GamePtr = nullptr;                       // 主循环驱动游戏逻辑与渲染
+    std::optional<std::chrono::steady_clock::time_point> LastTick;   // dt 计算
     EngineContext Context;
     EngineConfig Config;
     bool IsInitialized = false;

@@ -29,7 +29,9 @@ target_include_directories(Engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 # 整合内部模块目标(依赖已在各自 CMakeLists 中接好); Infra 动态库经
 # Renderer / Rhi 的 PUBLIC 链接流入最终链接行。
-target_link_libraries(Engine PUBLIC Renderer Rhi GenericPlatform)
+# Game(游戏模块)由引擎初始化末段拉起(GameplaySubsystem); InfraLogger 提供
+# Initializer 使用的 LOG 系统.
+target_link_libraries(Engine PUBLIC Renderer Rhi GenericPlatform InfraLogger Game)
 target_compile_features(Engine PUBLIC cxx_std_23)
 
 if(MSVC)

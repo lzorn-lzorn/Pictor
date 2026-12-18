@@ -26,6 +26,12 @@ bool Engine::tick() {
     return InitializerPtr ? InitializerPtr->Tick() : false;
 }
 
+int Engine::loop() {
+    while (tick()) {
+    }
+    return 0;
+}
+
 void Engine::shutdown() noexcept {
     if (InitializerPtr) {
         InitializerPtr->Shutdown();
