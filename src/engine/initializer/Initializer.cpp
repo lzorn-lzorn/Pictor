@@ -280,14 +280,14 @@ std::expected<void, infra::TaskError> Initializer::BuildAndRun(std::chrono::mill
     return {};
 }
 
-bool Initializer::Tick() {
+std::expected<void, infra::TaskError> Initializer::Tick() {
     if (!RendererPtr || !GamePtr) {
-        return false;
+        return std::unexpected(infra::makeScopeFailedError("渲染/游戏子系统未就绪"));
     }
 
-    // ① 事件轮询: 窗口关闭/退出请求 → false, 主循环退出
+    // ① 事件轮询: 窗口关闭/退出请求 → QuitRequested, 主循环正常停止
     if (!RendererPtr->pollEvents()) {
-        return false;
+        return std::unexpected(infra::makeQuitRequestedError("用户请求关闭窗口"));
     }
 
     // ② 窗口像素尺寸变化 → 交换链重建(RhiThread 内执行)
@@ -309,7 +309,7 @@ bool Initializer::Tick() {
     // TODO: 运行期主线程命名队列 + 帮忙执行
     //       TaskPool->pumpNamed(infra::ENamedThread::Main);
     //       TaskPool->tryExecuteOne();
-    return true;
+    return {};
 }
 
 void Initializer::Shutdown() noexcept {

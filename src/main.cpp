@@ -12,6 +12,9 @@
 //          ├─ 尺寸变化 → 交换链重建
 //          └─ Game::tick(三角形录制 → RhiThread 提交/呈现)
 //     └─ Engine::shutdown(逆拓扑: gameplay → renderer → LOG 停止)
+//
+// 错误模型: 初始化与主循环均走值通道(std::expected<T, TaskError>);
+// loop() noexcept —— 冷路径异常在内部 try-catch 后转为错误带出.
 
 #include <engine/Engine.hpp>
 
@@ -27,7 +30,11 @@ int main() {
         return 1;
     }
 
-    int const ExitCode = pictor::Engine::self().loop();
+    auto const Loop = pictor::Engine::self().loop();
     pictor::Engine::self().shutdown();
-    return ExitCode;
+    if (!Loop) {
+        std::fprintf(stderr, "[pictor] 主循环停止: %s\n", Loop.error().Message.c_str());
+        return 1;
+    }
+    return *Loop;
 }

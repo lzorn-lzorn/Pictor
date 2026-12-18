@@ -44,11 +44,14 @@ public:
     // 完整启动: PreInitialize(引导) → Initialize(图驱动初始化)
     std::expected<void, infra::TaskError> initialize(EngineConfig const& Config);
 
-    // 主循环单帧; 返回 false 表示请求退出
-    bool tick();
+    // 主循环单帧: 继续运行返回空值; 停止/失败经值通道携带原因
+    // (QuitRequested = 正常停止). 冷路径异常向上抛出, 由 loop() 捕获.
+    std::expected<void, infra::TaskError> tick();
 
-    // 事件循环: 反复 tick() 直至请求退出; 返回进程退出码(0 = 正常)
-    int loop();
+    // 事件循环: 反复 tick() 直至停止/失败; 正常停止返回退出码 0,
+    // 失败返回错误(值通道); 冷路径异常经 try-catch 转为错误带出,
+    // 因此本函数 noexcept.
+    std::expected<int, infra::TaskError> loop() noexcept;
 
     // 逆拓扑关闭 + 停止线程池(幂等)
     void shutdown() noexcept;

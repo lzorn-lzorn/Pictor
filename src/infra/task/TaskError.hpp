@@ -30,6 +30,7 @@ enum class ETaskErrorCode : uint8_t {
     GraphBuild  = 3,   // 图构建失败(环 / 重名 / 坏句柄)
     ScopeFailed = 4,   // TaskScope 子任务失败
     Timeout     = 5,   // 超时
+    QuitRequested = 6, // 退出请求(主循环停止的正常原因, 非故障)
 };
 
 /**
@@ -91,6 +92,11 @@ struct TaskError {
  */
 [[nodiscard]] TaskError makeTimeoutError(std::string Message = {});
 
+/**
+ * @brief 构造退出请求错误(主循环停止的正常原因).
+ */
+[[nodiscard]] TaskError makeQuitRequestedError(std::string Message = {});
+
 } // namespace infra
 
 #include <infra/task/impl/TaskErrorImpl.hpp>
@@ -119,6 +125,10 @@ inline TaskError makeScopeFailedError(std::string Message) {
 
 inline TaskError makeTimeoutError(std::string Message) {
     return TaskError{makeTaskErrorCode(ETaskErrorCode::Timeout), std::move(Message)};
+}
+
+inline TaskError makeQuitRequestedError(std::string Message) {
+    return TaskError{makeTaskErrorCode(ETaskErrorCode::QuitRequested), std::move(Message)};
 }
 
 } // namespace infra

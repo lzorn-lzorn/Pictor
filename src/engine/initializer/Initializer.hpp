@@ -47,8 +47,9 @@ public:
     // 阶段 B + C: 注册子系统 + 图驱动初始化
     std::expected<void, infra::TaskError> Initialize();
 
-    // 阶段 D: 主循环单帧; 返回 false 表示请求退出
-    bool Tick();
+    // 阶段 D: 主循环单帧; 继续运行返回空值, 停止返回 QuitRequested /
+    //         失败原因错误; 冷路径异常(不应发生的故障)向上抛出, 由 Engine::loop 捕获
+    std::expected<void, infra::TaskError> Tick();
 
     // 阶段 E: 逆拓扑关闭(幂等)
     void Shutdown() noexcept;

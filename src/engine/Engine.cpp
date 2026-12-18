@@ -5,6 +5,9 @@
 #include <engine/Engine.hpp>
 #include <engine/initializer/Initializer.hpp>
 
+#include <exception>
+#include <string>
+
 namespace pictor {
 
 Engine& Engine::self() noexcept {
@@ -22,14 +25,33 @@ std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Con
     return InitializerPtr->Initialize();
 }
 
-bool Engine::tick() {
-    return InitializerPtr ? InitializerPtr->Tick() : false;
+std::expected<void, infra::TaskError> Engine::tick() {
+    if (!InitializerPtr) {
+        return std::unexpected(infra::makeScopeFailedError("引擎未初始化"));
+    }
+    return InitializerPtr->Tick();
 }
 
-int Engine::loop() {
-    while (tick()) {
+std::expected<int, infra::TaskError> Engine::loop() noexcept {
+    try {
+        for (;;) {
+            auto const Result = tick();
+            if (Result) {
+                continue;
+            }
+            // 值通道携带停止原因: 退出请求是正常停止(退出码 0), 其余为故障
+            if (Result.error().Code == infra::makeTaskErrorCode(infra::ETaskErrorCode::QuitRequested)) {
+                return 0;
+            }
+            return std::unexpected(Result.error());
+        }
+    } catch (std::exception const& Error) {
+        // 冷路径异常: 不应发生的故障, 转为值通道错误带出
+        return std::unexpected(infra::makeScopeFailedError(
+            std::string("主循环异常: ") + Error.what()));
+    } catch (...) {
+        return std::unexpected(infra::makeScopeFailedError("主循环未知异常"));
     }
-    return 0;
 }
 
 void Engine::shutdown() noexcept {

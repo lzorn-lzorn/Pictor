@@ -30,6 +30,7 @@ public:
             case ETaskErrorCode::GraphBuild:  return "graph build failed";
             case ETaskErrorCode::ScopeFailed: return "task scope failed";
             case ETaskErrorCode::Timeout:     return "timeout";
+            case ETaskErrorCode::QuitRequested: return "quit requested";
             default:                          return "unknown task error";
         }
     }
