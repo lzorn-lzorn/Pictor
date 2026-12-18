@@ -71,3 +71,31 @@ PICTOR_TEST_CASE(InfraUmbrellaCrossModuleSymbols) {
     uint64_t const Second = infra::getMonotonicMicroseconds();
     PICTOR_CHECK(Second >= First);
 }
+
+PICTOR_TEST_CASE(InfraUmbrellaPlatformIdentity) {
+    // 编译期平台身份(GenericPlatform.hpp): 已知平台上恰好一个谓词为真
+    int const TrueCount = static_cast<int>(infra::GIsWindows) +
+                          static_cast<int>(infra::GIsMacOS) +
+                          static_cast<int>(infra::GIsLinux) +
+                          static_cast<int>(infra::GIsAndroid) +
+                          static_cast<int>(infra::GIsIOS);
+    if (infra::GCurrentPlatform == infra::EPlatformKind::Unknown) {
+        PICTOR_CHECK_EQ(TrueCount, 0);
+    } else {
+        PICTOR_CHECK_EQ(TrueCount, 1);
+    }
+    PICTOR_CHECK(infra::GPlatformName != nullptr);
+    PICTOR_CHECK(infra::GPlatformName[0] != '\0');
+
+    // 谓词与枚举一致
+    PICTOR_CHECK_EQ(infra::GIsWindows,
+                    infra::GCurrentPlatform == infra::EPlatformKind::Windows);
+    PICTOR_CHECK_EQ(infra::GIsMacOS,
+                    infra::GCurrentPlatform == infra::EPlatformKind::MacOS);
+
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    // 本开发机为 macOS
+    PICTOR_CHECK(infra::GIsMacOS);
+    PICTOR_CHECK(!infra::GIsWindows);
+#endif
+}

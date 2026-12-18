@@ -102,18 +102,6 @@
 #include <infra/logger/Logger.hpp>
 
 // ============================ platform: 平台抽象 ===========================
-
-#include <infra/platform/PlatformTypes.hpp>
-#include <infra/platform/PlatformEvent.hpp>
-#include <infra/platform/IWindowManager.hpp>
-#include <infra/platform/IMonitorManager.hpp>
-#include <infra/platform/IEventSource.hpp>
-#include <infra/platform/ISurfaceManager.hpp>
-#include <infra/platform/IServices.hpp>
-#include <infra/platform/IApplicationBackend.hpp>
-#include <infra/platform/IGenericApplication.hpp>
-#include <infra/platform/GenericApplication.hpp>
-#include <infra/platform/font/FontTypes.hpp>
-#include <infra/platform/font/IFontManager.hpp>
-#include <infra/platform/time/Time.hpp>
+// 统一公共头: 平台词汇/六子模块接口/门面/时间原语/编译期平台身份.
+#include <infra/platform/GenericPlatform.hpp>
 
