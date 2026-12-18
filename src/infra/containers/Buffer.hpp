@@ -1,26 +1,10 @@
 #pragma once
 
-#include <atomic>
-#include <memory>
-#include <type_traits>
-#include <utility>
-#include <span>
-#include <iterator>
-#include <optional>
-#include <stdexcept>
-#include <array>
-#include <algorithm>
-
-// CacheLineSize 等基础常量/原语(原引用的 infra/common/Common.hpp 并不存在, 已修正为实际头).
-#include <infra/common/Basic.hpp>
+// 公共基础定义统一入口: CacheLineSize 等常量/原语与标准头集合.
+#include <infra/common/Common.hpp>
 
 namespace infra
 {
-constexpr inline bool isPowerOf2(size_t N)
-{
-    return N != 0 && (N & (N - 1)) == 0;
-}
-
 enum class ERingBufferPolicy
 {
     SingleThread,
@@ -118,7 +102,7 @@ public:
         : Capacity(InCapacity), Mask(InCapacity - 1), Alloc(InAlloc)
     {
         // 要求容量 > 0 且为 2 的幂（可选，也可用 % 代替）
-        if (Capacity == 0 || !isPowerOf2(Capacity))
+        if (Capacity == 0 || !infra::isPowerOfTwo(Capacity))
         {
         	throw std::invalid_argument("Capacity must be A power of 2 and > 0");
         }
@@ -406,7 +390,7 @@ public:
     explicit RingBuffer(size_type InCapacity, const Allocator& InAlloc = Allocator{})
         : Capacity(InCapacity), Mask(InCapacity - 1), Alloc(InAlloc)
     {
-        if (Capacity == 0 || !isPowerOf2(Capacity))
+        if (Capacity == 0 || !infra::isPowerOfTwo(Capacity))
         {
             throw std::invalid_argument("Capacity must be A power of 2 and > 0");
         }
@@ -684,7 +668,7 @@ public:
         , Alloc(InAlloc)
         , m_Ready(new std::atomic<unsigned char>[InCapacity]())  // 全零初始化(空闲)
     {
-        if (Capacity == 0 || !isPowerOf2(Capacity))
+        if (Capacity == 0 || !infra::isPowerOfTwo(Capacity))
         {
             throw std::invalid_argument("Capacity must be A power of 2 and > 0");
         }
@@ -966,7 +950,7 @@ public:
         , Alloc(InAlloc)
         , Sequence(new std::atomic<size_type>[InCapacity])
     {
-        if (Capacity == 0 || !isPowerOf2(Capacity))
+        if (Capacity == 0 || !infra::isPowerOfTwo(Capacity))
         {
             throw std::invalid_argument("Capacity must be A power of 2 and > 0");
         }

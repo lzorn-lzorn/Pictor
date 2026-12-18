@@ -1,6 +1,7 @@
 # InfraCommon — shared low-level building blocks used across the infra modules
 # (e.g. SIMDControlByte / BasicTools). Header-only, no dependencies.
 add_library(InfraCommon INTERFACE
+        Common.hpp
         SIMDControlByte.hpp
         Basic.hpp
         Exception.hpp

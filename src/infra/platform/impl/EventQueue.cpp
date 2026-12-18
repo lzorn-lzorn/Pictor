@@ -1,20 +1,13 @@
 // EventQueue.cpp — 平台事件队列实现.
 
 #include <infra/platform/impl/EventQueue.hpp>
+#include <infra/platform/time/Time.hpp>
 
 #include <algorithm>
-#include <chrono>
 
 namespace infra::platform {
 
 namespace {
-
-/// @brief 单调时钟当前微秒(与墙上时钟无关).
-[[nodiscard]] EventStamp monotonicMicroseconds() noexcept {
-    auto const Now = std::chrono::steady_clock::now().time_since_epoch();
-    return static_cast<EventStamp>(
-        std::chrono::duration_cast<std::chrono::microseconds>(Now).count());
-}
 
 /// @brief 事件是否通过过滤掩码.
 [[nodiscard]] bool passesFilter(uint64_t Mask, PlatformEvent const& Event) noexcept {
@@ -24,7 +17,8 @@ namespace {
 } // namespace
 
 bool EventQueue::post(PlatformEvent Event) noexcept {
-    Event.Stamp = monotonicMicroseconds();
+    // 时间戳统一走平台时间原语(与引擎 tick 同一时钟基准)
+    Event.Stamp = static_cast<EventStamp>(infra::getMonotonicMicroseconds());
     Event.Seq   = SeqCounter.fetch_add(1, std::memory_order_relaxed);
     if (!Queue.tryPush(Event)) {
         Dropped.fetch_add(1, std::memory_order_relaxed);

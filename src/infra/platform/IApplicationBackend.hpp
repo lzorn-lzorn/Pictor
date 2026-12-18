@@ -86,7 +86,7 @@ public:
     /// @brief 关闭后端(幂等); 所有窗口/资源必须先于本调用释放.
     virtual void shutdown() noexcept = 0;
 
-    /// @brief 后端能力(init 后可用).
+    /// @brief 后端能力(initialize 后可用).
     [[nodiscard]] virtual AppCapabilities const& getCapabilities() const noexcept = 0;
 
     /// @brief 最近一次后端错误的可读文本(UTF-8).

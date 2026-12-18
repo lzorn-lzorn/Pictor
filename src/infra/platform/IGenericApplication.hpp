@@ -42,7 +42,7 @@ public:
      * @return 成功返回 true; 失败返回 false 并设置 lastError.
      * @note 重复调用前应先 shutdown; 已初始化时返回 true.
      */
-    [[nodiscard]] virtual bool init(AppInitDescriptor Desc) = 0;
+    [[nodiscard]] virtual bool initialize(AppInitDescriptor Desc) = 0;
 
     /// @brief 关闭平台(幂等; 逆序: surface → 窗口 → 后端).
     virtual void shutdown() noexcept = 0;
@@ -57,7 +57,6 @@ public:
     [[nodiscard]] virtual AppCapabilities const& getCapabilities() const noexcept = 0;
 
     // ---- 子模块访问(初始化后有效) ----
-
     [[nodiscard]] virtual IWindowManager& getWindowManager() noexcept = 0;
     [[nodiscard]] virtual IMonitorManager& getMonitorManager() noexcept = 0;
     [[nodiscard]] virtual IEventSource& getEventSource() noexcept = 0;

@@ -58,7 +58,7 @@ struct FakeSurfaceProvider final : public infra::ISurfaceProvider {
     infra::AppInitDescriptor Desc;
     Desc.Backend         = infra::platform::createMockBackend();
     Desc.SurfaceProvider = Provider;
-    return App.init(std::move(Desc));
+    return App.initialize(std::move(Desc));
 }
 
 } // namespace
@@ -154,7 +154,7 @@ PICTOR_TEST_CASE(PlatformSurfaceErrorPaths) {
     // 未注册 Provider
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createMockBackend();
-    PICTOR_CHECK(App.init(std::move(Desc)));
+    PICTOR_CHECK(App.initialize(std::move(Desc)));
     auto &Windows  = App.getWindowManager();
     auto &Surfaces = App.getSurfaceManager();
 

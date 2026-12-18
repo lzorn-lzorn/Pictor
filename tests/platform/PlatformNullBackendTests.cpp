@@ -16,7 +16,7 @@ namespace {
 [[nodiscard]] bool initApp(infra::GenericApplication &App) {
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createNullBackend();
-    return App.init(std::move(Desc));
+    return App.initialize(std::move(Desc));
 }
 
 } // namespace
@@ -118,7 +118,7 @@ PICTOR_TEST_CASE(PlatformNullBackendShutdownIdempotent) {
     // 关闭后重新初始化
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createNullBackend();
-    PICTOR_CHECK(App.init(std::move(Desc)));
+    PICTOR_CHECK(App.initialize(std::move(Desc)));
     PICTOR_CHECK(App.isInitialized());
     App.shutdown();
 }

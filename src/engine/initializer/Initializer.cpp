@@ -81,7 +81,7 @@ public:
 
     std::expected<void, infra::TaskError> onInitialize(infra::JobContext& /*Ctx*/) override {
         Game = std::make_unique<pictor::Game>();
-        if (!Game->init()) {
+        if (!Game->initialize()) {
             Game->shutdown();   // 失败路径自清理(该节点不进入 Done, 回滚不会回调 onShutdown)
             Game.reset();
             return std::unexpected(infra::makeScopeFailedError("Game 初始化失败"));
@@ -121,7 +121,7 @@ Initializer::Initializer()
 }
 
 Initializer::~Initializer() {
-    Shutdown();
+    shutdown();
 }
 
 bool Initializer::PreInitialize(EngineConfig const& InConfig) {
@@ -153,7 +153,7 @@ bool Initializer::PreInitialize(EngineConfig const& InConfig) {
     return true;
 }
 
-std::expected<void, infra::TaskError> Initializer::Initialize() {
+std::expected<void, infra::TaskError> Initializer::initialize() {
     if (!TaskPool) {
         return std::unexpected(infra::makeScopeFailedError("必须先调用 PreInitialize"));
     }
@@ -162,12 +162,12 @@ std::expected<void, infra::TaskError> Initializer::Initialize() {
     }
 
     // 阶段 B: 注册子系统并声明依赖
-    RegisterSubsystems();
+    registerSubsystems();
 
     // 阶段 C: 构建依赖图并并行执行
-    auto Result = BuildAndRun(std::chrono::seconds(120));
+    auto Result = buildAndRun(std::chrono::seconds(120));
     if (!Result) {
-        ShutdownInitialized();   // 回滚已初始化子系统
+        shutdownInitialized();   // 回滚已初始化子系统
         return Result;
     }
 
@@ -184,7 +184,7 @@ std::expected<void, infra::TaskError> Initializer::Initialize() {
     return {};
 }
 
-void Initializer::RegisterSubsystems() {
+void Initializer::registerSubsystems() {
     // —— 真实子系统 ——
     {
         auto Sub = std::make_unique<RendererSubsystem>(Config);
@@ -260,7 +260,7 @@ void Initializer::RegisterSubsystems() {
     // TODO: LevelSubsystem     (关卡/玩家, Stage::Gameplay)
 }
 
-std::expected<void, infra::TaskError> Initializer::BuildAndRun(std::chrono::milliseconds Timeout) {
+std::expected<void, infra::TaskError> Initializer::buildAndRun(std::chrono::milliseconds Timeout) {
     InitGraph = InitBuilder.build();
     if (!InitGraph.isValid()) {
         return std::unexpected(infra::makeGraphBuildError(std::string(InitGraph.getBuildError())));
@@ -280,7 +280,7 @@ std::expected<void, infra::TaskError> Initializer::BuildAndRun(std::chrono::mill
     return {};
 }
 
-std::expected<void, infra::TaskError> Initializer::Tick() {
+std::expected<void, infra::TaskError> Initializer::tick() {
     if (!RendererPtr || !GamePtr) {
         return std::unexpected(infra::makeScopeFailedError("渲染/游戏子系统未就绪"));
     }
@@ -312,8 +312,8 @@ std::expected<void, infra::TaskError> Initializer::Tick() {
     return {};
 }
 
-void Initializer::Shutdown() noexcept {
-    ShutdownInitialized();
+void Initializer::shutdown() noexcept {
+    shutdownInitialized();
     if (TaskPool) {
         TaskPool->requestStop();
         TaskPool.reset();
@@ -323,7 +323,7 @@ void Initializer::Shutdown() noexcept {
     runtime::Logger::self().stop();
 }
 
-void Initializer::ShutdownInitialized() noexcept {
+void Initializer::shutdownInitialized() noexcept {
     // 逆拓扑关闭: 只关"确已 Done"的子系统(部分失败的回滚同理)
     for (infra::NodeId Node : ShutdownOrder) {
         if (Run && Run->getNodeState(Node) != infra::ENodeState::Done) {

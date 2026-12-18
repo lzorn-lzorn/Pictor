@@ -6,7 +6,7 @@
 // 两层启动模型:
 //   * PreInitialize: 引导阶段 —— 任务系统可用之前的最小初始化
 //     (底层系统: 内存分配器 / LOG 系统 / 任务线程池);
-//   * Initialize:    子系统注册 → 依赖图构建 → 并行执行(尊重依赖/亲和/优先级):
+//   * initialize:    子系统注册 → 依赖图构建 → 并行执行(尊重依赖/亲和/优先级):
 //     renderer(窗口 + RHI 系统/RhiThread)→ gameplay(Game 资源与帧逻辑).
 //
 // 约定: 成员命名无后置下划线.
@@ -45,22 +45,22 @@ public:
     bool PreInitialize(EngineConfig const& InConfig);
 
     // 阶段 B + C: 注册子系统 + 图驱动初始化
-    std::expected<void, infra::TaskError> Initialize();
+    std::expected<void, infra::TaskError> initialize();
 
     // 阶段 D: 主循环单帧; 继续运行返回空值, 停止返回 QuitRequested /
     //         失败原因错误; 冷路径异常(不应发生的故障)向上抛出, 由 Engine::loop 捕获
-    std::expected<void, infra::TaskError> Tick();
+    std::expected<void, infra::TaskError> tick();
 
     // 阶段 E: 逆拓扑关闭(幂等)
-    void Shutdown() noexcept;
+    void shutdown() noexcept;
 
-    [[nodiscard]] infra::WorkerPool& taskPool() noexcept { return *TaskPool; }
+    [[nodiscard]] infra::WorkerPool& getTaskPool() noexcept { return *TaskPool; }
     [[nodiscard]] EngineContext& context() noexcept { return Context; }
 
 private:
-    void RegisterSubsystems();
-    std::expected<void, infra::TaskError> BuildAndRun(std::chrono::milliseconds Timeout);
-    void ShutdownInitialized() noexcept;
+    void registerSubsystems();
+    std::expected<void, infra::TaskError> buildAndRun(std::chrono::milliseconds Timeout);
+    void shutdownInitialized() noexcept;
 
     // —— 成员(无后置下划线) ——
     std::unique_ptr<infra::WorkerPool> TaskPool;

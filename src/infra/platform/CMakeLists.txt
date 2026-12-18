@@ -39,6 +39,10 @@ add_library(PlatformCore STATIC
     backends/MockBackend.cpp
     backends/NullBackend.cpp
     font/NullFontProvider.cpp
+    time/TimeGeneric.cpp
+    time/TimeWin32.cpp
+    time/TimeApple.cpp
+    time/TimeLinux.cpp
 )
 
 # 系统字体提供者: 字体发现与窗口后端解耦, 按平台选择实现

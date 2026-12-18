@@ -421,7 +421,7 @@ void RhiSystem::waitForAllFrames() {
     // 不触碰队列对象, 因此可在 RhiThread 存活期间安全调用.
     for (uint32_t Index = 0; Index < Slots.size(); ++Index) {
         SubmitThread.waitSlotCommitted(Index);
-        Slots[Index].Fence->wait(rhi::InfiniteTimeout);
+        (void)Slots[Index].Fence->wait(rhi::InfiniteTimeout);
     }
 }
 

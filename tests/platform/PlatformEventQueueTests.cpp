@@ -45,7 +45,7 @@ namespace {
 [[nodiscard]] bool initApp(infra::GenericApplication &App) {
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createNullBackend();
-    return App.init(std::move(Desc));
+    return App.initialize(std::move(Desc));
 }
 
 /// @brief 取出全部事件(拷贝, 脱离 span 生命周期).

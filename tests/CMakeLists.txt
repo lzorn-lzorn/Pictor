@@ -23,6 +23,7 @@
 
 add_executable(InfraTests
     TestMain.cpp
+    InfraUmbrellaTests.cpp
     containers/LinkedHashTableTests.cpp
     containers/IntrusiveRBTreeTests.cpp
     functions/OptionalTests.cpp
@@ -38,6 +39,7 @@ add_executable(InfraTests
     platform/PlatformSurfaceTests.cpp
     platform/PlatformNullBackendTests.cpp
     platform/PlatformFontTests.cpp
+    platform/PlatformTimeTests.cpp
     benchmark/BenchmarkMain.cpp
     benchmark/HashTableBenchmark.cpp
     benchmark/RBTreeBenchmark.cpp

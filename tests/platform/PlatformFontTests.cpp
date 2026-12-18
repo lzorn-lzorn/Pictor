@@ -21,7 +21,7 @@ namespace {
                                infra::platform::MockBackend *&OutMock) {
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createMockBackend();
-    if (!App.init(std::move(Desc))) {
+    if (!App.initialize(std::move(Desc))) {
         return false;
     }
     OutMock = static_cast<infra::platform::MockBackend *>(App.getBackend());
@@ -164,7 +164,7 @@ PICTOR_TEST_CASE(PlatformFontNullBackend) {
     infra::GenericApplication App;
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createNullBackend();
-    PICTOR_CHECK(App.init(std::move(Desc)));
+    PICTOR_CHECK(App.initialize(std::move(Desc)));
     auto &Fonts = App.getFontManager();
 
     // 能力全 false → 引擎应降级为"仅随包字体"

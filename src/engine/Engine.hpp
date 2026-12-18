@@ -41,7 +41,7 @@ public:
     Engine(Engine const&) = delete;
     Engine& operator=(Engine const&) = delete;
 
-    // 完整启动: PreInitialize(引导) → Initialize(图驱动初始化)
+    // 完整启动: PreInitialize(引导) → initialize(图驱动初始化)
     std::expected<void, infra::TaskError> initialize(EngineConfig const& Config);
 
     // 主循环单帧: 继续运行返回空值; 停止/失败经值通道携带原因
@@ -56,11 +56,11 @@ public:
     // 逆拓扑关闭 + 停止线程池(幂等)
     void shutdown() noexcept;
 
-    [[nodiscard]] infra::WorkerPool& taskPool() noexcept;
+    [[nodiscard]] infra::WorkerPool& getTaskPool() noexcept;
 
 private:
     Engine() = default;
-    ~Engine();   // 定义在 cpp: 保证 unique_ptr<Initializer> 的完整类型
+    ~Engine();
 
     std::unique_ptr<Initializer> InitializerPtr;
 };

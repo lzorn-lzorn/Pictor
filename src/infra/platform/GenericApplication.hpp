@@ -22,7 +22,7 @@ public:
     GenericApplication(GenericApplication const&) = delete;
     GenericApplication& operator=(GenericApplication const&) = delete;
 
-    [[nodiscard]] bool init(AppInitDescriptor Desc) override;
+    [[nodiscard]] bool initialize(AppInitDescriptor Desc) override;
     void               shutdown() noexcept override;
     [[nodiscard]] bool isInitialized() const noexcept override;
     [[nodiscard]] EAppLifecycle getLifecycle() const noexcept override;

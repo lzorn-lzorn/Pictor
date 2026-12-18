@@ -16,9 +16,10 @@
 #   string     — string library, depends on common + math; Unicode heavy tables
 #                ship as the InfraStringUnicode static library (trim by not linking it).
 #   platform   — GenericApplication 平台抽象: 平台无关前端(窗口/显示器/
-#                事件/呈现面/服务五子模块) + 可插拔后端(SDL3 底座, Null/
-#                Mock 测试后端); SDL3 在 platform/CMakeLists.txt 内 vendoring,
-#               仅 PlatformSDL3 目标链接它.
+#                事件/呈现面/服务/字体六子模块 + time 时间原语) + 可插拔
+#                后端(SDL3 底座, Null/Mock 测试后端); SDL3 在
+#                platform/CMakeLists.txt 内 vendoring, 仅 PlatformSDL3
+#                目标链接它.
 #   rhi        — Vulkan render hardware interface; Vulkan headers, DXC and
 #                HLSL→SPIR-V shader compilation are all configured inside
 #                rhi/CMakeLists.txt.
@@ -42,6 +43,7 @@ add_subdirectory(string)
 # 不会传播到最终链接行(CMake 限制), 因此以 $<TARGET_OBJECTS> 聚合为单个
 # 静态归档; INTERFACE 模块(头文件库)经 PUBLIC 链接传播用法要求.
 add_library(Infra STATIC
+    Infra.hpp    # 统一入口头: 外部 include <infra/Infra.hpp> 即得全部公共能力
     $<TARGET_OBJECTS:InfraFunctions>
     $<TARGET_OBJECTS:InfraMemory>
     $<TARGET_OBJECTS:InfraTask>
@@ -49,7 +51,7 @@ add_library(Infra STATIC
     $<TARGET_OBJECTS:InfraSerde>
     $<TARGET_OBJECTS:InfraStringUnicode>
 )
-target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraString)
+target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraLogger InfraString)
 
 # platform / rhi depend on the Infra umbrella target (and rhi also on
 # GenericPlatform), so they are added after it exists.

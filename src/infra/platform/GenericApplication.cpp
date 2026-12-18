@@ -14,7 +14,7 @@ GenericApplication::~GenericApplication() {
     shutdown();
 }
 
-bool GenericApplication::init(AppInitDescriptor Desc) {
+bool GenericApplication::initialize(AppInitDescriptor Desc) {
     if (Impl && Impl->isInitialized()) {
         return true;
     }

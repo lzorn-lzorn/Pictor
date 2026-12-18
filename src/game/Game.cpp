@@ -49,7 +49,7 @@ std::vector<std::byte> makeSpirv(unsigned char const (&Bytes)[N]) {
 
 // ============================ 生命周期 ======================================
 
-bool Game::init() {
+bool Game::initialize() {
     auto& System = rhi::RhiSystem::self();
     if (!System.isInitialized()) {
         return false;

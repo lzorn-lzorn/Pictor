@@ -49,6 +49,12 @@ SDL3Backend(当前 Win/mac/Linux) · NullBackend(headless CI) · MockBackend(测
   CoreTextFontProvider(CoreText 纯 C API, 无窗口依赖)提供, 其余平台暂为
   Null 占位(能力标志 false, 引擎降级为"仅随包字体"), DirectWrite /
   fontconfig 提供者待补。
+* **时间原语**: `time/` 子模块提供六个纯函数(取值 get- 前缀, 执行 do- 前缀):
+  `getMonotonicMicroseconds`(游戏时间唯一来源, 与事件 Stamp 同基准)/
+  `getWallClockMicroseconds`(存档/日志)/ `doSleepUntil` + `doSleepFor`
+  (绝对 deadline 语义, Windows 用高精度 waitable timer 绕开 15.6ms 粒度)/
+  `getThreadCpuMicroseconds`(profiler"在跑 vs 在等")/ `getCpuCycles`(微基准)。
+  tick 结构与游戏计时器属引擎层, 不在平台层。
 * **错误模型**: 跨后端边界不抛异常, 失败以 EStatus + lastError() 表达;
   未初始化访问返回 NotInitialized 而非崩溃。
 * **构建拆分**: PlatformCore(不链接 SDL, 可 headless 构建) + PlatformSDL3

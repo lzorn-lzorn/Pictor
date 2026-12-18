@@ -2,7 +2,7 @@
 // 队列 + 五子模块管理器.
 //
 // 前端职责(平台无关, 唯一一份):
-//   * 后端实例生命周期(init/shutdown 逆序);
+//   * 后端实例生命周期(initialize/shutdown 逆序);
 //   * EventPoster / WindowResolver 两个回调口的实现(交给后端翻译用);
 //   * 生命周期状态(由后端事件驱动, 原子);
 //   * 显示器对账(reconcile): 后端只上报"拓扑版本号", 前端比对 token 集合

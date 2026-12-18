@@ -5,7 +5,7 @@
 //
 // Game 由引擎初始化末段拉起(Initializer 的 GameplaySubsystem, Stage::Gameplay,
 // 硬依赖 renderer —— 保证 RHI 系统与 RhiThread 已就绪):
-//   * init():     创建本游戏的渲染资源(着色器 / 顶点缓冲 / 管线);
+//   * initialize():     创建本游戏的渲染资源(着色器 / 顶点缓冲 / 管线);
 //   * tick(dt):   每帧执行 —— 游戏逻辑更新 + 帧录制(三角形), 经 RhiSystem
 //                 提交到 RhiThread(提交 + 呈现);
 //   * shutdown(): 逆序释放渲染资源, 必须先于 RhiSystem::shutdown(逆拓扑保证).
@@ -32,7 +32,7 @@ public:
      * @brief 创建游戏渲染资源(着色器 / 顶点缓冲 / 管线)
      * @return 成功为 true; 失败时已创建的部分资源会被释放
      */
-    bool init();
+    bool initialize();
 
     /**
      * @brief 主循环单帧: 逻辑更新 + 三角形录制提交

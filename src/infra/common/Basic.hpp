@@ -2,6 +2,7 @@
 #define PICTOR_BASIC_HPP
 
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +35,34 @@ namespace infra{
     return (Value + Alignment - 1) & ~(Alignment - 1);
 }
 
+/**
+ * @brief 向下对齐到 Alignment 的倍数.
+ * @pre Alignment 非零且为 2 的幂(debug 构建断言拦截).
+ */
+[[nodiscard]] constexpr size_t aligndown(size_t Value, size_t Alignment) noexcept {
+    if (!std::is_constant_evaluated()) {
+        assert(isPowerOfTwo(Alignment));
+    }
+    return Value & ~(Alignment - 1);
+}
+
+/**
+ * @brief 向上取整到最近的 2 的幂.
+ * @return >= Value 的最小 2 的幂; Value <= 1 时返回 1.
+ */
+[[nodiscard]] constexpr size_t roundUpToPowerOfTwo(size_t Value) noexcept {
+    if (Value <= 1) {
+        return 1;
+    }
+    return size_t{1} << std::bit_width(Value - 1);
+}
+
+// ---- 大小单位(二进制倍数) ----
+
+inline constexpr size_t Kibibyte = 1024ULL;            ///< 1 KiB
+inline constexpr size_t Mebibyte = 1024ULL * 1024;     ///< 1 MiB
+inline constexpr size_t Gibibyte = 1024ULL * 1024 * 1024;  ///< 1 GiB
+
 #ifdef __cpp_lib_hardware_interference_size
 inline constexpr size_t CacheLineSize = std::hardware_destructive_interference_size;
 #else
@@ -56,6 +85,15 @@ inline void relax() noexcept {
 #else
 #   define FORCE_INLINE inline __attribute__((always_inline))
 #   define INTERFACE
+#endif
+
+// 分支预测提示(热路径 if 使用, 不影响语义)
+#if defined(__GNUC__) || defined(__clang__)
+#   define LIKELY(x)   __builtin_expect(!!(x), 1)
+#   define UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#   define LIKELY(x)   (x)
+#   define UNLIKELY(x) (x)
 #endif
 
 

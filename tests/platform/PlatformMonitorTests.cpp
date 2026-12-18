@@ -17,7 +17,7 @@ namespace {
                            infra::platform::MockBackend *&OutMock) {
     infra::AppInitDescriptor Desc;
     Desc.Backend = infra::platform::createMockBackend();
-    if (!App.init(std::move(Desc))) {
+    if (!App.initialize(std::move(Desc))) {
         return false;
     }
     OutMock = static_cast<infra::platform::MockBackend *>(App.getBackend());

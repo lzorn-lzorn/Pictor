@@ -22,14 +22,14 @@ std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Con
     if (!InitializerPtr->PreInitialize(Config)) {
         return std::unexpected(infra::makeScopeFailedError("引擎引导(PreInitialize)失败"));
     }
-    return InitializerPtr->Initialize();
+    return InitializerPtr->initialize();
 }
 
 std::expected<void, infra::TaskError> Engine::tick() {
     if (!InitializerPtr) {
         return std::unexpected(infra::makeScopeFailedError("引擎未初始化"));
     }
-    return InitializerPtr->Tick();
+    return InitializerPtr->tick();
 }
 
 std::expected<int, infra::TaskError> Engine::loop() noexcept {
@@ -56,13 +56,13 @@ std::expected<int, infra::TaskError> Engine::loop() noexcept {
 
 void Engine::shutdown() noexcept {
     if (InitializerPtr) {
-        InitializerPtr->Shutdown();
+        InitializerPtr->shutdown();
         InitializerPtr.reset();
     }
 }
 
-infra::WorkerPool& Engine::taskPool() noexcept {
-    return InitializerPtr->taskPool();
+infra::WorkerPool& Engine::getTaskPool() noexcept {
+    return InitializerPtr->getTaskPool();
 }
 
 } // namespace pictor
