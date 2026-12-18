@@ -1,8 +1,28 @@
 #pragma once
 
+//
+// Color.hpp — 颜色类型族
+//
+// 类型与语义(色彩空间强类型, 防止双端 gamma 错误):
+//   LinearColor3D/4D  float, 线性 RGB(HDR, 分量可超出 [0,1]); 光照计算域
+//   SrgbColor3D/4D    float, sRGB 编码值(显示域); 与线性域显式转换
+//   Color3D/Color4D   uint8, sRGB 编码值, 内存布局与 uint8_t[3]/[4] 兼容,
+//                     可直接写入图像缓冲
+//
+// 转换路径:
+//   精确: toSrgb()/toLinear()(std::pow, IEC 61966-2-1 标准公式)
+//   快速: toSrgbFast()/toLinearFast()(多项式/对数近似, 绝对误差 < 2e-5,
+//         见 MathFast.hpp), 8-bit 解码走 256 项查找表(逐位精确)
+//
+// 约定: 光照计算在线性空间完成, 输出前再转 sRGB; 除特别说明外 Alpha 为
+// 直通(非预乘)。
+//
+
+#include "MathFast.hpp"
 #include "Vector.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -12,18 +32,6 @@
 #include <string>
 #include <string_view>
 
-/**
- * @brief 颜色类型族
- *
- * 线性(Linear)颜色存储物理光照计算使用的线性 RGB 值(HDR, 分量可超出 [0,1]);
- * Color3D/Color4D 存储 8-bit 整型的 sRGB 编码值, 内存布局与 uint8_t[3]/[4] 兼容,
- * 可直接写入图像缓冲。光照计算应在线性空间完成, 输出前再转换为 sRGB。
- *
- * sRGB 编码(IEC 61966-2-1:1999):
- *   linear -> sRGB:   C<=0.0031308 ? 12.92*C : 1.055*C^(1/2.4)-0.055
- *   sRGB -> linear:   C<=0.04045   ? C/12.92  : ((C+0.055)/1.055)^2.4
- */
-
 namespace infra
 {
 
@@ -32,7 +40,7 @@ namespace detail
 /**
  * @brief 单个十六进制字符转换为 0..15 的数值, 大小写不敏感
  * @param Char 十六进制字符
- * @return 对应数值; 非法字符返回 0
+ * @return 对应数值; 非法字符返回 0xFF(哨兵)
  */
 [[nodiscard]] constexpr uint8_t hexNibble(char Char) noexcept
 {
@@ -45,14 +53,75 @@ namespace detail
     if (Char >= 'A' && Char <= 'F') {
         return static_cast<uint8_t>(Char - 'A' + 10);
     }
-    return 0;
+    return 0xFF; // 非法字符哨兵
 }
-} // namespace impl
+
+/**
+ * @brief 是否为合法十六进制字符(0-9 a-f A-F)
+ */
+[[nodiscard]] constexpr bool isHexChar(char Char) noexcept
+{
+    return (Char >= '0' && Char <= '9') || (Char >= 'a' && Char <= 'f') || (Char >= 'A' && Char <= 'F');
+}
+
+/**
+ * @brief 8-bit sRGB -> 线性 查找表(逐位精确; 静态初始化, std::pow 在部分
+ *        标准库实现中尚不支持常量求值, 故非 constexpr)
+ */
+inline std::array<float, 256> const SrgbByteToLinearTable = [] {
+    std::array<float, 256> Table {};
+    for (size_t Index = 0; Index < 256; ++Index) {
+        float const Channel = static_cast<float>(Index) / 255.0f;
+        Table[Index] = Channel <= 0.04045f ? Channel / 12.92f
+                                           : std::pow((Channel + 0.055f) / 1.055f, 2.4f);
+    }
+    return Table;
+}();
+
+/**
+ * @brief 线性 -> 8-bit sRGB 快速编码(多项式近似; 与精确路径在个别半阶点可能差 1 LSB)
+ */
+[[nodiscard]] inline uint8_t linearToSrgbByteFast(float LinearChannel) noexcept
+{
+    if (LinearChannel <= 0.0f) {
+        return 0;
+    }
+    if (LinearChannel >= 1.0f) {
+        return 255;
+    }
+    float const Scaled = fastSrgbEncode(LinearChannel) * 255.0f + 0.5f;
+    return static_cast<uint8_t>(Scaled < 255.0f ? Scaled : 255.0f);
+}
+
+/**
+ * @brief 线性 -> 8-bit sRGB 精确编码(std::pow, 四舍五入)
+ */
+[[nodiscard]] inline uint8_t linearToSrgbByteExact(float LinearChannel) noexcept
+{
+    float Encoded;
+    if (LinearChannel <= 0.0031308f) {
+        Encoded = 12.92f * LinearChannel;
+    }
+    else {
+        Encoded = 1.055f * std::pow(LinearChannel, 1.0f / 2.4f) - 0.055f;
+    }
+    return static_cast<uint8_t>(std::clamp(std::round(Encoded * 255.0f), 0.0f, 255.0f));
+}
+/**
+ * @brief 线性 Alpha 直接量化(Alpha 是线性量, 不走 gamma 编码)
+ */
+[[nodiscard]] inline uint8_t linearAlphaToByte(float LinearAlpha) noexcept
+{
+    return static_cast<uint8_t>(std::clamp(std::round(LinearAlpha * 255.0f), 0.0f, 255.0f));
+}
+} // namespace detail
 
 struct Color3D;
 struct Color4D;
 class LinearColor3D;
 class LinearColor4D;
+class SrgbColor3D;
+class SrgbColor4D;
 
 /**
  * @brief 线性空间三维颜色(HDR, 无 Alpha)
@@ -174,6 +243,7 @@ public:
      * @brief 从 RGBE(Radiance HDR)格式解码
      * @param RGBE 4 字节 RGBE 数据(R, G, B, Exponent)
      * @return 线性 HDR 颜色
+     * @note 解码系数 /256(而非 /255): 与本模块编码器构成精确往返
      */
     static LinearColor3D fromRgbe(uint8_t const RGBE[4]) noexcept
     {
@@ -184,17 +254,18 @@ public:
         return LinearColor3D(
             static_cast<float>(RGBE[0]) * Scale,
             static_cast<float>(RGBE[1]) * Scale,
-            static_cast<float>(RGBE[2]) * Scale) / 255.0f;
+            static_cast<float>(RGBE[2]) * Scale) / 256.0f;
     }
 
     /**
      * @brief 编码为 RGBE(Radiance HDR)格式
      * @param OutRGBE 输出 4 字节数组
+     * @note 非有限输入(NaN/Inf)编码为零; 指数溢出饱和到 255
      */
     void toRgbe(uint8_t OutRGBE[4]) const noexcept
     {
         float const MaxChannel = std::max({r(), g(), b()});
-        if (MaxChannel < 1e-32f) {
+        if (!std::isfinite(MaxChannel) || MaxChannel < 1e-32f) {
             OutRGBE[0] = OutRGBE[1] = OutRGBE[2] = OutRGBE[3] = 0;
             return;
         }
@@ -203,14 +274,14 @@ public:
         OutRGBE[0] = static_cast<uint8_t>(std::clamp(r() * Scale, 0.0f, 255.0f));
         OutRGBE[1] = static_cast<uint8_t>(std::clamp(g() * Scale, 0.0f, 255.0f));
         OutRGBE[2] = static_cast<uint8_t>(std::clamp(b() * Scale, 0.0f, 255.0f));
-        OutRGBE[3] = static_cast<uint8_t>(Exponent + 128);
+        OutRGBE[3] = static_cast<uint8_t>(std::clamp(Exponent + 128, 0, 255));
     }
 
     /**
      * @brief 从十六进制字符串构造(支持 #RGB / #RRGGBB / RGB / RRGGBB, 大小写不敏感)
      * @param Hex 十六进制字符串
      * @return 线性颜色(输入被解释为 sRGB 编码, 返回线性值)
-     * @note 非法输入返回黑色
+     * @note 非法输入(长度不符或含非十六进制字符)返回黑色
      */
     static LinearColor3D fromHex(std::string_view Hex)
     {
@@ -221,18 +292,23 @@ public:
 
         uint32_t Packed = 0;
         if (Trimmed.size() == 3) {
+            if (!detail::isHexChar(Trimmed[0]) || !detail::isHexChar(Trimmed[1]) || !detail::isHexChar(Trimmed[2])) {
+                return black();
+            }
             uint8_t const R = detail::hexNibble(Trimmed[0]);
             uint8_t const G = detail::hexNibble(Trimmed[1]);
             uint8_t const B = detail::hexNibble(Trimmed[2]);
             Packed = (static_cast<uint32_t>(R) << 20) | (static_cast<uint32_t>(R) << 16)
                    | (static_cast<uint32_t>(G) << 12) | (static_cast<uint32_t>(G) << 8)
                    | (static_cast<uint32_t>(B) << 4) | static_cast<uint32_t>(B);
-        } else if (Trimmed.size() == 6) {
+        }
+        else if (Trimmed.size() == 6) {
             auto const Result = std::from_chars(Trimmed.data(), Trimmed.data() + Trimmed.size(), Packed, 16);
             if (Result.ec != std::errc {}) {
-                Packed = 0;
+                return black();
             }
-        } else {
+        }
+        else {
             return black();
         }
 
@@ -243,15 +319,17 @@ public:
     }
 
     /**
-     * @brief 从 8-bit sRGB 分量构造线性颜色
+     * @brief 从 8-bit sRGB 分量构造线性颜色(256 项查找表, 逐位精确)
      * @param R 8-bit sRGB 红分量
      * @param G 8-bit sRGB 绿分量
      * @param B 8-bit sRGB 蓝分量
      */
-    static LinearColor3D fromByteSrgb(uint8_t R, uint8_t G, uint8_t B)
+    static LinearColor3D fromByteSrgb(uint8_t R, uint8_t G, uint8_t B) noexcept
     {
-        LinearColor3D Srgb(R / 255.0f, G / 255.0f, B / 255.0f);
-        return Srgb.toLinear();
+        return LinearColor3D(
+            detail::SrgbByteToLinearTable[R],
+            detail::SrgbByteToLinearTable[G],
+            detail::SrgbByteToLinearTable[B]);
     }
 
     /**
@@ -260,6 +338,14 @@ public:
     [[nodiscard]] constexpr float luminance() const noexcept
     {
         return 0.212671f * r() + 0.715160f * g() + 0.072169f * b();
+    }
+
+    /**
+     * @brief 最大通道值(曝光/色调映射常用)
+     */
+    [[nodiscard]] constexpr float maxChannel() const noexcept
+    {
+        return std::max({r(), g(), b()});
     }
 
     /**
@@ -295,32 +381,14 @@ public:
     }
 
     /**
-     * @brief 线性 RGB -> sRGB 转换(带线性段的标准公式)
+     * @brief 线性 RGB -> sRGB 编码(精确, 标准公式)
      */
-    [[nodiscard]] LinearColor3D toSrgb() const noexcept
-    {
-        auto linearToSrgb = [](float Channel) {
-            if (Channel <= 0.0031308f) {
-                return 12.92f * Channel;
-            }
-            return 1.055f * std::pow(Channel, 1.0f / 2.4f) - 0.055f;
-        };
-        return LinearColor3D(linearToSrgb(r()), linearToSrgb(g()), linearToSrgb(b()));
-    }
+    [[nodiscard]] SrgbColor3D toSrgb() const noexcept;
 
     /**
-     * @brief sRGB -> 线性 RGB 转换
+     * @brief 线性 RGB -> sRGB 编码(快速多项式近似, 绝对误差 < 2e-5)
      */
-    [[nodiscard]] LinearColor3D toLinear() const noexcept
-    {
-        auto srgbToLinear = [](float Channel) {
-            if (Channel <= 0.04045f) {
-                return Channel / 12.92f;
-            }
-            return std::pow((Channel + 0.055f) / 1.055f, 2.4f);
-        };
-        return LinearColor3D(srgbToLinear(r()), srgbToLinear(g()), srgbToLinear(b()));
-    }
+    [[nodiscard]] SrgbColor3D toSrgbFast() const noexcept;
 
     /**
      * @brief ACES 电影色调映射(Narkowicz 拟合)
@@ -604,14 +672,7 @@ public:
     /**
      * @brief 量化: 线性值 -> sRGB -> 8-bit -> 回线性(产生舍入误差)
      */
-    [[nodiscard]] LinearColor3D quantize() const
-    {
-        LinearColor3D const Srgb = toSrgb();
-        auto toBytes = [](float Channel) {
-            return static_cast<uint8_t>(std::clamp(std::round(Channel * 255.0f), 0.0f, 255.0f));
-        };
-        return fromByteSrgb(toBytes(Srgb.r()), toBytes(Srgb.g()), toBytes(Srgb.b()));
-    }
+    [[nodiscard]] LinearColor3D quantize() const;
 
     // ---------- 常用静态工厂 ----------
     static constexpr LinearColor3D zero() noexcept { return LinearColor3D(0.0f); }
@@ -671,7 +732,7 @@ public:
      * @brief 从十六进制字符串构造(支持 #RGBA / #RRGGBBAA / RGBA / RRGGBBAA / #RRGGBB, 大小写不敏感)
      * @param Hex 十六进制字符串
      * @return 线性颜色(输入为 sRGB 编码)
-     * @note 非法输入返回黑色(不透明)
+     * @note 非法输入(长度不符或含非十六进制字符)返回黑色(不透明)
      */
     static LinearColor4D fromHex(std::string_view Hex)
     {
@@ -684,6 +745,10 @@ public:
         uint8_t Alpha = 255;
 
         if (Trimmed.size() == 4) {
+            if (!detail::isHexChar(Trimmed[0]) || !detail::isHexChar(Trimmed[1])
+                || !detail::isHexChar(Trimmed[2]) || !detail::isHexChar(Trimmed[3])) {
+                return black();
+            }
             uint8_t const R = detail::hexNibble(Trimmed[0]);
             uint8_t const G = detail::hexNibble(Trimmed[1]);
             uint8_t const B = detail::hexNibble(Trimmed[2]);
@@ -692,22 +757,25 @@ public:
             Packed = (static_cast<uint32_t>(R) << 20) | (static_cast<uint32_t>(R) << 16)
                    | (static_cast<uint32_t>(G) << 12) | (static_cast<uint32_t>(G) << 8)
                    | (static_cast<uint32_t>(B) << 4) | static_cast<uint32_t>(B);
-        } else if (Trimmed.size() == 8) {
+        }
+        else if (Trimmed.size() == 8) {
             auto const Result = std::from_chars(Trimmed.data(), Trimmed.data() + Trimmed.size(), Packed, 16);
             if (Result.ec == std::errc {}) {
                 Alpha = static_cast<uint8_t>(Packed & 0xFF);
                 Packed >>= 8;
-            } else {
-                Packed = 0;
             }
-        } else if (Trimmed.size() == 6) {
+            else {
+                return black();
+            }
+        }
+        else if (Trimmed.size() == 6) {
             auto const Result = std::from_chars(Trimmed.data(), Trimmed.data() + Trimmed.size(), Packed, 16);
             if (Result.ec != std::errc {}) {
-                Packed = 0;
+                return black();
             }
-        } else {
-            Packed = 0;
-            Alpha = 255;
+        }
+        else {
+            return black();
         }
 
         uint8_t const R = static_cast<uint8_t>((Packed >> 16) & 0xFF);
@@ -849,20 +917,14 @@ public:
     }
 
     /**
-     * @brief RGB 部分线性 -> sRGB, Alpha 不变
+     * @brief RGB 部分线性 -> sRGB 编码(精确), Alpha 不变
      */
-    [[nodiscard]] LinearColor4D toSrgb() const noexcept
-    {
-        return LinearColor4D(toColor3d().toSrgb(), a());
-    }
+    [[nodiscard]] SrgbColor4D toSrgb() const noexcept;
 
     /**
-     * @brief RGB 部分 sRGB -> 线性, Alpha 不变
+     * @brief RGB 部分线性 -> sRGB 编码(快速近似), Alpha 不变
      */
-    [[nodiscard]] LinearColor4D toLinear() const noexcept
-    {
-        return LinearColor4D(toColor3d().toLinear(), a());
-    }
+    [[nodiscard]] SrgbColor4D toSrgbFast() const noexcept;
 
     /**
      * @brief ACES 色调映射(仅 RGB, Alpha 不变)
@@ -996,6 +1058,145 @@ private:
     vector_type Data;
 };
 
+/**
+ * @brief sRGB 编码空间的三维浮点颜色(显示域)
+ * @note 与 LinearColor3D 显式互转; 运算应在线性域进行, 本类型只做承载与转换
+ */
+class SrgbColor3D
+{
+public:
+    using vector_type = Vec3f;
+
+    constexpr SrgbColor3D() noexcept : Data {0.0f, 0.0f, 0.0f} {}
+    constexpr SrgbColor3D(float InR, float InG, float InB) noexcept : Data {InR, InG, InB} {}
+
+    /**
+     * @brief 从线性颜色精确编码(std::pow)
+     */
+    explicit SrgbColor3D(LinearColor3D const& Linear) noexcept
+    {
+        auto linearToSrgb = [](float Channel) {
+            if (Channel <= 0.0031308f) {
+                return 12.92f * Channel;
+            }
+            return 1.055f * std::pow(Channel, 1.0f / 2.4f) - 0.055f;
+        };
+        Data = vector_type(linearToSrgb(Linear.r()), linearToSrgb(Linear.g()), linearToSrgb(Linear.b()));
+    }
+
+    /**
+     * @brief 从线性颜色快速编码(多项式近似, 绝对误差 < 2e-5)
+     */
+    [[nodiscard]] static SrgbColor3D fromLinearFast(LinearColor3D const& Linear) noexcept
+    {
+        return SrgbColor3D(
+            Linear.r() <= 0.0031308f ? 12.92f * Linear.r() : fastSrgbEncode(Linear.r()),
+            Linear.g() <= 0.0031308f ? 12.92f * Linear.g() : fastSrgbEncode(Linear.g()),
+            Linear.b() <= 0.0031308f ? 12.92f * Linear.b() : fastSrgbEncode(Linear.b()));
+    }
+
+    /**
+     * @brief 从 8-bit 分量构造(/255, 仅归一化, 不解码)
+     */
+    static constexpr SrgbColor3D fromByte(uint8_t R, uint8_t G, uint8_t B) noexcept
+    {
+        return SrgbColor3D(static_cast<float>(R) / 255.0f, static_cast<float>(G) / 255.0f,
+                           static_cast<float>(B) / 255.0f);
+    }
+
+    [[nodiscard]] constexpr float r() const noexcept { return Data.x(); }
+    [[nodiscard]] constexpr float g() const noexcept { return Data.y(); }
+    [[nodiscard]] constexpr float b() const noexcept { return Data.z(); }
+
+    [[nodiscard]] constexpr float operator[](size_t Index) const noexcept { return Data[Index]; }
+    [[nodiscard]] constexpr vector_type const& asVector() const noexcept { return Data; }
+
+    /**
+     * @brief 解码到线性空间(精确, std::pow)
+     */
+    [[nodiscard]] LinearColor3D toLinear() const noexcept
+    {
+        auto srgbToLinear = [](float Channel) {
+            if (Channel <= 0.04045f) {
+                return Channel / 12.92f;
+            }
+            return std::pow((Channel + 0.055f) / 1.055f, 2.4f);
+        };
+        return LinearColor3D(srgbToLinear(r()), srgbToLinear(g()), srgbToLinear(b()));
+    }
+
+    /**
+     * @brief 解码到线性空间(快速多项式近似, 绝对误差 < 2e-5)
+     */
+    [[nodiscard]] LinearColor3D toLinearFast() const noexcept
+    {
+        return LinearColor3D(fastSrgbDecode(r()), fastSrgbDecode(g()), fastSrgbDecode(b()));
+    }
+
+    /**
+     * @brief 附加 Alpha 通道
+     */
+    [[nodiscard]] constexpr SrgbColor4D withAlpha(float Alpha = 1.0f) const noexcept;
+
+    [[nodiscard]] constexpr bool operator==(SrgbColor3D const& Other) const noexcept = default;
+
+private:
+    vector_type Data;
+};
+
+/**
+ * @brief sRGB 编码空间的四维浮点颜色(显示域, 含 Alpha)
+ */
+class SrgbColor4D
+{
+public:
+    using vector_type = Vec4f;
+
+    constexpr SrgbColor4D() noexcept : Data {0.0f, 0.0f, 0.0f, 1.0f} {}
+    constexpr SrgbColor4D(float InR, float InG, float InB, float InA = 1.0f) noexcept
+        : Data {InR, InG, InB, InA}
+    {
+    }
+
+    explicit SrgbColor4D(LinearColor4D const& Linear) noexcept
+        : SrgbColor4D(SrgbColor3D(Linear.toColor3d()), Linear.a())
+    {
+    }
+
+    explicit constexpr SrgbColor4D(SrgbColor3D const& Rgb, float InA = 1.0f) noexcept
+        : Data {Rgb.r(), Rgb.g(), Rgb.b(), InA}
+    {
+    }
+
+    [[nodiscard]] static SrgbColor4D fromLinearFast(LinearColor4D const& Linear) noexcept
+    {
+        return SrgbColor4D(SrgbColor3D::fromLinearFast(Linear.toColor3d()), Linear.a());
+    }
+
+    [[nodiscard]] constexpr float r() const noexcept { return Data.x(); }
+    [[nodiscard]] constexpr float g() const noexcept { return Data.y(); }
+    [[nodiscard]] constexpr float b() const noexcept { return Data.z(); }
+    [[nodiscard]] constexpr float a() const noexcept { return Data.w(); }
+
+    [[nodiscard]] constexpr float operator[](size_t Index) const noexcept { return Data[Index]; }
+    [[nodiscard]] constexpr vector_type const& asVector() const noexcept { return Data; }
+
+    [[nodiscard]] LinearColor4D toLinear() const noexcept
+    {
+        return LinearColor4D(SrgbColor3D(r(), g(), b()).toLinear(), a());
+    }
+
+    [[nodiscard]] LinearColor4D toLinearFast() const noexcept
+    {
+        return LinearColor4D(SrgbColor3D(r(), g(), b()).toLinearFast(), a());
+    }
+
+    [[nodiscard]] constexpr bool operator==(SrgbColor4D const& Other) const noexcept = default;
+
+private:
+    vector_type Data;
+};
+
 // ---------- 与 Vector 的互操作 ----------
 [[nodiscard]] inline Vec3f toVector(LinearColor3D const& Color) noexcept
 {
@@ -1018,6 +1219,28 @@ private:
 }
 
 /**
+ * @brief 线性颜色近似相等(逐分量相对+绝对混合判据)
+ */
+[[nodiscard]] inline bool isNearlyEqual(
+    LinearColor3D const& Left,
+    LinearColor3D const& Right,
+    float Tolerance = Tiny) noexcept
+{
+    return isNearlyEqual(Left.asVector(), Right.asVector(), Tolerance);
+}
+
+/**
+ * @brief 线性颜色近似相等(4D, 含 Alpha)
+ */
+[[nodiscard]] inline bool isNearlyEqual(
+    LinearColor4D const& Left,
+    LinearColor4D const& Right,
+    float Tolerance = Tiny) noexcept
+{
+    return isNearlyEqual(Left.asVector(), Right.asVector(), Tolerance);
+}
+
+/**
  * @brief 8-bit 整型 RGB 颜色(隐式 sRGB 编码)
  * @note 内存布局与 uint8_t[3] 兼容, 可直接写入图像缓冲区;
  *       所有运算应通过 toLinear() 转换到 LinearColor3D 进行
@@ -1031,16 +1254,31 @@ struct Color3D
     constexpr Color3D() noexcept = default;
     constexpr Color3D(uint8_t InR, uint8_t InG, uint8_t InB) noexcept : R(InR), G(InG), B(InB) {}
 
-    // 从线性浮点颜色构造(自动 sRGB 编码与量化)
+    // 从线性浮点颜色构造(精确 sRGB 编码与量化, std::pow)
     explicit Color3D(LinearColor3D const& Linear) noexcept
+        : R(detail::linearToSrgbByteExact(Linear.r())),
+          G(detail::linearToSrgbByteExact(Linear.g())),
+          B(detail::linearToSrgbByteExact(Linear.b()))
     {
-        LinearColor3D const Srgb = Linear.toSrgb();
-        auto saturate = [](float Channel) {
-            return static_cast<uint8_t>(std::clamp(std::round(Channel * 255.0f), 0.0f, 255.0f));
-        };
-        R = saturate(Srgb.r());
-        G = saturate(Srgb.g());
-        B = saturate(Srgb.b());
+    }
+
+    // 从 sRGB 编码浮点颜色构造(仅量化, 不解码再编码)
+    explicit Color3D(SrgbColor3D const& Srgb) noexcept
+        : R(static_cast<uint8_t>(std::clamp(std::round(Srgb.r() * 255.0f), 0.0f, 255.0f))),
+          G(static_cast<uint8_t>(std::clamp(std::round(Srgb.g() * 255.0f), 0.0f, 255.0f))),
+          B(static_cast<uint8_t>(std::clamp(std::round(Srgb.b() * 255.0f), 0.0f, 255.0f)))
+    {
+    }
+
+    /**
+     * @brief 从线性颜色快速构造(多项式近似; 与精确路径在个别半阶点可能差 1 LSB)
+     * @note 纹理批量转换等吞吐敏感场景使用
+     */
+    static Color3D fromLinearFast(LinearColor3D const& Linear) noexcept
+    {
+        return Color3D(detail::linearToSrgbByteFast(Linear.r()),
+                       detail::linearToSrgbByteFast(Linear.g()),
+                       detail::linearToSrgbByteFast(Linear.b()));
     }
 
     /**
@@ -1052,15 +1290,17 @@ struct Color3D
     }
 
     /**
-     * @brief 转换为线性颜色
+     * @brief 转换为线性颜色(256 项查找表, 逐位精确)
      */
-    [[nodiscard]] LinearColor3D toLinear() const
+    [[nodiscard]] LinearColor3D toLinear() const noexcept
     {
         return LinearColor3D::fromByteSrgb(R, G, B);
     }
 
     [[nodiscard]] uint8_t const* data() const noexcept { return &R; }
     [[nodiscard]] uint8_t* data() noexcept { return &R; }
+
+    [[nodiscard]] constexpr bool operator==(Color3D const& Other) const noexcept = default;
 
     /**
      * @brief 格式化为 "(R=..., G=..., B=...)" 字符串
@@ -1115,23 +1355,39 @@ struct Color4D
     {
     }
 
-    // 从线性浮点颜色构造(自动 sRGB 编码与量化)
+    // 从线性浮点颜色构造(精确 sRGB 编码与量化; Alpha 为线性量直接量化)
     explicit Color4D(LinearColor4D const& Linear) noexcept
+        : R(detail::linearToSrgbByteExact(Linear.r())),
+          G(detail::linearToSrgbByteExact(Linear.g())),
+          B(detail::linearToSrgbByteExact(Linear.b())),
+          A(detail::linearAlphaToByte(Linear.a()))
     {
-        LinearColor4D const Srgb = Linear.toSrgb();
-        auto saturate = [](float Channel) {
-            return static_cast<uint8_t>(std::clamp(std::round(Channel * 255.0f), 0.0f, 255.0f));
-        };
-        R = saturate(Srgb.r());
-        G = saturate(Srgb.g());
-        B = saturate(Srgb.b());
-        A = saturate(Srgb.a());
+    }
+
+    // 从 sRGB 编码浮点颜色构造(仅量化, 不解码再编码)
+    explicit Color4D(SrgbColor4D const& Srgb) noexcept
+        : R(static_cast<uint8_t>(std::clamp(std::round(Srgb.r() * 255.0f), 0.0f, 255.0f))),
+          G(static_cast<uint8_t>(std::clamp(std::round(Srgb.g() * 255.0f), 0.0f, 255.0f))),
+          B(static_cast<uint8_t>(std::clamp(std::round(Srgb.b() * 255.0f), 0.0f, 255.0f))),
+          A(static_cast<uint8_t>(std::clamp(std::round(Srgb.a() * 255.0f), 0.0f, 255.0f)))
+    {
     }
 
     // 从 LinearColor3D + Alpha 构造
     explicit Color4D(LinearColor3D const& Rgb, uint8_t InA = 255) noexcept
         : Color4D(LinearColor4D(Rgb, InA / 255.0f))
     {
+    }
+
+    /**
+     * @brief 从线性颜色快速构造(多项式近似; 与精确路径在个别半阶点可能差 1 LSB)
+     */
+    static Color4D fromLinearFast(LinearColor4D const& Linear) noexcept
+    {
+        return Color4D(detail::linearToSrgbByteFast(Linear.r()),
+                       detail::linearToSrgbByteFast(Linear.g()),
+                       detail::linearToSrgbByteFast(Linear.b()),
+                       detail::linearAlphaToByte(Linear.a()));
     }
 
     /**
@@ -1143,9 +1399,9 @@ struct Color4D
     }
 
     /**
-     * @brief 转换为线性颜色
+     * @brief 转换为线性颜色(查找表)
      */
-    [[nodiscard]] LinearColor4D toLinear() const
+    [[nodiscard]] LinearColor4D toLinear() const noexcept
     {
         return LinearColor4D(LinearColor3D::fromByteSrgb(R, G, B), A / 255.0f);
     }
@@ -1161,11 +1417,13 @@ struct Color4D
     [[nodiscard]] uint8_t const* data() const noexcept { return &R; }
     [[nodiscard]] uint8_t* data() noexcept { return &R; }
 
+    [[nodiscard]] constexpr bool operator==(Color4D const& Other) const noexcept = default;
+
     /**
      * @brief 打包为 uint32_t
      * @return 0xRRGGBBAA(R 位于最高字节, 与 8 位十六进制形式一致)
      */
-    [[nodiscard]] uint32_t toPackedRgba() const noexcept
+    [[nodiscard]] constexpr uint32_t toPackedRgba() const noexcept
     {
         return (static_cast<uint32_t>(R) << 24)
              | (static_cast<uint32_t>(G) << 16)
@@ -1211,6 +1469,38 @@ struct Color4D
 
 static_assert(sizeof(Color4D) == 4, "Color4D 必须与 uint8_t[4] 内存布局一致");
 
+// ---------- 批量转换(纹理/图像吞吐敏感路径) ----------
+
+/**
+ * @brief 批量: 线性 float -> 8-bit sRGB(快速多项式路径, 每像素 3 通道)
+ */
+inline void linearToSrgbBytesBatch(LinearColor3D const* Source, Color3D* Destination, size_t Count) noexcept
+{
+    for (size_t Index = 0; Index < Count; ++Index) {
+        Destination[Index] = Color3D::fromLinearFast(Source[Index]);
+    }
+}
+
+/**
+ * @brief 批量: 线性 float RGBA -> 8-bit sRGB(快速多项式路径)
+ */
+inline void linearToSrgbBytesBatch(LinearColor4D const* Source, Color4D* Destination, size_t Count) noexcept
+{
+    for (size_t Index = 0; Index < Count; ++Index) {
+        Destination[Index] = Color4D::fromLinearFast(Source[Index]);
+    }
+}
+
+/**
+ * @brief 批量: 8-bit sRGB -> 线性 float(查找表, 逐位精确)
+ */
+inline void srgbBytesToLinearBatch(Color3D const* Source, LinearColor3D* Destination, size_t Count) noexcept
+{
+    for (size_t Index = 0; Index < Count; ++Index) {
+        Destination[Index] = Source[Index].toLinear();
+    }
+}
+
 // ---------- 类外定义 ----------
 inline constexpr LinearColor3D::LinearColor3D(LinearColor4D const& Color) noexcept
     : Data {Color.r(), Color.g(), Color.b()}
@@ -1220,6 +1510,40 @@ inline constexpr LinearColor3D::LinearColor3D(LinearColor4D const& Color) noexce
 inline constexpr LinearColor4D LinearColor3D::withAlpha(float Alpha) const noexcept
 {
     return LinearColor4D {*this, Alpha};
+}
+
+inline SrgbColor3D LinearColor3D::toSrgb() const noexcept
+{
+    return SrgbColor3D(*this);
+}
+
+inline SrgbColor3D LinearColor3D::toSrgbFast() const noexcept
+{
+    return SrgbColor3D::fromLinearFast(*this);
+}
+
+inline SrgbColor4D LinearColor4D::toSrgb() const noexcept
+{
+    return SrgbColor4D(*this);
+}
+
+inline SrgbColor4D LinearColor4D::toSrgbFast() const noexcept
+{
+    return SrgbColor4D::fromLinearFast(*this);
+}
+
+inline LinearColor3D LinearColor3D::quantize() const
+{
+    SrgbColor3D const Srgb = toSrgb();
+    auto toBytes = [](float Channel) {
+        return static_cast<uint8_t>(std::clamp(std::round(Channel * 255.0f), 0.0f, 255.0f));
+    };
+    return fromByteSrgb(toBytes(Srgb.r()), toBytes(Srgb.g()), toBytes(Srgb.b()));
+}
+
+inline constexpr SrgbColor4D SrgbColor3D::withAlpha(float Alpha) const noexcept
+{
+    return SrgbColor4D(*this, Alpha);
 }
 
 } // namespace infra

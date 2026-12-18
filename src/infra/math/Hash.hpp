@@ -20,12 +20,17 @@
 #ifndef INFRA_MATH_HASH_HPP
 #define INFRA_MATH_HASH_HPP
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <type_traits>
 
+#include <infra/math/Matrix.hpp>
+#include <infra/math/Vector.hpp>
 #include <infra/string/BasicString.hpp>
 #include <infra/string/FixedString.hpp>
 #include <infra/string/StringView.hpp>
@@ -336,7 +341,7 @@ constexpr size_t mixHash(size_t Value) noexcept {
  * @brief 透明哈希: 配合 std::equal_to<> 实现异构查找
  * @note 透明查找自 C++14 起为标准库特性, C++23 下恒生效。
  *       示例: std::unordered_map<String, T, infra::hash::TransparentHash, std::equal_to<>>
- *       → 可直接以 StringView / const char* 查找, 零临时构造
+ *       → 可直接以 StringView / const char* / std::string_view 查找, 零临时构造
  */
 struct TransparentHash {
     using is_transparent = void;
@@ -359,7 +364,92 @@ struct TransparentHash {
     size_t operator()(const FixedString<N, CharType> &S) const noexcept {
         return static_cast<size_t>(fnv1a64(S.view()));
     }
+
+    // 标准库字符串类型(与工程外部代码/第三方库互操作)
+    size_t operator()(std::string_view S) const noexcept {
+        return static_cast<size_t>(fnv1a64(
+            reinterpret_cast<const uint8_t *>(S.data()), S.size()));
+    }
+
+    size_t operator()(const std::string &S) const noexcept {
+        return operator()(std::string_view(S));
+    }
 };
+
+// ===========================================================================
+// 数值向量 / 矩阵哈希(网格键、体素坐标、无序容器键)
+// ===========================================================================
+
+/**
+ * @brief 浮点分量的规范化位模式: -0 与 +0 同哈希, NaN 归一为固定哨兵
+ */
+[[nodiscard]] constexpr uint64_t hashFloatBits(float Value) noexcept {
+    uint32_t Bits = std::bit_cast<uint32_t>(Value);
+    if ((Bits & 0x7FFFFFFFu) == 0) {
+        Bits = 0;                       // ±0 → +0
+    } else if ((Bits & 0x7F800000u) == 0x7F800000u && (Bits & 0x7FFFFFu) != 0) {
+        Bits = 0x7FC00000u;             // NaN → 规范静默 NaN
+    }
+    return static_cast<uint64_t>(Bits);
+}
+
+/**
+ * @brief 数值分量规范化位模式(整型直通, 浮点走规范化)
+ */
+template<typename Ty>
+[[nodiscard]] constexpr uint64_t hashComponentBits(Ty Value) noexcept {
+    if constexpr (std::floating_point<Ty>) {
+        return hashFloatBits(static_cast<float>(Value));
+    } else {
+        return static_cast<uint64_t>(Value);
+    }
+}
+
+/**
+ * @brief 向量哈希: FNV-1a 逐分量 + mixHash 终结(2 的幂桶数下分布良好)
+ */
+template<Arithmetic Ty, size_t Dimensions>
+[[nodiscard]] constexpr size_t hashVector(const Vector<Ty, Dimensions> &Value) noexcept {
+    uint64_t HashValue = FnvOffsetBasis64;
+    for (size_t Index = 0; Index < Dimensions; ++Index) {
+        uint64_t const Bits = hashComponentBits(Value[Index]);
+        HashValue ^= static_cast<uint8_t>(Bits);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 8);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 16);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 24);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 32);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 40);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 48);
+        HashValue *= FnvPrime64;
+        HashValue ^= static_cast<uint8_t>(Bits >> 56);
+        HashValue *= FnvPrime64;
+    }
+    return mixHash(static_cast<size_t>(HashValue));
+}
+
+/**
+ * @brief 矩阵哈希(按行优先元素序, 与向量同构)
+ */
+template<Arithmetic Ty, size_t Rows, size_t Columns>
+[[nodiscard]] constexpr size_t hashMatrix(const Matrix<Ty, Rows, Columns> &Value) noexcept {
+    uint64_t HashValue = FnvOffsetBasis64;
+    for (size_t Row = 0; Row < Rows; ++Row) {
+        for (size_t Column = 0; Column < Columns; ++Column) {
+            uint64_t const Bits = hashComponentBits(Value[Row][Column]);
+            for (int Shift = 0; Shift < 64; Shift += 8) {
+                HashValue ^= static_cast<uint8_t>(Bits >> Shift);
+                HashValue *= FnvPrime64;
+            }
+        }
+    }
+    return mixHash(static_cast<size_t>(HashValue));
+}
 
 } // namespace hash
 } // namespace infra
@@ -387,6 +477,22 @@ template<size_t N, typename CharType>
 struct hash<infra::FixedString<N, CharType> > {
     size_t operator()(const infra::FixedString<N, CharType> &S) const noexcept {
         return static_cast<size_t>(infra::hash::fnv1a64(S.view()));
+    }
+};
+
+/** @brief std::hash 特化: 数值向量(网格键/体素坐标等无序容器键) */
+template<infra::Arithmetic Ty, size_t Dimensions>
+struct hash<infra::Vector<Ty, Dimensions> > {
+    size_t operator()(const infra::Vector<Ty, Dimensions> &Value) const noexcept {
+        return infra::hash::hashVector(Value);
+    }
+};
+
+/** @brief std::hash 特化: 矩阵 */
+template<infra::Arithmetic Ty, size_t Rows, size_t Columns>
+struct hash<infra::Matrix<Ty, Rows, Columns> > {
+    size_t operator()(const infra::Matrix<Ty, Rows, Columns> &Value) const noexcept {
+        return infra::hash::hashMatrix(Value);
     }
 };
 } // namespace std

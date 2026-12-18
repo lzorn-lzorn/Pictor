@@ -10,11 +10,17 @@
 // ============================ math: 数学 ===================================
 
 #include <infra/math/MathCommon.hpp>
+#include <infra/math/MathFast.hpp>
+#include <infra/math/Float16.hpp>
+#include <infra/math/Simd.hpp>
 #include <infra/math/Vector.hpp>
 #include <infra/math/Matrix.hpp>
 #include <infra/math/Quaternion.hpp>
+#include <infra/math/Transform.hpp>
 #include <infra/math/Color.hpp>
+#include <infra/math/ColorSpace.hpp>
 #include <infra/math/Geometry.hpp>
+#include <infra/math/DualQuaternion.hpp>
 #include <infra/math/Hash.hpp>
 
 // ============================ containers: 容器 =============================

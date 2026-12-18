@@ -42,6 +42,7 @@
 build/
 Build/
 build-*/
+Build*/
 cmake-build-*/
 .vscode/
 .idea/
@@ -77,3 +78,6 @@ intermediate/*
 
 .map
 .csv
+
+# 双下划线开头的目录定义为本地临时文件, 不上传
+__*/

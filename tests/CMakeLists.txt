@@ -16,10 +16,13 @@
 #   TestFramework.h         轻量测试框架（断言、注册、控制台 + txt/XML 报告）
 #   containers/             FlatHashTable / LinkedHashTable / IntrusiveRBTree 测试
 #   functions/              infra::Optional 测试
+#   math/                   数学库全套测试(标量/快速近似/半精度/向量/矩阵/四元数/
+#                           几何/颜色/哈希 golden 冻结向量)
 #   memory/                 AllocatorFacade 内存分配器测试
 #   serde/                  Ini / SerdeEngine 测试（依赖 tests/config.ini）
 #   string/                 StringSplit 测试（通用 Delimiter 切分族）
 #   benchmark/              性能基准：哈希表 vs std::unordered_map，红黑树 vs std::set
+#                           与数学库热点(Vec4/Mat4/四元数/颜色转换)
 
 add_executable(InfraTests
     TestMain.cpp
@@ -33,6 +36,13 @@ add_executable(InfraTests
     serde/IniFileReaderTests.cpp
     serde/SerdeEngineTests.cpp
     string/StringSplitTests.cpp
+    math/MathCommonTests.cpp
+    math/VectorTests.cpp
+    math/MatrixTests.cpp
+    math/QuaternionTests.cpp
+    math/GeometryTests.cpp
+    math/ColorTests.cpp
+    math/HashTests.cpp
     platform/PlatformEventQueueTests.cpp
     platform/PlatformWindowTests.cpp
     platform/PlatformMonitorTests.cpp
@@ -44,6 +54,7 @@ add_executable(InfraTests
     benchmark/HashTableBenchmark.cpp
     benchmark/RBTreeBenchmark.cpp
     benchmark/MemoryAllocatorBenchmark.cpp
+    benchmark/MathBenchmark.cpp
 )
 # TODO(infra 迁移): 以下套件因 2026-12-12 infra 重构后的 API 漂移暂缓构建,
 # 迁移到新 API 后恢复:
