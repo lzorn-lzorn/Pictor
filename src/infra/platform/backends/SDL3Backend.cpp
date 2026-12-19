@@ -608,7 +608,7 @@ public:
         if (!Window) {
             return false;
         }
-        SDL_WarpMouseInWindow(Window, X, Y);
+        SDL_WarpMouseInWindow(Window, static_cast<float>(X), static_cast<float>(Y));
         return true;
     }
 

@@ -5,3 +5,19 @@
 [submodule "src/infra/task/vendor/context"]
     path = src/infra/task/vendor/context
     url = https://github.com/boostorg/context.git
+
+[submodule "external/freetype"]
+    path = external/freetype
+    url = https://gitlab.freedesktop.org/freetype/freetype
+
+[submodule "external/harfbuzz"]
+    path = external/harfbuzz
+    url = https://github.com/harfbuzz/harfbuzz.git
+
+[submodule "external/zlib"]
+    path = external/zlib
+    url = https://github.com/madler/zlib.git
+
+[submodule "external/libpng"]
+    path = external/libpng
+    url = https://github.com/pnggroup/libpng.git

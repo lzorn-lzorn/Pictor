@@ -25,11 +25,18 @@ add_subdirectory(src/engine)
 add_subdirectory(src/game)
 
 # ---------------------------------------------------------------------------
+# Caelum — 引擎无关的 UI 框架(独立静态库, 不依赖 infra/engine;
+# 引擎后续基于它构建 editor, 经 IUIRenderer 与事件注入接口接入).
+# ---------------------------------------------------------------------------
+add_subdirectory(src/caelum)
+
+# ---------------------------------------------------------------------------
 # Tests — 默认关闭(只构建引擎); -DPICTOR_BUILD_TESTS=ON 时构建 InfraTests.
 # ---------------------------------------------------------------------------
 option(PICTOR_BUILD_TESTS "Build the InfraTests executable (unit tests + benchmarks)" OFF)
 if(PICTOR_BUILD_TESTS)
     add_subdirectory(tests)
+    add_subdirectory(src/caelum/tests)
 endif()
 
 # ---------------------------------------------------------------------------

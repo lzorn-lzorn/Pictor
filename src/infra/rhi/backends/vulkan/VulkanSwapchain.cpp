@@ -25,7 +25,7 @@ VulkanSwapchain::VulkanSwapchain(VulkanDevice *InDevice, const SwapchainDescript
 
 VulkanSwapchain::~VulkanSwapchain() {
     // 呈现完成在图形时间线域外: 等呈现队列空闲是证明 WSI 二元等待已被消费的窄同步
-    retirePresentGeneration();
+    (void)retirePresentGeneration();
     releaseImages();
     Handle = nullptr;
 }
