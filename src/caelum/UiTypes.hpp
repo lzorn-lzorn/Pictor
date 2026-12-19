@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <caelum/Color.hpp>
+#include <caelum/Math.hpp>
 #include <caelum/Math.hpp>
 
 #include <cstddef>
@@ -26,10 +26,10 @@ using Padding = EdgeInsets;   // 内边距
 using Margin = EdgeInsets;    // 外边距
 
 // 控件树深度上限(悬空防护缓冲/悬停链/序列化硬上限共用, §7.6).
-inline constexpr std::size_t kMaxUiDepth = 64;
+inline constexpr size_t MaxUiDepth = 64;
 
 // ---- 可见性(驱动布局与命中) ----
-enum class EVisibility : std::uint8_t
+enum class EVisibility : uint8_t
 {
     Visible,     // 参与布局 + 绘制 + 命中
     Hidden,      // 占位布局, 不绘制不命中
@@ -37,7 +37,7 @@ enum class EVisibility : std::uint8_t
 };
 
 // ---- 控件状态位(路由层/焦点管理器唯一维护, §2.1; 驱动样式伪类 §8.1) ----
-enum class EWidgetState : std::uint16_t
+enum class EWidgetState : uint16_t
 {
     None = 0,
     Hovered = 1u << 0,
@@ -50,38 +50,38 @@ enum class EWidgetState : std::uint16_t
 
 [[nodiscard]] constexpr EWidgetState operator|(EWidgetState L, EWidgetState R) noexcept
 {
-    return static_cast<EWidgetState>(static_cast<std::uint16_t>(L) | static_cast<std::uint16_t>(R));
+    return static_cast<EWidgetState>(static_cast<uint16_t>(L) | static_cast<uint16_t>(R));
 }
 [[nodiscard]] constexpr EWidgetState operator&(EWidgetState L, EWidgetState R) noexcept
 {
-    return static_cast<EWidgetState>(static_cast<std::uint16_t>(L) & static_cast<std::uint16_t>(R));
+    return static_cast<EWidgetState>(static_cast<uint16_t>(L) & static_cast<uint16_t>(R));
 }
-[[nodiscard]] constexpr bool HasState(EWidgetState Value, EWidgetState Test) noexcept
+[[nodiscard]] constexpr bool hasState(EWidgetState Value, EWidgetState Test) noexcept
 {
-    return (static_cast<std::uint16_t>(Value) & static_cast<std::uint16_t>(Test)) != 0;
+    return (static_cast<uint16_t>(Value) & static_cast<uint16_t>(Test)) != 0;
 }
 
 // ---- 失效原因(位标记, §3.3; 语义参照参考实现并补 Style) ----
-enum class EInvalidationReason : std::uint32_t
+enum class EInvalidationReason : uint32_t
 {
     None = 0,
     IVisual = 1u << 0,    // 尺寸/位置重算(measure + arrange), 隐含 Paint
     Paint = 1u << 1,      // 绘制内容重新生成
-    Visibility = 1u << 2, // 隐含 Paint 与 HitTest
-    ChildOrder = 1u << 3, // 子顺序/Z 序变化, 隐含 Paint 与 HitTest
-    HitTest = 1u << 4,    // 命中相关状态变化(如 AcceptEvents)
+    Visibility = 1u << 2, // 隐含 Paint 与 hitTest
+    ChildOrder = 1u << 3, // 子顺序/Z 序变化, 隐含 Paint 与 hitTest
+    hitTest = 1u << 4,    // 命中相关状态变化(如 AcceptEvents)
     Clipping = 1u << 5,   // 裁剪相关状态变化(如 EnableOuterRender), 隐含 Paint
     Style = 1u << 6,      // 样式属性变化(被细化为 Paint/IVisual, §8.2)
-    All = IVisual | Paint | Visibility | ChildOrder | HitTest | Clipping | Style,
+    All = IVisual | Paint | Visibility | ChildOrder | hitTest | Clipping | Style,
 };
 
 [[nodiscard]] constexpr EInvalidationReason operator|(EInvalidationReason L, EInvalidationReason R) noexcept
 {
-    return static_cast<EInvalidationReason>(static_cast<std::uint32_t>(L) | static_cast<std::uint32_t>(R));
+    return static_cast<EInvalidationReason>(static_cast<uint32_t>(L) | static_cast<uint32_t>(R));
 }
 [[nodiscard]] constexpr EInvalidationReason operator&(EInvalidationReason L, EInvalidationReason R) noexcept
 {
-    return static_cast<EInvalidationReason>(static_cast<std::uint32_t>(L) & static_cast<std::uint32_t>(R));
+    return static_cast<EInvalidationReason>(static_cast<uint32_t>(L) & static_cast<uint32_t>(R));
 }
 constexpr EInvalidationReason& operator|=(EInvalidationReason& L, EInvalidationReason R) noexcept
 {
@@ -90,37 +90,37 @@ constexpr EInvalidationReason& operator|=(EInvalidationReason& L, EInvalidationR
 }
 [[nodiscard]] constexpr EInvalidationReason operator~(EInvalidationReason Value) noexcept
 {
-    return static_cast<EInvalidationReason>(~static_cast<std::uint32_t>(Value)
-        & static_cast<std::uint32_t>(EInvalidationReason::All));
+    return static_cast<EInvalidationReason>(~static_cast<uint32_t>(Value)
+        & static_cast<uint32_t>(EInvalidationReason::All));
 }
 
-[[nodiscard]] constexpr bool HasInvalidation(EInvalidationReason Reasons, EInvalidationReason Test) noexcept
+[[nodiscard]] constexpr bool hasInvalidation(EInvalidationReason Reasons, EInvalidationReason Test) noexcept
 {
-    return (static_cast<std::uint32_t>(Reasons) & static_cast<std::uint32_t>(Test)) != 0;
+    return (static_cast<uint32_t>(Reasons) & static_cast<uint32_t>(Test)) != 0;
 }
 
-// 会改变绘制列表内容的原因集合(HitTest 不影响顶点, 不在其中, 与参考一致).
+// 会改变绘制列表内容的原因集合(hitTest 不影响顶点, 不在其中, 与参考一致).
 inline constexpr EInvalidationReason PaintInvalidationReasons =
     EInvalidationReason::Paint | EInvalidationReason::Visibility |
     EInvalidationReason::ChildOrder | EInvalidationReason::Clipping |
     EInvalidationReason::Style;
 
 // 归一化: 补齐隐含从属原因(参考实现 + Style).
-[[nodiscard]] constexpr EInvalidationReason NormalizeInvalidation(EInvalidationReason Reason) noexcept
+[[nodiscard]] constexpr EInvalidationReason normalizeInvalidation(EInvalidationReason Reason) noexcept
 {
-    if (HasInvalidation(Reason, EInvalidationReason::IVisual))
+    if (hasInvalidation(Reason, EInvalidationReason::IVisual))
     {
         Reason |= EInvalidationReason::Paint;
     }
-    if (HasInvalidation(Reason, EInvalidationReason::Visibility))
+    if (hasInvalidation(Reason, EInvalidationReason::Visibility))
     {
-        Reason |= EInvalidationReason::Paint | EInvalidationReason::HitTest;
+        Reason |= EInvalidationReason::Paint | EInvalidationReason::hitTest;
     }
-    if (HasInvalidation(Reason, EInvalidationReason::ChildOrder))
+    if (hasInvalidation(Reason, EInvalidationReason::ChildOrder))
     {
-        Reason |= EInvalidationReason::Paint | EInvalidationReason::HitTest;
+        Reason |= EInvalidationReason::Paint | EInvalidationReason::hitTest;
     }
-    if (HasInvalidation(Reason, EInvalidationReason::Clipping))
+    if (hasInvalidation(Reason, EInvalidationReason::Clipping))
     {
         Reason |= EInvalidationReason::Paint;
     }
@@ -131,12 +131,12 @@ inline constexpr EInvalidationReason PaintInvalidationReasons =
 struct UIUpdateReport
 {
     bool DidLayout{};
-    bool DidPaint{};
+    bool Didpaint{};
     EInvalidationReason Reasons{EInvalidationReason::None};
 };
 
 // ---- 对齐 ----
-enum class EAlignment : std::uint8_t
+enum class EAlignment : uint8_t
 {
     Start,
     Center,
@@ -146,7 +146,7 @@ enum class EAlignment : std::uint8_t
 
 // ---- Flex 布局枚举(§3.2b) ----
 // 主轴方向: Row 主轴沿 X, Column 主轴沿 Y; Reverse 反转.
-enum class EFlexDirection : std::uint8_t
+enum class EFlexDirection : uint8_t
 {
     Row,
     RowReverse,
@@ -155,7 +155,7 @@ enum class EFlexDirection : std::uint8_t
 };
 
 // 主轴对齐(justify-content): 剩余空间在主轴上的分配方式.
-enum class EMainAxisAlignment : std::uint8_t
+enum class EMainAxisAlignment : uint8_t
 {
     Start,
     Center,
@@ -166,7 +166,7 @@ enum class EMainAxisAlignment : std::uint8_t
 };
 
 // 交叉轴对齐(align-items).
-enum class ECrossAxisAlignment : std::uint8_t
+enum class ECrossAxisAlignment : uint8_t
 {
     Start,
     Center,
@@ -175,7 +175,7 @@ enum class ECrossAxisAlignment : std::uint8_t
 };
 
 // 主轴空间不足时的处理策略.
-enum class EFlexOverflow : std::uint8_t
+enum class EFlexOverflow : uint8_t
 {
     Clip,
     Shrink,
@@ -191,10 +191,10 @@ struct MeasureConstraints
 };
 
 // 无边约束(容器自然尺寸测量).
-inline constexpr MeasureConstraints kUnconstrained{};
+inline constexpr MeasureConstraints Unconstrained{};
 
 // ---- 光标形状(引擎侧消费, §6.3) ----
-enum class ECursorShape : std::uint8_t
+enum class ECursorShape : uint8_t
 {
     Arrow,
     IBeam,

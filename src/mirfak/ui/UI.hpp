@@ -23,10 +23,10 @@ namespace pictor::mirfak::ui {
 /** @brief 逻辑像素矩形(与顶点同空间, Y 向下)。 */
 struct Rect
 {
-    float X{0}, Y{0}, W{0}, H{0};
+    float X{0}, Y{0}, Width{0}, Height{0};
 
-    [[nodiscard]] constexpr float right() const noexcept { return X + W; }
-    [[nodiscard]] constexpr float bottom() const noexcept { return Y + H; }
+    [[nodiscard]] constexpr float right() const noexcept { return X + Width; }
+    [[nodiscard]] constexpr float bottom() const noexcept { return Y + Height; }
 };
 
 /** @brief UI 顶点: 位置(逻辑坐标)/UV(0..1)/调制色(线性)。 */
@@ -57,7 +57,7 @@ struct UIDrawList
     bool Changed{true};                // 保留模式: false = 复用上一帧 GPU 缓冲
 
     /** @brief 清空但保留容量(帧间复用, 稳态零分配)。 */
-    void Clear() noexcept
+    void clear() noexcept
     {
         Vertices.clear();
         Indices.clear();
@@ -65,7 +65,7 @@ struct UIDrawList
     }
 
     /** @brief 调试合同: 顶点有限/索引成三角形/命令区间连续。 */
-    [[nodiscard]] bool Validate() const noexcept;
+    [[nodiscard]] bool validate() const noexcept;
 };
 
 /** @brief 一帧 UI 提交(多绘制列表, 按序绘制)。 */
@@ -77,7 +77,7 @@ struct UISubmission
 enum class EUIMode : uint8_t { Immediate, Retained };
 
 /** @brief 追加一个矩形到绘制列表(顶点 4 + 索引 6, 命令自动分段)。 */
-void PushRect(UIDrawList& List, Rect R, infra::LinearColor4D Color,
+void pushRect(UIDrawList& List, Rect Bounds, infra::LinearColor4D Color,
               std::optional<Rect> Clip = std::nullopt,
               float CornerRadius = 0, uint32_t TextureSlot = 0, bool Textured = false);
 

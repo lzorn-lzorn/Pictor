@@ -43,12 +43,13 @@ SDL3Backend(当前 Win/mac/Linux) · NullBackend(headless CI) · MockBackend(测
 * **安全区**: `SafeAreaInsets`(静态几何)与 `KeyboardInsets`(软键盘动态遮挡)
   分离, 查询 + 事件双通道; 桌面端恒零, 移动端由 SDL_GetWindowSafeArea /
   原生 WindowInsets 上报。
-* **系统字体**: `font/` 子模块只做"字体发现"—— 枚举 / 匹配(含系统回退)/
-  语言回退链 / 变更事件(FontDatabaseChanged); 字体解析、整形、光栅化属于
-  引擎文字子系统, 不在平台层。字体发现与窗口后端解耦: macOS 由
-  CoreTextFontProvider(CoreText 纯 C API, 无窗口依赖)提供, 其余平台暂为
-  Null 占位(能力标志 false, 引擎降级为"仅随包字体"), DirectWrite /
-  fontconfig 提供者待补。
+* **系统字体**: `font/` 子模块分两块 —— ① 字体发现(IFontManager): 枚举 /
+  匹配(含系统回退)/ 语言回退链 / 变更事件(FontDatabaseChanged), 与窗口
+  后端解耦: macOS 由 CoreTextFontProvider(CoreText 纯 C API, 无窗口依赖)
+  提供, 其余平台暂为 Null 占位(能力标志 false, 引擎降级为"仅随包字体"),
+  DirectWrite / fontconfig 提供者待补; ② 字体文本后端(FontTextBackend):
+  字体文件解析 / 整形(HarfBuzz)/ 光栅化(FreeType)/ 排版, 平台头不出公共头,
+  供 UI 框架(caelum FontService)与引擎文字子系统复用.
 * **时间原语**: `time/` 子模块提供六个纯函数(取值 get- 前缀, 执行 do- 前缀):
   `getMonotonicMicroseconds`(游戏时间唯一来源, 与事件 Stamp 同基准)/
   `getWallClockMicroseconds`(存档/日志)/ `doSleepUntil` + `doSleepFor`

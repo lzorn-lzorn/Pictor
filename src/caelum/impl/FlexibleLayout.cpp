@@ -13,30 +13,30 @@
 
 namespace caelum::ui {
 
-bool FlexibleLayout::IsHorizontal() const noexcept
+bool FlexibleLayout::isHorizontal() const noexcept
 {
     return Direction == EFlexDirection::Row || Direction == EFlexDirection::RowReverse;
 }
 
-bool FlexibleLayout::IsReverse() const noexcept
+bool FlexibleLayout::isReverse() const noexcept
 {
     return Direction == EFlexDirection::RowReverse || Direction == EFlexDirection::ColumnReverse;
 }
 
-void FlexibleLayout::Validate() const
+void FlexibleLayout::validate() const
 {
     if (!std::isfinite(Spacing) || Spacing < 0)
     {
-        ThrowInvalidArgument("Flex spacing must be finite and nonnegative");
+        throwInvalidArgument("Flex spacing must be finite and nonnegative");
     }
 }
 
 namespace {
 
 // 跳过 Collapsed 子项(§2.1: Collapsed 不参与布局).
-bool Participates(Widget const* Child)
+bool participates(Widget const* Child)
 {
-    return Child && Child->GetVisibility() != EVisibility::Collapsed;
+    return Child && Child->visibility() != EVisibility::Collapsed;
 }
 
 struct FlexItem
@@ -55,14 +55,14 @@ struct FlexItem
 
 } // namespace
 
-Vec2f FlexibleLayout::Measure(std::vector<FlexibleSlot const*> const& Slots,
+Vec2f FlexibleLayout::measure(std::vector<FlexibleSlot const*> const& Slots,
                               MeasureConstraints Constraints) const
 {
-    const bool Horizontal = IsHorizontal();
+    const bool Horizontal = isHorizontal();
 
     float Main = 0;
     float Cross = 0;
-    std::size_t Count = 0;
+    size_t Count = 0;
 
     for (FlexibleSlot const* Slot : Slots)
     {
@@ -70,20 +70,20 @@ Vec2f FlexibleLayout::Measure(std::vector<FlexibleSlot const*> const& Slots,
         {
             continue;
         }
-        Widget const* Child = Slot->GetChild();
-        if (!Participates(Child))
+        Widget const* Child = Slot->child();
+        if (!participates(Child))
         {
             continue;
         }
 
-        const Vec2f Desired = Child->Measure(Constraints);
-        Margin const& Margin_ = Slot->GetMargin();
+        const Vec2f Desired = Child->measure(Constraints);
+        Margin const& Margin = Slot->margin();
 
-        const float ChildMain = Horizontal ? Desired.X : Desired.Y;
-        const float ChildCross = Horizontal ? Desired.Y : Desired.X;
-        const float Basis = Slot->GetFlexBasis() > 0 ? Slot->GetFlexBasis() : ChildMain;
-        const float MainMargin = Horizontal ? Margin_.L + Margin_.R : Margin_.T + Margin_.B;
-        const float CrossMargin = Horizontal ? Margin_.T + Margin_.B : Margin_.L + Margin_.R;
+        const float ChildMain = Horizontal ? Desired.x() : Desired.y();
+        const float ChildCross = Horizontal ? Desired.y() : Desired.x();
+        const float Basis = Slot->flexBasis() > 0 ? Slot->flexBasis() : ChildMain;
+        const float MainMargin = Horizontal ? Margin.L + Margin.R : Margin.T + Margin.B;
+        const float CrossMargin = Horizontal ? Margin.T + Margin.B : Margin.L + Margin.R;
 
         Main += Basis + MainMargin;
         Cross = std::max(Cross, ChildCross + CrossMargin);
@@ -98,12 +98,12 @@ Vec2f FlexibleLayout::Measure(std::vector<FlexibleSlot const*> const& Slots,
     return Horizontal ? Vec2f{Main, Cross} : Vec2f{Cross, Main};
 }
 
-void FlexibleLayout::Arrange(std::vector<FlexibleSlot*> const& Slots, Rect Content) const
+void FlexibleLayout::arrange(std::vector<FlexibleSlot*> const& Slots, Rect Content) const
 {
-    ValidateLayoutBounds(Content);
+    validateLayoutBounds(Content);
 
-    const bool Horizontal = IsHorizontal();
-    const bool Reverse = IsReverse();
+    const bool Horizontal = isHorizontal();
+    const bool Reverse = isReverse();
 
     const float MainOrigin = Horizontal ? Content.X : Content.Y;
     const float CrossOrigin = Horizontal ? Content.Y : Content.X;
@@ -118,24 +118,24 @@ void FlexibleLayout::Arrange(std::vector<FlexibleSlot*> const& Slots, Rect Conte
         {
             continue;
         }
-        Widget* Child = Slot->GetChild();
-        if (!Participates(Child))
+        Widget* Child = Slot->child();
+        if (!participates(Child))
         {
             continue;
         }
 
         const Vec2f Available = Horizontal ? Vec2f{MainTotal, CrossTotal} : Vec2f{CrossTotal, MainTotal};
-        const Vec2f Desired = Child->Measure({0, Available.X, 0, Available.Y});
-        Margin const& Margin_ = Slot->GetMargin();
+        const Vec2f Desired = Child->measure({0, Available.x(), 0, Available.y()});
+        Margin const& Margin = Slot->margin();
 
-        const float ChildMain = Horizontal ? Desired.X : Desired.Y;
-        const float ChildCross = Horizontal ? Desired.Y : Desired.X;
-        const float Basis = Slot->GetFlexBasis() > 0 ? Slot->GetFlexBasis() : ChildMain;
+        const float ChildMain = Horizontal ? Desired.x() : Desired.y();
+        const float ChildCross = Horizontal ? Desired.y() : Desired.x();
+        const float Basis = Slot->flexBasis() > 0 ? Slot->flexBasis() : ChildMain;
 
-        const float MainLeadMargin = Horizontal ? Margin_.L : Margin_.T;
-        const float MainTrailMargin = Horizontal ? Margin_.R : Margin_.B;
-        const float CrossLeadMargin = Horizontal ? Margin_.T : Margin_.L;
-        const float CrossTrailMargin = Horizontal ? Margin_.B : Margin_.R;
+        const float MainLeadMargin = Horizontal ? Margin.L : Margin.T;
+        const float MainTrailMargin = Horizontal ? Margin.R : Margin.B;
+        const float CrossLeadMargin = Horizontal ? Margin.T : Margin.L;
+        const float CrossTrailMargin = Horizontal ? Margin.B : Margin.R;
 
         Items.push_back(FlexItem{
             Child,
@@ -145,13 +145,13 @@ void FlexibleLayout::Arrange(std::vector<FlexibleSlot*> const& Slots, Rect Conte
             CrossLeadMargin + CrossTrailMargin,
             MainLeadMargin,
             CrossLeadMargin,
-            Slot->GetFlexGrow(),
-            Slot->GetFlexShrink(),
-            Slot->GetAlignSelf().value_or(CrossAxisAlignment),
+            Slot->flexGrow(),
+            Slot->flexShrink(),
+            Slot->alignSelf().value_or(CrossAxisAlignment),
         });
     }
 
-    const std::size_t N = Items.size();
+    const size_t N = Items.size();
     if (N == 0)
     {
         return;
@@ -273,17 +273,17 @@ void FlexibleLayout::Arrange(std::vector<FlexibleSlot*> const& Slots, Rect Conte
         const float MainPos = Reverse ? MainOrigin + MainTotal - (LocalMain + MainSize)
                                       : MainOrigin + LocalMain;
 
-        Rect Rect_;
+        Rect Bounds;
         if (Horizontal)
         {
-            Rect_ = Rect{MainPos, CrossPos, MainSize, CrossSize};
+            Bounds = Rect{MainPos, CrossPos, MainSize, CrossSize};
         }
         else
         {
-            Rect_ = Rect{CrossPos, MainPos, CrossSize, MainSize};
+            Bounds = Rect{CrossPos, MainPos, CrossSize, MainSize};
         }
 
-        I.Child->Arrange(Rect_);
+        I.Child->arrange(Bounds);
 
         MainCursor += MainSize + I.MainMargin + ItemSpacing;
     }

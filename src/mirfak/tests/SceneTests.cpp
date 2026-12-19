@@ -23,14 +23,14 @@ namespace mirfakScene = pictor::mirfak::scene;
 namespace
 {
     // 从顶点取位置/法线(便于三角形级检查)。
-    infra::Vec3f positionOf(mirfakScene::VertexP3N3C4 const& V)
+    infra::Vec3f positionOf(mirfakScene::VertexPositionNormalColor const& V)
     {
-        return infra::Vec3f {V.PX, V.PY, V.PZ};
+        return infra::Vec3f {V.PositionX, V.PositionY, V.PositionZ};
     }
 
-    infra::Vec3f normalOf(mirfakScene::VertexP3N3C4 const& V)
+    infra::Vec3f normalOf(mirfakScene::VertexPositionNormalColor const& V)
     {
-        return infra::Vec3f {V.NX, V.NY, V.NZ};
+        return infra::Vec3f {V.NormalX, V.NormalY, V.NormalZ};
     }
 
     // 对立方体(每面独立法线 = 面法线)做严格检查:
@@ -94,8 +94,8 @@ namespace
     // 全部顶点法线单位长。
     void checkUnitNormals(mirfakScene::PrimitiveMesh const& Mesh)
     {
-        for (mirfakScene::VertexP3N3C4 const& V : Mesh.Vertices) {
-            PICTOR_CHECK_NEAR(std::sqrt(V.NX * V.NX + V.NY * V.NY + V.NZ * V.NZ), 1.0, 1e-4);
+        for (mirfakScene::VertexPositionNormalColor const& V : Mesh.Vertices) {
+            PICTOR_CHECK_NEAR(std::sqrt(V.NormalX * V.NormalX + V.NormalY * V.NormalY + V.NormalZ * V.NormalZ), 1.0, 1e-4);
         }
     }
 } // namespace
@@ -242,7 +242,7 @@ PICTOR_TEST_CASE(Scene_MakeUVSphereCountsIndicesNormals)
 
     // 法线 = 归一化位置, 单位长且指向外。
     checkUnitNormals(Sphere);
-    for (mirfakScene::VertexP3N3C4 const& V : Sphere.Vertices) {
+    for (mirfakScene::VertexPositionNormalColor const& V : Sphere.Vertices) {
         infra::Vec3f const P = positionOf(V);
         infra::Vec3f const N = normalOf(V);
         PICTOR_CHECK_NEAR(N.x(), P.x() / 0.5f, 1e-4);
@@ -306,11 +306,11 @@ PICTOR_TEST_CASE(Scene_MakePlaneCountsAndNormal)
     }
 
     // 法线 +Y; 顶点位于 XZ 平面(y = 0)。
-    for (mirfakScene::VertexP3N3C4 const& V : Plane.Vertices) {
-        PICTOR_CHECK_NEAR(V.NX, 0.0, 1e-6);
-        PICTOR_CHECK_NEAR(V.NY, 1.0, 1e-6);
-        PICTOR_CHECK_NEAR(V.NZ, 0.0, 1e-6);
-        PICTOR_CHECK_NEAR(V.PY, 0.0, 1e-6);
+    for (mirfakScene::VertexPositionNormalColor const& V : Plane.Vertices) {
+        PICTOR_CHECK_NEAR(V.NormalX, 0.0, 1e-6);
+        PICTOR_CHECK_NEAR(V.NormalY, 1.0, 1e-6);
+        PICTOR_CHECK_NEAR(V.NormalZ, 0.0, 1e-6);
+        PICTOR_CHECK_NEAR(V.PositionY, 0.0, 1e-6);
     }
 
     // 绕序使叉积 = +Y。

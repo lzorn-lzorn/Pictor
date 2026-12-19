@@ -4,108 +4,108 @@
 
 namespace caelum::test {
 
-CAELUM_TEST(NormalizeInvalidationRules)
+CAELUM_TEST(normalizeInvalidationRules)
 {
-    CAELUM_CHECK(HasInvalidation(NormalizeInvalidation(EInvalidationReason::IVisual),
+    CAELUM_CHECK(hasInvalidation(normalizeInvalidation(EInvalidationReason::IVisual),
                                  EInvalidationReason::Paint));
-    CAELUM_CHECK(HasInvalidation(NormalizeInvalidation(EInvalidationReason::Visibility),
-                                 EInvalidationReason::Paint | EInvalidationReason::HitTest));
-    CAELUM_CHECK(HasInvalidation(NormalizeInvalidation(EInvalidationReason::ChildOrder),
-                                 EInvalidationReason::Paint | EInvalidationReason::HitTest));
-    CAELUM_CHECK(HasInvalidation(NormalizeInvalidation(EInvalidationReason::Clipping),
+    CAELUM_CHECK(hasInvalidation(normalizeInvalidation(EInvalidationReason::Visibility),
+                                 EInvalidationReason::Paint | EInvalidationReason::hitTest));
+    CAELUM_CHECK(hasInvalidation(normalizeInvalidation(EInvalidationReason::ChildOrder),
+                                 EInvalidationReason::Paint | EInvalidationReason::hitTest));
+    CAELUM_CHECK(hasInvalidation(normalizeInvalidation(EInvalidationReason::Clipping),
                                  EInvalidationReason::Paint));
-    // HitTest 不影响顶点(与参考一致).
-    CAELUM_CHECK_FALSE(HasInvalidation(EInvalidationReason::HitTest, PaintInvalidationReasons));
+    // hitTest 不影响顶点(与参考一致).
+    CAELUM_CHECK_FALSE(hasInvalidation(EInvalidationReason::hitTest, PaintInvalidationReasons));
 }
 
 CAELUM_TEST(InvalidationPropagatesToRoot)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Box = std::make_unique<SolidBox>();
     SolidBox& Ref = *Box;
-    Attach(*Root, std::move(Box));
+    attach(*Root, std::move(Box));
 
-    Ref.Invalidate(EInvalidationReason::Paint);
-    CAELUM_CHECK(Root->IsInvalidated(EInvalidationReason::Paint));
+    Ref.invalidate(EInvalidationReason::Paint);
+    CAELUM_CHECK(Root->isinvalidated(EInvalidationReason::Paint));
 
     // 绘制路径消费失效(参考语义).
-    CAELUM_CHECK(Root->Frame());
-    CAELUM_CHECK_FALSE(Root->IsInvalidated(EInvalidationReason::Paint));
+    CAELUM_CHECK(Root->frame());
+    CAELUM_CHECK_FALSE(Root->isinvalidated(EInvalidationReason::Paint));
 }
 
-// 测量计数盒: 统计 OnMeasure 调用次数(缓存命中验证).
+// 测量计数盒: 统计 onMeasure 调用次数(缓存命中验证).
 class CountingBox : public SolidBox
 {
 public:
-    mutable int MeasureCalls{0};
+    mutable int measureCalls{0};
 
 protected:
-    Vec2f OnMeasure(MeasureConstraints C) const override
+    Vec2f onMeasure(MeasureConstraints C) const override
     {
-        ++MeasureCalls;
-        return SolidBox::OnMeasure(C);
+        ++measureCalls;
+        return SolidBox::onMeasure(C);
     }
 };
 
-CAELUM_TEST(MeasureCacheHits)
+CAELUM_TEST(measureCacheHits)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Panel = std::make_unique<FlexibleBox>();
     auto Box = std::make_unique<CountingBox>();
     Box->Desired = {50, 30};
     CountingBox& Ref = *Box;
-    Panel->AddChild(std::move(Box));
-    Attach(*Root, std::move(Panel));
-    Root->Frame();   // 排布一次
+    Panel->addChild(std::move(Box));
+    attach(*Root, std::move(Panel));
+    Root->frame();   // 排布一次
 
-    const int Before = Ref.MeasureCalls;
-    Root->Frame();   // 无失效: 不重排
-    Root->Invalidate(EInvalidationReason::Paint);   // 纯绘制失效: 不重测
-    Root->Frame();
-    CAELUM_CHECK_EQ(Ref.MeasureCalls, Before);
+    const int Before = Ref.measureCalls;
+    Root->frame();   // 无失效: 不重排
+    Root->invalidate(EInvalidationReason::Paint);   // 纯绘制失效: 不重测
+    Root->frame();
+    CAELUM_CHECK_EQ(Ref.measureCalls, Before);
 
-    Ref.Invalidate(EInvalidationReason::IVisual);   // 布局失效: 重测
-    Root->Frame();
-    CAELUM_CHECK(Ref.MeasureCalls > Before);
+    Ref.invalidate(EInvalidationReason::IVisual);   // 布局失效: 重测
+    Root->frame();
+    CAELUM_CHECK(Ref.measureCalls > Before);
 }
 
 CAELUM_TEST(InvalidationDedupe)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Box = std::make_unique<SolidBox>();
     SolidBox& Ref = *Box;
-    Attach(*Root, std::move(Box));
+    attach(*Root, std::move(Box));
 
-    Ref.Invalidate(EInvalidationReason::Paint);
-    Ref.Invalidate(EInvalidationReason::Paint);   // 去重: 不重复传播
-    CAELUM_CHECK(Root->IsInvalidated(EInvalidationReason::Paint));
-    Root->Frame();
-    CAELUM_CHECK_FALSE(Root->IsInvalidated(EInvalidationReason::Paint));
+    Ref.invalidate(EInvalidationReason::Paint);
+    Ref.invalidate(EInvalidationReason::Paint);   // 去重: 不重复传播
+    CAELUM_CHECK(Root->isinvalidated(EInvalidationReason::Paint));
+    Root->frame();
+    CAELUM_CHECK_FALSE(Root->isinvalidated(EInvalidationReason::Paint));
 }
 
 CAELUM_TEST(VisibilityThreeStates)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Panel = std::make_unique<FlexibleBox>();
     FlexibleBox& PanelRef = *Panel;
     auto Box = std::make_unique<SolidBox>();
     Box->Desired = {40, 20};
-    PanelRef.AddChild(std::move(Box));
-    Attach(*Root, std::move(Panel));
-    Root->Frame();
-    CAELUM_CHECK(PanelRef.GetChild(0).GetBounds() == Rect{0, 0, 40, 20});
+    PanelRef.addChild(std::move(Box));
+    attach(*Root, std::move(Panel));
+    Root->frame();
+    CAELUM_CHECK(PanelRef.child(0).bounds() == Rect{0, 0, 40, 20});
 
     // Collapsed: 不参与布局 → 容器自然尺寸清零(§2.1).
-    PanelRef.GetChild(0).SetVisibility(EVisibility::Collapsed);
-    Root->Frame();
-    const Vec2f Natural = PanelRef.Measure(MeasureConstraints{});
+    PanelRef.child(0).setVisibility(EVisibility::Collapsed);
+    Root->frame();
+    const Vec2f Natural = PanelRef.measure(MeasureConstraints{});
     CAELUM_CHECK(Natural == Vec2f{0, 0});
 
     // Hidden: 占位布局(重新参与), 但不绘制不命中.
-    PanelRef.GetChild(0).SetVisibility(EVisibility::Hidden);
-    Root->Frame();
-    CAELUM_CHECK(PanelRef.GetChild(0).GetBounds() == Rect{0, 0, 40, 20});
-    CAELUM_CHECK(PanelRef.GetChild(0).HitTest({10, 10}) == nullptr);
+    PanelRef.child(0).setVisibility(EVisibility::Hidden);
+    Root->frame();
+    CAELUM_CHECK(PanelRef.child(0).bounds() == Rect{0, 0, 40, 20});
+    CAELUM_CHECK(PanelRef.child(0).hitTest({10, 10}) == nullptr);
 }
 
 } // namespace caelum::test

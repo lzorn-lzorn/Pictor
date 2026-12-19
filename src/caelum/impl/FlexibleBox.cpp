@@ -9,83 +9,83 @@ namespace caelum::ui {
 
 FlexibleBox::FlexibleBox(EFlexDirection Direction)
 {
-    Layout_.Direction = Direction;
+    Layout.Direction = Direction;
 }
 
-std::unique_ptr<PanelSlot> FlexibleBox::CreateSlot(std::unique_ptr<Widget> Child)
+std::unique_ptr<PanelSlot> FlexibleBox::createSlot(std::unique_ptr<Widget> Child)
 {
     return std::make_unique<FlexibleSlot>(*this, std::move(Child));
 }
 
-void FlexibleBox::SetDirection(EFlexDirection Value) noexcept
+void FlexibleBox::setDirection(EFlexDirection Value) noexcept
 {
-    Layout_.Direction = Value;
-    Invalidate(EInvalidationReason::IVisual);
+    Layout.Direction = Value;
+    invalidate(EInvalidationReason::IVisual);
 }
 
-void FlexibleBox::SetMainAxisAlignment(EMainAxisAlignment Value) noexcept
+void FlexibleBox::setMainAxisAlignment(EMainAxisAlignment Value) noexcept
 {
-    Layout_.MainAxisAlignment = Value;
-    Invalidate(EInvalidationReason::IVisual);
+    Layout.MainAxisAlignment = Value;
+    invalidate(EInvalidationReason::IVisual);
 }
 
-void FlexibleBox::SetCrossAxisAlignment(ECrossAxisAlignment Value) noexcept
+void FlexibleBox::setCrossAxisAlignment(ECrossAxisAlignment Value) noexcept
 {
-    Layout_.CrossAxisAlignment = Value;
-    Invalidate(EInvalidationReason::IVisual);
+    Layout.CrossAxisAlignment = Value;
+    invalidate(EInvalidationReason::IVisual);
 }
 
-void FlexibleBox::SetSpacing(float Value)
+void FlexibleBox::setSpacing(float Value)
 {
     if (!std::isfinite(Value) || Value < 0)
     {
-        ThrowInvalidArgument("Flex spacing must be finite and nonnegative");
+        throwInvalidArgument("Flex spacing must be finite and nonnegative");
     }
-    Layout_.Spacing = Value;
-    Invalidate(EInvalidationReason::IVisual);
+    Layout.Spacing = Value;
+    invalidate(EInvalidationReason::IVisual);
 }
 
-void FlexibleBox::SetOverflow(EFlexOverflow Value) noexcept
+void FlexibleBox::setOverflow(EFlexOverflow Value) noexcept
 {
-    Layout_.Overflow = Value;
-    Invalidate(EInvalidationReason::IVisual);
+    Layout.Overflow = Value;
+    invalidate(EInvalidationReason::IVisual);
 }
 
-FlexibleSlot& FlexibleBox::AddChild(std::unique_ptr<Widget> Child)
+FlexibleSlot& FlexibleBox::addChild(std::unique_ptr<Widget> Child)
 {
-    return static_cast<FlexibleSlot&>(PanelWidget::AddSlot(std::move(Child)));
+    return static_cast<FlexibleSlot&>(PanelWidget::addSlot(std::move(Child)));
 }
 
-FlexibleSlot& FlexibleBox::GetChildSlot(std::size_t Index)
+FlexibleSlot& FlexibleBox::childSlot(size_t Index)
 {
-    return static_cast<FlexibleSlot&>(PanelWidget::GetChildSlot(Index));
+    return static_cast<FlexibleSlot&>(PanelWidget::childSlot(Index));
 }
 
-FlexibleSlot const& FlexibleBox::GetChildSlot(std::size_t Index) const
+FlexibleSlot const& FlexibleBox::childSlot(size_t Index) const
 {
-    return static_cast<FlexibleSlot const&>(PanelWidget::GetChildSlot(Index));
+    return static_cast<FlexibleSlot const&>(PanelWidget::childSlot(Index));
 }
 
-Vec2f FlexibleBox::OnMeasure(MeasureConstraints Constraints) const
+Vec2f FlexibleBox::onMeasure(MeasureConstraints Constraints) const
 {
-    MeasureSlots_.clear();
-    MeasureSlots_.reserve(GetSlotCount());
-    for (std::size_t Index = 0; Index < GetSlotCount(); ++Index)
+    measureSlots.clear();
+    measureSlots.reserve(slotCount());
+    for (size_t Index = 0; Index < slotCount(); ++Index)
     {
-        MeasureSlots_.push_back(&static_cast<FlexibleSlot const&>(GetSlot(Index)));
+        measureSlots.push_back(&static_cast<FlexibleSlot const&>(slot(Index)));
     }
-    return Layout_.Measure(MeasureSlots_, Constraints);
+    return Layout.measure(measureSlots, Constraints);
 }
 
-void FlexibleBox::ArrangeChildren(Rect Content)
+void FlexibleBox::arrangeChildren(Rect Content)
 {
-    ArrangeSlots_.clear();
-    ArrangeSlots_.reserve(GetSlotCount());
-    for (std::size_t Index = 0; Index < GetSlotCount(); ++Index)
+    arrangeSlots.clear();
+    arrangeSlots.reserve(slotCount());
+    for (size_t Index = 0; Index < slotCount(); ++Index)
     {
-        ArrangeSlots_.push_back(&static_cast<FlexibleSlot&>(GetSlot(Index)));
+        arrangeSlots.push_back(&static_cast<FlexibleSlot&>(slot(Index)));
     }
-    Layout_.Arrange(ArrangeSlots_, Content);
+    Layout.arrange(arrangeSlots, Content);
 }
 
 } // namespace caelum::ui

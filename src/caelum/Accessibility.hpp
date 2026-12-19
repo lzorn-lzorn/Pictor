@@ -9,7 +9,7 @@
 
 namespace caelum::ui {
 
-enum class EAccessibilityRole : std::uint8_t
+enum class EAccessibilityRole : uint8_t
 {
     Unknown,
     Window,
@@ -33,7 +33,7 @@ enum class EAccessibilityRole : std::uint8_t
     TreeItem,
 };
 
-enum class EAccessibilityState : std::uint8_t
+enum class EAccessibilityState : uint8_t
 {
     Checked,
     Selected,
@@ -60,8 +60,8 @@ class IAccessibilityBackend
 {
 public:
     virtual ~IAccessibilityBackend() = default;
-    virtual void PublishTree(AccessibilityNode const& Root) = 0;
-    virtual void NotifyFocus(AccessibilityNode const& Node) = 0;
+    virtual void publishTree(AccessibilityNode const& Root) = 0;
+    virtual void notifyFocus(AccessibilityNode const& Node) = 0;
 };
 
 } // namespace caelum::ui

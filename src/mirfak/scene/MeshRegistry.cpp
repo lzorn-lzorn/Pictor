@@ -49,7 +49,7 @@ MeshHandle MeshRegistry::registerMesh(PrimitiveMesh const& Mesh)
         // 顶点缓冲: Vertex 用途, CPUToGPU + 持久映射, 直接写入。
         {
             rhi::BufferDescriptor Desc;
-            Desc.Size = static_cast<rhi::DeviceSizeType>(Mesh.Vertices.size() * sizeof(VertexP3N3C4));
+            Desc.Size = static_cast<rhi::DeviceSizeType>(Mesh.Vertices.size() * sizeof(VertexPositionNormalColor));
             Desc.Usage = rhi::EBufferUsage_t::Vertex;
             Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
             Desc.PersistentlyMapped = true;
@@ -100,14 +100,14 @@ MeshHandle MeshRegistry::registerMesh(PrimitiveMesh const& Mesh)
     }
 }
 
-void MeshRegistry::unregisterMesh(MeshHandle H) noexcept
+void MeshRegistry::unregisterMesh(MeshHandle MeshHandleValue) noexcept
 {
-    Meshes.destroy(H);
+    Meshes.destroy(MeshHandleValue);
 }
 
-GpuMesh const* MeshRegistry::get(MeshHandle H) const noexcept
+GpuMesh const* MeshRegistry::get(MeshHandle MeshHandleValue) const noexcept
 {
-    return Meshes.get(H);
+    return Meshes.get(MeshHandleValue);
 }
 
 void MeshRegistry::invalidateDeviceResources() noexcept

@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 
 #include <mirfak/ui/UI.hpp>
 
@@ -41,9 +42,23 @@ public:
      * @param LogicalW/H       逻辑坐标尺寸(正交投影)
      * @param BackbufferFormat 渲染目标格式(管线签名; 默认交换链 BGRA8_sRGB)
      */
-    void record(rhi::RCommandList& Cmd, uint32_t Width, uint32_t Height,
-                uint32_t LogicalW, uint32_t LogicalH,
+    void record(rhi::RCommandList& CommandList, uint32_t Width, uint32_t Height,
+                uint32_t LogicalWidth, uint32_t LogicalHeight,
                 rhi::EFormat BackbufferFormat = rhi::EFormat::BGRA8_sRGB);
+
+    /**
+     * @brief 注册 UI 纹理(RGBA8 整张上传; 返回槽位 id, 0 = 失败/白图).
+     * 纹理生命周期与槽位绑定, unregisterTexture 释放.
+     */
+    [[nodiscard]] uint32_t registerTexture(uint32_t Width, uint32_t Height,
+                                           std::span<uint8_t const> Pixels);
+
+    /** @brief 子矩形更新(图集脏区). */
+    void updateTextureRegion(uint32_t Slot, uint32_t X, uint32_t Y, uint32_t Width, uint32_t Height,
+                             std::span<uint8_t const> Pixels);
+
+    /** @brief 释放槽位(幂等; 后续绘制回落到白图). */
+    void unregisterTexture(uint32_t Slot) noexcept;
 
     /** @brief 设备失效: 清空管线/缓冲/白图缓存。 */
     void invalidateDeviceResources() noexcept;

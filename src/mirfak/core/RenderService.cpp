@@ -12,9 +12,9 @@
 //   5. 构图: RDG + FrameView(backbuffer 导入由 SceneRenderGraph::build 内部
 //      完成 —— 见该文件头注释, 本服务不再 createTexture); Graph.build →
 //      compile(RdgCache) → Executor.execute;
-//   6. 呈现屏障 ColorAttachment → Present; Cmd.end; releaseTransient;
-//      异常路径 Cmd.reset() 保持"槽位必提交"不变量;
-//   7. System.submitFrame(Slot)(列表所有权随槽位流转, 本函数不持留 Cmd);
+//   6. 呈现屏障 ColorAttachment → Present; CommandList.end; releaseTransient;
+//      异常路径 CommandList.reset() 保持"槽位必提交"不变量;
+//   7. System.submitFrame(Slot)(列表所有权随槽位流转, 本函数不持留 CommandList);
 //
 // 时间戳(v1 简化): 可选 RQueryPool(Count = 2 × MaxFramesInFlight, 每槽位
 // 帧首/帧尾各写一次)。槽位 fence 退休保证上一轮同槽位结果已就绪, 下一轮
@@ -22,7 +22,7 @@
 // TimestampValidBits=0)时 lastGpuFrameTimeNs 恒 nullopt。性能里程碑将升级
 // 为 copyQueryResults 到缓冲的异步读回。
 //
-// 注意 submitFrame 语义: 列表所有权随槽位流转, 录制完即提交; 不要持留 Cmd
+// 注意 submitFrame 语义: 列表所有权随槽位流转, 录制完即提交; 不要持留 CommandList
 // 引用 —— 本实现所有命令列表使用均在 submitFrame 之前完成。
 
 #include <mirfak/core/RenderService.hpp>
@@ -141,7 +141,7 @@ bool RenderService::isInitialized() const noexcept
 }
 
 EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission,
-                                        ui::UISubmission const* Ui,
+                                        ui::UISubmission const* UiSubmission,
                                         uint64_t FrameIndex)
 {
     auto& System = rhi::RhiSystem::self();
@@ -160,9 +160,9 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
         return EFrameStatus::Skipped;
     }
 
-    std::shared_ptr<rhi::RCommandList> Cmd = System.commandList(Slot->Index);
+    std::shared_ptr<rhi::RCommandList> CommandList = System.commandList(Slot->Index);
     std::shared_ptr<rhi::RSwapchain> const Swapchain = System.swapchain();
-    if (!Cmd || !Swapchain) {
+    if (!CommandList || !Swapchain) {
         return EFrameStatus::Skipped;
     }
 
@@ -195,8 +195,8 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
         // UI: v1 仅取第一张绘制列表(多列表/多窗口为后续里程碑)。
         ui::UIDrawList const* UiList = nullptr;
         bool ReuseUiBuffers = false;
-        if (Ui != nullptr && !Ui->DrawLists.empty()) {
-            UiList = &Ui->DrawLists.front();
+        if (UiSubmission != nullptr && !UiSubmission->DrawLists.empty()) {
+            UiList = &UiSubmission->DrawLists.front();
             ReuseUiBuffers = !UiList->Changed;   // 保留模式: 未变更则复用 GPU 缓冲
         }
 
@@ -206,7 +206,7 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
         rdg::RdgPlan Plan = G.compile(Impl->GraphCache);
         rdg::ExecContext Ctx;
 
-        Cmd->begin();
+        CommandList->begin();
 
         // ---- 时间戳(可选; v1 简化路径) ----
         uint32_t const QueryBase = Slot->Index * 2;   // 每槽位帧首/帧尾两个索引
@@ -217,14 +217,14 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
                 double const Elapsed = static_cast<double>(Values[1] - Values[0]) * Impl->TimestampPeriodNs;
                 Impl->LastGpuFrameTimeNs = Elapsed;
             }
-            Cmd->resetQueries(Impl->TimestampPool, QueryBase, 2);
-            Cmd->writeTimestamp(Impl->TimestampPool, QueryBase);   // 帧首
+            CommandList->resetQueries(Impl->TimestampPool, QueryBase, 2);
+            CommandList->writeTimestamp(Impl->TimestampPool, QueryBase);   // 帧首
         }
 
-        Impl->Executor->execute(Plan, *Cmd, Ctx);
+        Impl->Executor->execute(Plan, *CommandList, Ctx);
 
         if (Impl->TimestampsSupported && Impl->TimestampPool) {
-            Cmd->writeTimestamp(Impl->TimestampPool, QueryBase + 1);   // 帧尾
+            CommandList->writeTimestamp(Impl->TimestampPool, QueryBase + 1);   // 帧尾
         }
 
         // 呈现屏障: RDG 末态 ColorAttachment → Present。
@@ -233,14 +233,14 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
         Present.Before = rhi::EResourceState::ColorAttachment;
         Present.After = rhi::EResourceState::Present;
         std::array<rhi::ImageBarrier, 1> const PresentBarrier{Present};
-        Cmd->imageBarriers(PresentBarrier);
+        CommandList->imageBarriers(PresentBarrier);
 
-        Cmd->end();
+        CommandList->end();
         Impl->Executor->releaseTransient();
     } catch (std::exception const& E) {
         LOG_ERROR(LogRenderService, "帧录制失败(帧 {}): {}", FrameIndex, E.what());
         // 保持"槽位必提交"不变量: 复位为空列表后照常提交。
-        Cmd->reset();
+        CommandList->reset();
     }
 
     System.submitFrame(*Slot);

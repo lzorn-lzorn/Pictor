@@ -27,10 +27,10 @@ namespace caelum {
 
 struct DelegateHandle
 {
-    std::uint64_t Raw{0};
+    uint64_t Raw{0};
 
-    [[nodiscard]] bool Valid() const noexcept { return Raw != 0; }
-    void Reset() noexcept { Raw = 0; }
+    [[nodiscard]] bool isValid() const noexcept { return Raw != 0; }
+    void reset() noexcept { Raw = 0; }
     friend bool operator==(DelegateHandle A, DelegateHandle B) noexcept { return A.Raw == B.Raw; }
     friend bool operator!=(DelegateHandle A, DelegateHandle B) noexcept { return A.Raw != B.Raw; }
 };
@@ -70,65 +70,65 @@ public:
 
     Delegate(Delegate&& Other) noexcept
     {
-        TakeOver(std::move(Other));
+        takeOver(std::move(Other));
     }
 
     Delegate& operator=(Delegate&& Other) noexcept
     {
         if (this != &Other)
         {
-            DestroyAllSlots();
+            destroyAllSlots();
             Slots.clear();
-            PendingSlots_.clear();
-            TakeOver(std::move(Other));
+            PendingSlots.clear();
+            takeOver(std::move(Other));
         }
         return *this;
     }
 
     ~Delegate()
     {
-        DestroyAllSlots();
-        if (OwnerAlive_)
+        destroyAllSlots();
+        if (OwnerAlive)
         {
-            *OwnerAlive_ = false;   // 撤销所有 Subscription 的退订资格
+            *OwnerAlive = false;   // 撤销所有 Subscription 的退订资格
         }
     }
 
     // 订阅自由函数/静态函数.
-    DelegateHandle Subscribe(R (*Free)(Args...))
+    DelegateHandle subscribe(R (*Free)(Args...))
     {
-        return SubscribeRaw(reinterpret_cast<FunctionType>(Free), nullptr, nullptr);
+        return subscribeRaw(reinterpret_cast<FunctionType>(Free), nullptr, nullptr);
     }
 
     // 订阅成员函数.
     template<class T, R (T::*Method)(Args...)>
-    DelegateHandle Subscribe(T* Object)
+    DelegateHandle subscribe(T* Object)
     {
-        return SubscribeRaw(
+        return subscribeRaw(
             [](void* Ctx, Args... A) -> R { return (static_cast<T*>(Ctx)->*Method)(A...); }, Object,
             nullptr);
     }
 
     template<class T, R (T::*Method)(Args...) const>
-    DelegateHandle Subscribe(T const* Object)
+    DelegateHandle subscribe(T const* Object)
     {
-        return SubscribeRaw(
+        return subscribeRaw(
             [](void* Ctx, Args... A) -> R { return (static_cast<T const*>(Ctx)->*Method)(A...); },
             const_cast<void*>(static_cast<void const*>(Object)), nullptr);
     }
 
     // 订阅任意可调用对象(捕获 lambda/仿函数): 持有器堆分配, 随退订/析构释放.
     template<class Callable>
-    DelegateHandle Subscribe(Callable&& F)
+    DelegateHandle subscribe(Callable&& F)
     {
         using Holder = CallableHolder<std::decay_t<Callable>, R, Args...>;
         auto* HolderPtr = new Holder(std::forward<Callable>(F));
-        return SubscribeRaw(&Holder::Invoke, HolderPtr, &Holder::Destroy);
+        return subscribeRaw(&Holder::Invoke, HolderPtr, &Holder::Destroy);
     }
 
-    void Unsubscribe(DelegateHandle Handle) noexcept
+    void unsubscribe(DelegateHandle Handle) noexcept
     {
-        if (!Handle.Valid())
+        if (!Handle.isValid())
         {
             return;
         }
@@ -147,7 +147,7 @@ public:
                 return;
             }
         }
-        for (Slot& S : PendingSlots_)
+        for (Slot& S : PendingSlots)
         {
             if (S.Handle == Handle && S.Alive)
             {
@@ -166,9 +166,9 @@ public:
 
     // 广播: 跳过死槽; 不修改订阅集合(broadcast 重入安全 —— 广播期间的订阅
     // 进入待发队列, 本轮结束后并入, 评审 P2-8).
-    void Broadcast(Args... A) const
+    void broadcast(Args... A) const
     {
-        ++BroadcastDepth_;
+        ++broadcastDepth;
         try
         {
             for (Slot const& S : Slots)
@@ -182,33 +182,33 @@ public:
         catch (...)
         {
             // 回调抛出: 待发队列保留, 下次广播完成后并入.
-            --BroadcastDepth_;
+            --broadcastDepth;
             throw;
         }
-        if (--BroadcastDepth_ == 0 && !PendingSlots_.empty())
+        if (--broadcastDepth == 0 && !PendingSlots.empty())
         {
             Slots.insert(Slots.end(),
-                         std::make_move_iterator(PendingSlots_.begin()),
-                         std::make_move_iterator(PendingSlots_.end()));
-            PendingSlots_.clear();
+                         std::make_move_iterator(PendingSlots.begin()),
+                         std::make_move_iterator(PendingSlots.end()));
+            PendingSlots.clear();
         }
     }
 
-    void operator()(Args... A) const { Broadcast(A...); }
+    void operator()(Args... A) const { broadcast(A...); }
 
-    void Clear() noexcept
+    void clear() noexcept
     {
-        DestroyAllSlots();
+        destroyAllSlots();
         Slots.clear();
-        PendingSlots_.clear();
+        PendingSlots.clear();
         LiveCount = 0;
     }
 
-    [[nodiscard]] bool Empty() const noexcept { return LiveCount == 0; }
-    [[nodiscard]] std::size_t Size() const noexcept { return LiveCount; }
+    [[nodiscard]] bool isEmpty() const noexcept { return LiveCount == 0; }
+    [[nodiscard]] size_t size() const noexcept { return LiveCount; }
 
     // owner 存活标志(Subscription 悬垂防护, 评审 P2-8).
-    [[nodiscard]] std::weak_ptr<bool> GetAliveFlag() const noexcept { return OwnerAlive_; }
+    [[nodiscard]] std::weak_ptr<bool> aliveFlag() const noexcept { return OwnerAlive; }
 
 private:
     struct Slot
@@ -220,23 +220,23 @@ private:
         bool Alive{false};
     };
 
-    void TakeOver(Delegate&& Other) noexcept
+    void takeOver(Delegate&& Other) noexcept
     {
         Slots = std::move(Other.Slots);
         Other.Slots.clear();            // 不依赖 moved-from vector 为空的实现假设
-        PendingSlots_ = std::move(Other.PendingSlots_);
-        Other.PendingSlots_.clear();
+        PendingSlots = std::move(Other.PendingSlots);
+        Other.PendingSlots.clear();
         LiveCount = Other.LiveCount;
         Other.LiveCount = 0;
-        NextGeneration = Other.NextGeneration;
-        Other.NextGeneration = 1;
-        BroadcastDepth_ = Other.BroadcastDepth_;
-        Other.BroadcastDepth_ = 0;
-        OwnerAlive_ = std::move(Other.OwnerAlive_);
-        Other.OwnerAlive_.reset();      // 源析构不再触碰已转移的存活标志
+        Nextgeneration = Other.Nextgeneration;
+        Other.Nextgeneration = 1;
+        broadcastDepth = Other.broadcastDepth;
+        Other.broadcastDepth = 0;
+        OwnerAlive = std::move(Other.OwnerAlive);
+        Other.OwnerAlive.reset();      // 源析构不再触碰已转移的存活标志
     }
 
-    void DestroyAllSlots() noexcept
+    void destroyAllSlots() noexcept
     {
         for (Slot& S : Slots)
         {
@@ -247,7 +247,7 @@ private:
                 S.Destroy = nullptr;
             }
         }
-        for (Slot& S : PendingSlots_)
+        for (Slot& S : PendingSlots)
         {
             if (S.Destroy)
             {
@@ -258,14 +258,14 @@ private:
         }
     }
 
-    DelegateHandle SubscribeRaw(FunctionType Fn, void* Context, DestroyType Destroy)
+    DelegateHandle subscribeRaw(FunctionType Fn, void* Context, DestroyType Destroy)
     {
-        const std::uint64_t Index = static_cast<std::uint64_t>(Slots.size() + PendingSlots_.size()) + 1;
-        const std::uint64_t Gen = static_cast<std::uint64_t>(NextGeneration++);
+        const uint64_t Index = static_cast<uint64_t>(Slots.size() + PendingSlots.size()) + 1;
+        const uint64_t Gen = static_cast<uint64_t>(Nextgeneration++);
         DelegateHandle Handle{ (Gen << 32) | Index };
-        if (BroadcastDepth_ > 0)
+        if (broadcastDepth > 0)
         {
-            PendingSlots_.push_back(Slot{Fn, Context, Destroy, Handle, true});
+            PendingSlots.push_back(Slot{Fn, Context, Destroy, Handle, true});
         }
         else
         {
@@ -276,11 +276,11 @@ private:
     }
 
     mutable std::vector<Slot> Slots;
-    mutable std::vector<Slot> PendingSlots_;   // 广播期间订阅的待并入槽(评审 P2-8)
-    std::size_t LiveCount{0};
-    std::uint32_t NextGeneration{1};
-    mutable std::size_t BroadcastDepth_{0};
-    std::shared_ptr<bool> OwnerAlive_{std::make_shared<bool>(true)};
+    mutable std::vector<Slot> PendingSlots;   // 广播期间订阅的待并入槽(评审 P2-8)
+    size_t LiveCount{0};
+    uint32_t Nextgeneration{1};
+    mutable size_t broadcastDepth{0};
+    std::shared_ptr<bool> OwnerAlive{std::make_shared<bool>(true)};
 };
 
 // RAII 自动退订(绑定/信号订阅随控件析构断开, §10.2).
@@ -292,7 +292,7 @@ public:
     Subscription() = default;
 
     Subscription(Delegate<Signature>& Owner, DelegateHandle Handle)
-        : Owner_(&Owner), Handle_(Handle), OwnerAlive_(Owner.GetAliveFlag())
+        : Owner(&Owner), Handle(Handle), OwnerAlive(Owner.aliveFlag())
     {
     }
 
@@ -300,52 +300,52 @@ public:
     Subscription& operator=(Subscription const&) = delete;
 
     Subscription(Subscription&& Other) noexcept
-        : Owner_(Other.Owner_), Handle_(Other.Handle_), OwnerAlive_(std::move(Other.OwnerAlive_))
+        : Owner(Other.Owner), Handle(Other.Handle), OwnerAlive(std::move(Other.OwnerAlive))
     {
-        Other.Owner_ = nullptr;
-        Other.Handle_.Reset();
+        Other.Owner = nullptr;
+        Other.Handle.reset();
     }
 
     Subscription& operator=(Subscription&& Other) noexcept
     {
         if (this != &Other)
         {
-            Reset();
-            Owner_ = Other.Owner_;
-            Handle_ = Other.Handle_;
-            OwnerAlive_ = std::move(Other.OwnerAlive_);
-            Other.Owner_ = nullptr;
-            Other.Handle_.Reset();
+            reset();
+            Owner = Other.Owner;
+            Handle = Other.Handle;
+            OwnerAlive = std::move(Other.OwnerAlive);
+            Other.Owner = nullptr;
+            Other.Handle.reset();
         }
         return *this;
     }
 
-    ~Subscription() { Reset(); }
+    ~Subscription() { reset(); }
 
-    void Reset() noexcept
+    void reset() noexcept
     {
-        if (Owner_ && Handle_.Valid())
+        if (Owner && Handle.isValid())
         {
-            if (auto Flag = OwnerAlive_.lock())
+            if (auto Flag = OwnerAlive.lock())
             {
                 if (*Flag)
                 {
-                    Owner_->Unsubscribe(Handle_);
+                    Owner->unsubscribe(Handle);
                 }
             }
             // 存活标志过期 = owner 已析构: 不再触碰.
         }
-        Owner_ = nullptr;
-        Handle_.Reset();
-        OwnerAlive_.reset();
+        Owner = nullptr;
+        Handle.reset();
+        OwnerAlive.reset();
     }
 
-    [[nodiscard]] bool Valid() const noexcept { return Owner_ != nullptr && Handle_.Valid(); }
+    [[nodiscard]] bool isValid() const noexcept { return Owner != nullptr && Handle.isValid(); }
 
 private:
-    Delegate<Signature>* Owner_{nullptr};
-    DelegateHandle Handle_{};
-    std::weak_ptr<bool> OwnerAlive_;
+    Delegate<Signature>* Owner{nullptr};
+    DelegateHandle Handle{};
+    std::weak_ptr<bool> OwnerAlive;
 };
 
 } // namespace caelum

@@ -143,85 +143,85 @@ MaterialInstanceHandle MaterialLibrary::createInstance(MaterialTemplateHandle Te
     return Instances.create(std::move(Inst));
 }
 
-MaterialTemplate* MaterialLibrary::get(MaterialTemplateHandle H) noexcept
+MaterialTemplate* MaterialLibrary::get(MaterialTemplateHandle TemplateHandle) noexcept
 {
-    return Templates.get(H);
+    return Templates.get(TemplateHandle);
 }
 
-MaterialTemplate const* MaterialLibrary::get(MaterialTemplateHandle H) const noexcept
+MaterialTemplate const* MaterialLibrary::get(MaterialTemplateHandle TemplateHandle) const noexcept
 {
-    return Templates.get(H);
+    return Templates.get(TemplateHandle);
 }
 
-MaterialInstance* MaterialLibrary::get(MaterialInstanceHandle H) noexcept
+MaterialInstance* MaterialLibrary::get(MaterialInstanceHandle InstanceHandle) noexcept
 {
-    return Instances.get(H);
+    return Instances.get(InstanceHandle);
 }
 
-MaterialInstance const* MaterialLibrary::get(MaterialInstanceHandle H) const noexcept
+MaterialInstance const* MaterialLibrary::get(MaterialInstanceHandle InstanceHandle) const noexcept
 {
-    return Instances.get(H);
+    return Instances.get(InstanceHandle);
 }
 
-uint32_t MaterialLibrary::paramIndex(MaterialInstanceHandle H, std::string_view Name) const
+uint32_t MaterialLibrary::paramIndex(MaterialInstanceHandle InstanceHandle, std::string_view Name) const
 {
-    MaterialInstance const* Inst = Instances.get(H);
-    if (!Inst) {
+    MaterialInstance const* Instance = Instances.get(InstanceHandle);
+    if (!Instance) {
         return infra::HandleInvalidIndex;
     }
-    MaterialTemplate const* Tmpl = Templates.get(Inst->Template);
-    if (!Tmpl) {
+    MaterialTemplate const* Template = Templates.get(Instance->Template);
+    if (!Template) {
         return infra::HandleInvalidIndex;
     }
     // 模板参数表(Desc.Params)线性查找; 表即实例 Values 的索引空间。
-    for (uint32_t I = 0; I < Tmpl->Desc.Params.size(); ++I) {
-        if (Tmpl->Desc.Params[I].Name == Name) {
+    for (uint32_t I = 0; I < Template->Desc.Params.size(); ++I) {
+        if (Template->Desc.Params[I].Name == Name) {
             return I;
         }
     }
     return infra::HandleInvalidIndex;
 }
 
-bool MaterialLibrary::setFloat(MaterialInstanceHandle H, std::string_view Name, float V)
+bool MaterialLibrary::setFloat(MaterialInstanceHandle InstanceHandle, std::string_view Name, float Value)
 {
-    uint32_t const Index = paramIndex(H, Name);
+    uint32_t const Index = paramIndex(InstanceHandle, Name);
     if (Index == infra::HandleInvalidIndex) {
         return false;
     }
-    MaterialInstance* Inst = Instances.get(H);
-    MaterialTemplate* Tmpl = Templates.get(Inst->Template);
-    if (!Inst || !Tmpl || Index >= Tmpl->ParamOffset.size()
-        || Tmpl->ParamOffset[Index] == ParamOffsetInvalid) {
+    MaterialInstance* Instance = Instances.get(InstanceHandle);
+    MaterialTemplate* Template = Templates.get(Instance->Template);
+    if (!Instance || !Template || Index >= Template->ParamOffset.size()
+        || Template->ParamOffset[Index] == ParamOffsetInvalid) {
         return false;                    // 参数在模板创建时被跳过
     }
-    if (Tmpl->Desc.Params[Index].Type == shaders::EParamType::Mat4) {
+    if (Template->Desc.Params[Index].Type == shaders::EParamType::Mat4) {
         return false;                    // v1: Mat4 无值槽语义(绑定层写 0)
     }
-    Inst->Values[Index][0] = V;          // 标量写 x 分量
-    Inst->Dirty = true;
-    ++Inst->Version;
+    Instance->Values[Index][0] = Value;  // 标量写 x 分量
+    Instance->Dirty = true;
+    ++Instance->Version;
     return true;
 }
 
-bool MaterialLibrary::setVec4(MaterialInstanceHandle H, std::string_view Name,
-                              std::array<float, 4> const& V)
+bool MaterialLibrary::setVec4(MaterialInstanceHandle InstanceHandle, std::string_view Name,
+                              std::array<float, 4> const& Value)
 {
-    uint32_t const Index = paramIndex(H, Name);
+    uint32_t const Index = paramIndex(InstanceHandle, Name);
     if (Index == infra::HandleInvalidIndex) {
         return false;
     }
-    MaterialInstance* Inst = Instances.get(H);
-    MaterialTemplate* Tmpl = Templates.get(Inst->Template);
-    if (!Inst || !Tmpl || Index >= Tmpl->ParamOffset.size()
-        || Tmpl->ParamOffset[Index] == ParamOffsetInvalid) {
+    MaterialInstance* Instance = Instances.get(InstanceHandle);
+    MaterialTemplate* Template = Templates.get(Instance->Template);
+    if (!Instance || !Template || Index >= Template->ParamOffset.size()
+        || Template->ParamOffset[Index] == ParamOffsetInvalid) {
         return false;
     }
-    if (Tmpl->Desc.Params[Index].Type == shaders::EParamType::Mat4) {
+    if (Template->Desc.Params[Index].Type == shaders::EParamType::Mat4) {
         return false;                    // v1: Mat4 无值槽语义(绑定层写 0)
     }
-    Inst->Values[Index] = V;
-    Inst->Dirty = true;
-    ++Inst->Version;
+    Instance->Values[Index] = Value;
+    Instance->Dirty = true;
+    ++Instance->Version;
     return true;
 }
 

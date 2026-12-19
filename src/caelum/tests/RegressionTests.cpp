@@ -1,8 +1,8 @@
 // RegressionTests.cpp — 评审修复回归(§评审 P0/P1/P2/P3 的转正).
 //
 // P0-1 点击回调销毁自身 → 延迟销毁 / P1-2 屏障回调 Pop / P1-3 Tab 与文本
-// 处理器 / P2-4 命中缓存 / P2-7 FindById 深层嵌套 / P2-8 Delegate 重入订阅
-// 与 Subscription 悬垂 / P2-9 局部重绘 / P3 状态位回调序、SetPivot 失效、
+// 处理器 / P2-4 命中缓存 / P2-7 findById 深层嵌套 / P2-8 Delegate 重入订阅
+// 与 Subscription 悬垂 / P2-9 局部重绘 / P3 状态位回调序、setPivot 失效、
 // 悬停事件透传.
 
 #include "TestUi.hpp"
@@ -31,17 +31,17 @@ public:
     ~SelfDestructButton() override { ++DtorCount::Count; }
 };
 
-// 计数绘制盒(P2-9: 验证干净子树跳过 OnPaint).
-class CountingPaintBox : public SolidBox
+// 计数绘制盒(P2-9: 验证干净子树跳过 onPaint).
+class CountingpaintBox : public SolidBox
 {
 public:
-    mutable int PaintCalls{0};
+    mutable int paintCalls{0};
 
 protected:
-    void OnPaint(PaintContext& Context) const override
+    void onPaint(PaintContext& Context) const override
     {
-        ++PaintCalls;
-        SolidBox::OnPaint(Context);
+        ++paintCalls;
+        SolidBox::onPaint(Context);
     }
 };
 
@@ -51,8 +51,8 @@ class EatTabInput : public LeafWidget
 public:
     EatTabInput()
     {
-        SetAcceptEvents(true);
-        SetFocusable(true);
+        setAcceptEvents(true);
+        setFocusable(true);
         Handler.Owner = this;
     }
 
@@ -62,15 +62,15 @@ public:
     struct H : ITextInputHandler
     {
         EatTabInput* Owner{nullptr};
-        void HandleTextEvent(UiTextEvent const&) override {}
-        bool WantsKeyForText(UiKeyEvent const& E) const override
+        void handleTextEvent(UiTextEvent const&) override {}
+        bool wantsKeyForText(UiKeyEvent const& E) const override
         {
             return Owner && Owner->EatTab && E.Key == EKey::Tab;
         }
     } Handler;
 
-    ITextInputHandler* AsTextInputHandler() noexcept override { return &Handler; }
-    EventReply OnKeyDown(UiKeyEvent const& E) override
+    ITextInputHandler* asTextInputHandler() noexcept override { return &Handler; }
+    EventReply onkeydown(UiKeyEvent const& E) override
     {
         if (E.Key == EKey::Tab)
         {
@@ -80,30 +80,30 @@ public:
     }
 };
 
-// 焦点回调探针(P3: OnFocusGained 内查询 IsFocused 得新值).
+// 焦点回调探针(P3: onFocusGained 内查询 isFocused 得新值).
 class FocusProbe : public LeafWidget
 {
 public:
     FocusProbe()
     {
-        SetAcceptEvents(true);
-        SetFocusable(true);
+        setAcceptEvents(true);
+        setFocusable(true);
     }
     bool SawFocused{false};
 
 protected:
-    void OnFocusGained() override { SawFocused = IsFocused(); }
+    void onFocusGained() override { SawFocused = isFocused(); }
 };
 
 // 悬停序列探针(P3: Enter 合成事件透传 Sequence).
 class HoverSeqProbe : public SolidBox
 {
 public:
-    std::uint64_t EnterSeq{0};
+    uint64_t EnterSeq{0};
     bool GotEnter{false};
 
 protected:
-    EventReply OnPointerEnter(UiPointerEvent const& E, Point) override
+    EventReply onPointerEnter(UiPointerEvent const& E, Point) override
     {
         GotEnter = true;
         EnterSeq = E.Sequence;
@@ -120,170 +120,170 @@ class DeepContent : public ContentWidget
 
 CAELUM_TEST(P0ClickDestroysSelfIsDeferred)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Panel = std::make_unique<CanvasPanel>();
     CanvasPanel& PanelRef = *Panel;
-    Panel->SetBounds({0, 0, 800, 600});
+    Panel->setBounds({0, 0, 800, 600});
     auto Btn = std::make_unique<SelfDestructButton>();
-    Btn->SetBounds({100, 50, 80, 40});
+    Btn->setBounds({100, 50, 80, 40});
     int Clicks = 0;
     DtorCount::Count = 0;
-    Btn->OnClick().Subscribe([&]() { ++Clicks; PanelRef.TakeChild(0); });
-    PanelRef.AddChildToCanvas(std::move(Btn));
-    Root->AddChildToCanvas(std::move(Panel));
-    Root->Frame();
+    Btn->click().subscribe([&]() { ++Clicks; PanelRef.takeChild(0); });
+    PanelRef.addChildToCanvas(std::move(Btn));
+    Root->addChildToCanvas(std::move(Panel));
+    Root->frame();
 
-    Root->ProcessPointerEvent(Down(140, 70));
+    Root->processPointerEvent(down(140, 70));
     CAELUM_CHECK_EQ(Clicks, 0);
-    Root->ProcessPointerEvent(Up(140, 70));
+    Root->processPointerEvent(up(140, 70));
     CAELUM_CHECK_EQ(Clicks, 1);                    // 点击已触发
     CAELUM_CHECK_EQ(DtorCount::Count, 1);          // 事件末尾真正析构(延迟销毁)
-    CAELUM_CHECK_EQ(PanelRef.GetChildCount(), 0u);
-    Root->Frame();                                 // 继续运行安全
+    CAELUM_CHECK_EQ(PanelRef.childCount(), 0u);
+    Root->frame();                                 // 继续运行安全
 }
 
 CAELUM_TEST(P1BarrierCallbackPopsModal)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Modal = std::make_unique<CanvasPanel>();
     CanvasPanel* ModalPtr = Modal.get();
-    Modal->SetBounds({100, 100, 200, 150});
-    Root->AddChildToCanvas(std::move(Modal));
+    Modal->setBounds({100, 100, 200, 150});
+    Root->addChildToCanvas(std::move(Modal));
 
     int Barriers = 0;
     Delegate<void()> Barrier;
-    Barrier.Subscribe([&]() { ++Barriers; Root->GetModals().Pop(); });
-    Root->GetModals().Push(ModalPtr, EModalDismiss::OnBarrierClick, std::move(Barrier));
+    Barrier.subscribe([&]() { ++Barriers; Root->modals().Pop(); });
+    Root->modals().Push(ModalPtr, EModalDismiss::OnBarrierClick, std::move(Barrier));
 
-    Root->ProcessPointerEvent(Down(500, 500));     // 模态子树外 → 屏障(回调内 Pop)
+    Root->processPointerEvent(down(500, 500));     // 模态子树外 → 屏障(回调内 Pop)
     CAELUM_CHECK_EQ(Barriers, 1);
-    CAELUM_CHECK(Root->GetModals().Top() == nullptr);
+    CAELUM_CHECK(Root->modals().top() == nullptr);
 }
 
 CAELUM_TEST(P1TabGoesToTextHandlerFirst)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Edit = std::make_unique<EatTabInput>();
     EatTabInput* EditPtr = Edit.get();
-    Edit->SetBounds({50, 50, 200, 30});
-    Root->AddChildToCanvas(std::move(Edit));
-    Root->Frame();
-    Root->GetFocus().RequestFocus(EditPtr);
+    Edit->setBounds({50, 50, 200, 30});
+    Root->addChildToCanvas(std::move(Edit));
+    Root->frame();
+    Root->focus().requestFocus(EditPtr);
 
-    Root->ProcessKeyEvent(KeyDown(EKey::Tab));
+    Root->ProcessKeyEvent(keydown(EKey::Tab));
     CAELUM_CHECK(EditPtr->GotTabInKey);            // 处理器先声明吃掉 Tab
 }
 
 CAELUM_TEST(P1TabNavigatesWhenHandlerDeclines)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Edit = std::make_unique<EatTabInput>();
     Edit->EatTab = false;
     EatTabInput* EditPtr = Edit.get();
-    Edit->SetBounds({0, 0, 200, 30});
-    Root->AddChildToCanvas(std::move(Edit));
+    Edit->setBounds({0, 0, 200, 30});
+    Root->addChildToCanvas(std::move(Edit));
     auto Box = std::make_unique<SolidBox>();
     Box->Desired = {100, 40};
-    Box->SetFocusable(true);
+    Box->setFocusable(true);
     SolidBox& BoxRef = *Box;
-    Attach(*Root, std::move(Box));
-    Root->Frame();
-    Root->GetFocus().RequestFocus(EditPtr);
+    attach(*Root, std::move(Box));
+    Root->frame();
+    Root->focus().requestFocus(EditPtr);
 
-    Root->ProcessKeyEvent(KeyDown(EKey::Tab));
+    Root->ProcessKeyEvent(keydown(EKey::Tab));
     CAELUM_CHECK_FALSE(EditPtr->GotTabInKey);
-    CAELUM_CHECK(Root->GetFocus().GetFocused() == &BoxRef);   // 焦点导航生效
+    CAELUM_CHECK(Root->focus().focused() == &BoxRef);   // 焦点导航生效
 }
 
 CAELUM_TEST(P2HitCacheHitsForOffsetWidgets)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Box = std::make_unique<SolidBox>();
     Box->Desired = {80, 40};
     SolidBox& Ref = *Box;
-    static_cast<CanvasPanel&>(*Root).AddChildToCanvas(std::move(Box));
-    Ref.SetBounds({100, 50, 80, 40});
-    Root->Frame();
+    static_cast<CanvasPanel&>(*Root).addChildToCanvas(std::move(Box));
+    Ref.setBounds({100, 50, 80, 40});
+    Root->frame();
 
-    Root->ProcessPointerEvent(Move(140, 70));
-    CAELUM_CHECK_EQ(Root->GetDispatcher().GetFullHitTestCount(), 1u);
-    Root->ProcessPointerEvent(Move(141, 71));                  // 同控件内移动 → 缓存命中
-    CAELUM_CHECK_EQ(Root->GetDispatcher().GetFullHitTestCount(), 1u);
-    Root->ProcessPointerEvent(Move(300, 300));                 // 移出 → 缓存失效全树遍历
-    CAELUM_CHECK_EQ(Root->GetDispatcher().GetFullHitTestCount(), 2u);
+    Root->processPointerEvent(move(140, 70));
+    CAELUM_CHECK_EQ(Root->dispatcher().fullHitTestCount(), 1u);
+    Root->processPointerEvent(move(141, 71));                  // 同控件内移动 → 缓存命中
+    CAELUM_CHECK_EQ(Root->dispatcher().fullHitTestCount(), 1u);
+    Root->processPointerEvent(move(300, 300));                 // 移出 → 缓存失效全树遍历
+    CAELUM_CHECK_EQ(Root->dispatcher().fullHitTestCount(), 2u);
 }
 
 CAELUM_TEST(P2PartialRepaintSkipsCleanSibling)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto A = std::make_unique<SolidBox>();
     A->Desired = {50, 50};
     A->Tint = {1, 0, 0, 1};
     SolidBox& ARef = *A;
-    Attach(*Root, std::move(A));
-    auto B = std::make_unique<CountingPaintBox>();
+    attach(*Root, std::move(A));
+    auto B = std::make_unique<CountingpaintBox>();
     B->Desired = {50, 50};
-    CountingPaintBox& BRef = *B;
-    Attach(*Root, std::move(B));
-    Root->Frame();
-    CAELUM_CHECK_EQ(BRef.PaintCalls, 1);
+    CountingpaintBox& BRef = *B;
+    attach(*Root, std::move(B));
+    Root->frame();
+    CAELUM_CHECK_EQ(BRef.paintCalls, 1);
 
-    ARef.SetOpacity(0.5f);                     // 只脏 A
-    Root->Frame();
-    CAELUM_CHECK_EQ(BRef.PaintCalls, 1);       // B 干净 → 缓存重发射, 不重绘
-    CAELUM_CHECK_FALSE(Root->GetDrawList().Batches.empty());
-    Root->GetDrawList().Validate();
+    ARef.setOpacity(0.5f);                     // 只脏 A
+    Root->frame();
+    CAELUM_CHECK_EQ(BRef.paintCalls, 1);       // B 干净 → 缓存重发射, 不重绘
+    CAELUM_CHECK_FALSE(Root->drawList().Batches.empty());
+    Root->drawList().validate();
 }
 
 CAELUM_TEST(P2PartialRepaintReemitsWithAncestorTransform)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Panel = std::make_unique<CanvasPanel>();
     CanvasPanel& PanelRef = *Panel;
-    Panel->SetBounds({0, 0, 200, 200});
-    auto Box = std::make_unique<CountingPaintBox>();
+    Panel->setBounds({0, 0, 200, 200});
+    auto Box = std::make_unique<CountingpaintBox>();
     Box->Desired = {20, 10};
-    CountingPaintBox& BoxRef = *Box;
-    AddAuto(PanelRef, std::move(Box));
-    Attach(*Root, std::move(Panel));
-    Root->Frame();
-    const int Paints = BoxRef.PaintCalls;
+    CountingpaintBox& BoxRef = *Box;
+    addAuto(PanelRef, std::move(Box));
+    attach(*Root, std::move(Panel));
+    Root->frame();
+    const int paints = BoxRef.paintCalls;
 
     // 移动面板(祖先变换变化): 子级缓存不应失效, 且顶点按新变换重发射.
-    CanvasSlot& Slot = static_cast<CanvasSlot&>(*Root->GetSlotForChild(PanelRef));
-    Slot.SetPosition({100, 0});
-    Root->Frame();
-    CAELUM_CHECK_EQ(BoxRef.PaintCalls, Paints);            // 未重绘
+    CanvasSlot& Slot = static_cast<CanvasSlot&>(*Root->slotForChild(PanelRef));
+    Slot.setPosition({100, 0});
+    Root->frame();
+    CAELUM_CHECK_EQ(BoxRef.paintCalls, paints);            // 未重绘
     float MaxX = 0;
-    for (auto const& V : Root->GetDrawList().Vertices)
+    for (auto const& V : Root->drawList().Vertices)
     {
-        MaxX = MaxX > V.Position.X ? MaxX : V.Position.X;
+        MaxX = MaxX > V.Position.x() ? MaxX : V.Position.x();
     }
     CAELUM_CHECK(MaxX >= 120 - 1e-3f);                     // 顶点已按新位置发射
 }
 
-CAELUM_TEST(P2FindByIdNestedContent)
+CAELUM_TEST(P2findByIdNestedContent)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Outer = std::make_unique<DeepContent>();
     DeepContent& OuterRef = *Outer;
     auto Inner = std::make_unique<DeepContent>();
     auto Box = std::make_unique<SolidBox>();
-    Box->SetId(Intern("deep-box"));
+    Box->setId(intern("deep-box"));
     SolidBox& BoxRef = *Box;
-    Inner->SetChild(std::move(Box));
-    OuterRef.SetChild(std::move(Inner));
-    Attach(*Root, std::move(Outer));
-    CAELUM_CHECK(Root->FindById(Intern("deep-box")) == &BoxRef);
+    Inner->setChild(std::move(Box));
+    OuterRef.setChild(std::move(Inner));
+    attach(*Root, std::move(Outer));
+    CAELUM_CHECK(Root->findById(intern("deep-box")) == &BoxRef);
 }
 
-CAELUM_TEST(P2DelegateReentrantSubscribeSafe)
+CAELUM_TEST(P2DelegateReentrantsubscribeSafe)
 {
     Delegate<void()> D;
     int First = 0, Second = 0;
-    D.Subscribe([&]() {
+    D.subscribe([&]() {
         ++First;
-        D.Subscribe([&]() { ++Second; });   // 广播期间订阅 → 待发队列
+        D.subscribe([&]() { ++Second; });   // 广播期间订阅 → 待发队列
     });
     D();
     CAELUM_CHECK_EQ(First, 1);
@@ -298,50 +298,50 @@ CAELUM_TEST(P2SubscriptionOutlivesOwner)
     Subscription<void()> S;
     {
         Delegate<void()> D;
-        S = Subscription<void()>(D, D.Subscribe([]() {}));
+        S = Subscription<void()>(D, D.subscribe([]() {}));
     }
-    S.Reset();   // owner 已析构: 存活标志过期, 不再触碰 → 无崩溃
-    CAELUM_CHECK_FALSE(S.Valid());
+    S.reset();   // owner 已析构: 存活标志过期, 不再触碰 → 无崩溃
+    CAELUM_CHECK_FALSE(S.isValid());
 }
 
 CAELUM_TEST(P3FocusStateVisibleInCallback)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Probe = std::make_unique<FocusProbe>();
     FocusProbe& Ref = *Probe;
-    Attach(*Root, std::move(Probe));
-    Root->Frame();
-    Root->GetFocus().RequestFocus(&Ref);
-    CAELUM_CHECK(Ref.SawFocused);   // OnFocusGained 内 IsFocused() == true
+    attach(*Root, std::move(Probe));
+    Root->frame();
+    Root->focus().requestFocus(&Ref);
+    CAELUM_CHECK(Ref.SawFocused);   // onFocusGained 内 isFocused() == true
 }
 
-CAELUM_TEST(P3SetPivotInvalidates)
+CAELUM_TEST(P3setPivotinvalidates)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Box = std::make_unique<SolidBox>();
     Box->Desired = {50, 30};
     SolidBox& Ref = *Box;
-    Attach(*Root, std::move(Box));
-    Root->Frame();
-    CAELUM_CHECK_FALSE(Root->IsInvalidated(EInvalidationReason::Paint));
+    attach(*Root, std::move(Box));
+    Root->frame();
+    CAELUM_CHECK_FALSE(Root->isinvalidated(EInvalidationReason::Paint));
 
-    Ref.SetPivot({0.5f, 0.5f});
-    CAELUM_CHECK(Root->IsInvalidated(EInvalidationReason::Paint));
-    CAELUM_CHECK(Root->Frame());
+    Ref.setPivot({0.5f, 0.5f});
+    CAELUM_CHECK(Root->isinvalidated(EInvalidationReason::Paint));
+    CAELUM_CHECK(Root->frame());
 }
 
 CAELUM_TEST(P3HoverEventCarriesSequence)
 {
-    auto Root = MakeRoot();
+    auto Root = makeRoot();
     auto Probe = std::make_unique<HoverSeqProbe>();
     HoverSeqProbe& Ref = *Probe;
     Probe->Desired = {50, 30};
-    Attach(*Root, std::move(Probe));
-    Root->Frame();
+    attach(*Root, std::move(Probe));
+    Root->frame();
 
-    UiPointerEvent E = Move(10, 10);
+    UiPointerEvent E = move(10, 10);
     E.Sequence = 42;
-    Root->ProcessPointerEvent(E);
+    Root->processPointerEvent(E);
     CAELUM_CHECK(Ref.GotEnter);
     CAELUM_CHECK_EQ(Ref.EnterSeq, 42u);   // 悬停合成事件透传 Sequence(§5.8)
 }

@@ -31,11 +31,11 @@ public:
      * @return 绑定组; 设备创建失败返回 nullptr。
      */
     [[nodiscard]] std::shared_ptr<rhi::RBindGroup> bind(MaterialLibrary& Library,
-                                                        MaterialInstanceHandle H);
+                                                        MaterialInstanceHandle InstanceHandle);
 
     /** @brief 按模板清单取(或创建)绑定布局(set0 = 实例 UBO)。 */
     [[nodiscard]] std::shared_ptr<rhi::RBindGroupLayout> layout(MaterialLibrary& Library,
-                                                                MaterialTemplateHandle T);
+                                                                MaterialTemplateHandle TemplateHandle);
 
     /** @brief 设备失效: 清空全部布局/绑定组/UBO 缓存。 */
     void invalidateDeviceResources() noexcept;

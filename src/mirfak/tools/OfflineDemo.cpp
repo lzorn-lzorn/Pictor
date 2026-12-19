@@ -82,18 +82,18 @@ bool RunDemo(std::string const& OutputPath)
 
     // ④ UI 覆盖层(立即模式): 面板 + 滑条 + 进度条
     ui::ImmediateContext UI;
-    UI.Begin(static_cast<float>(Settings.Width), static_cast<float>(Settings.Height), {});
+    UI.begin(static_cast<float>(Settings.Width), static_cast<float>(Settings.Height), {});
     {
         bool Open = true;
-        if (UI.BeginWindow("Mirfak Offline", { 20.0f, 20.0f, 240.0f, 130.0f }, &Open)) {
+        if (UI.beginWindow("Mirfak Offline", { 20.0f, 20.0f, 240.0f, 130.0f }, &Open)) {
             float Speed = 1.0f;
-            UI.Slider({ 12.0f, 40.0f, 216.0f, 24.0f }, &Speed, 0.0f, 5.0f);
-            UI.ProgressBar({ 12.0f, 78.0f, 216.0f, 14.0f }, 0.6f);
+            UI.slider({ 12.0f, 40.0f, 216.0f, 24.0f }, &Speed, 0.0f, 5.0f);
+            UI.progressBar({ 12.0f, 78.0f, 216.0f, 14.0f }, 0.6f);
         }
-        UI.EndWindow();
+        UI.endWindow();
     }
-    UI.End();
-    ui::UIDrawList const& UiList = UI.DrawList();
+    UI.end();
+    ui::UIDrawList const& UiList = UI.drawList();
     // ⑤ 渲染两帧(第二帧验证计划缓存与执行器复用); 调试线随交换包提交
     scene::SceneSubmission Submission = scene::SceneSubmission::fromScene(Scene);
     Submission.DebugLines = Debug;

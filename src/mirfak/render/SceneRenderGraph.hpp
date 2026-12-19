@@ -63,10 +63,10 @@ public:
      * @param Ui 可选 UI 绘制列表(空则跳过 UI Pass)
      * @param ReuseUiBuffers 保留模式提示(Changed=false 时复用缓冲)
      */
-    void build(rdg::RDG& G, FrameView const& View,
+    void build(rdg::RDG& Graph, FrameView const& View,
                scene::RenderScene const& Scene,
-               scene::DebugDrawList const* Debug,
-               ui::UIDrawList const* Ui, bool ReuseUiBuffers);
+               scene::DebugDrawList const* DebugLines,
+               ui::UIDrawList const* UiDrawList, bool ReuseUiBuffers);
 
     /** @brief 设备失效: 清空管线缓存(着色器/网格/材质经 RenderBackend)。 */
     void invalidateDeviceResources() noexcept;

@@ -66,7 +66,7 @@ struct OfflineSession::Impl
     std::shared_ptr<rhi::RImage> Image;                     // Target | TransferSrc, GPUOnly
     std::shared_ptr<rhi::RImageView> View;
     std::shared_ptr<rhi::RBuffer> Readback;                 // GPUToCPU, W*H*bpp
-    std::shared_ptr<rhi::RCommandList> Cmd;
+    std::shared_ptr<rhi::RCommandList> CommandList;
     std::shared_ptr<rhi::RFence> Fence;
 
     // ---- 帧数据 ----
@@ -171,9 +171,9 @@ bool OfflineSession::initialize(OfflineSettings const& Settings)
         }
 
         // 5) 命令列表 + fence(未决)
-        Impl->Cmd   = Impl->Device->createCommandList();
+        Impl->CommandList   = Impl->Device->createCommandList();
         Impl->Fence = Impl->Device->createFence(false);
-        if (!Impl->Cmd || !Impl->Fence) {
+        if (!Impl->CommandList || !Impl->Fence) {
             throw std::runtime_error("命令列表/fence 创建失败");
         }
 
@@ -192,7 +192,7 @@ bool OfflineSession::initialize(OfflineSettings const& Settings)
 }
 
 bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
-                                 ui::UIDrawList const* Ui,
+                                 ui::UIDrawList const* UiDrawList,
                                  uint64_t FrameIndex)
 {
     if (!Impl->Initialized) {
@@ -206,8 +206,8 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         scene::SceneSubmission Copy = Submission;
         Impl->Scene.apply(std::move(Copy));
 
-        Impl->Cmd->reset();
-        Impl->Cmd->begin();
+        Impl->CommandList->reset();
+        Impl->CommandList->begin();
 
         render::FrameView View;
         View.Width          = Impl->Settings.Width;
@@ -225,9 +225,9 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         // 构图 + 编译 + 执行(计划按构图哈希缓存)
         rdg::RDG G("offline");
         G.setDefaultSize(View.Width, View.Height);
-        Impl->Graph->build(G, View, Impl->Scene, nullptr, Ui, false);
+        Impl->Graph->build(G, View, Impl->Scene, nullptr, UiDrawList, false);
         rdg::RdgPlan const Plan = G.compile(Impl->PlanCache);
-        Impl->Executor->execute(Plan, *Impl->Cmd, Impl->ExecCtx);
+        Impl->Executor->execute(Plan, *Impl->CommandList, Impl->ExecCtx);
 
         // 渲染完成: 颜色附件 → 拷贝源 → 拷入读回缓冲
         rhi::ImageBarrier const ToCopySrc{
@@ -238,7 +238,7 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
             std::nullopt,
             std::nullopt,
         };
-        Impl->Cmd->imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopySrc, 1));
+        Impl->CommandList->imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopySrc, 1));
         rhi::BufferImageCopyRegion Region;
         Region.BufferOffset      = 0;
         Region.BufferRowLength   = 0; // 紧密排列
@@ -246,14 +246,14 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         Region.Image             = {rhi::EImageAspect::Color, 0, 1, 0, 1};
         Region.ImageOffset       = {0, 0, 0};
         Region.ImageExtent       = {View.Width, View.Height, 1};
-        Impl->Cmd->copyImageToBuffer(Impl->Image, Impl->Readback,
+        Impl->CommandList->copyImageToBuffer(Impl->Image, Impl->Readback,
                                      std::span<rhi::BufferImageCopyRegion const>(&Region, 1));
         // 图像保持在 CopySrc 布局(推荐做法): 下帧 RDG 首屏障
         // Undefined→ColorAttachment 丢弃内容并转回布局, 无需这里手工回转。
 
-        Impl->Cmd->end();
+        Impl->CommandList->end();
 
-        std::shared_ptr<rhi::RCommandList> const Lists[1]{Impl->Cmd};
+        std::shared_ptr<rhi::RCommandList> const Lists[1]{Impl->CommandList};
         rhi::QueueSubmitDescriptor Submit;
         Submit.CommandLists = Lists;
         Submit.Fence        = Impl->Fence;
@@ -263,14 +263,14 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
     } catch (std::exception const& Error) {
         std::fprintf(stderr, "OfflineSession::renderFrame 失败: %s\n", Error.what());
         try {
-            Impl->Cmd->reset();
+            Impl->CommandList->reset();
         } catch (...) {
         }
         return false;
     } catch (...) {
         std::fprintf(stderr, "OfflineSession::renderFrame 失败: 未知异常\n");
         try {
-            Impl->Cmd->reset();
+            Impl->CommandList->reset();
         } catch (...) {
         }
         return false;
@@ -333,7 +333,7 @@ void OfflineSession::shutdown() noexcept
     Impl->View.reset();
     Impl->Image.reset();
     Impl->Readback.reset();
-    Impl->Cmd.reset();
+    Impl->CommandList.reset();
     Impl->Fence.reset();
     Impl->Queue.reset();
     Impl->Device.reset();

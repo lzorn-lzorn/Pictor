@@ -16,10 +16,10 @@ namespace caelum::ui {
 
 struct WidgetDestroyQueue
 {
-    std::atomic<std::uint32_t> DispatchingDepth{0};
+    std::atomic<uint32_t> DispatchingDepth{0};
     std::vector<std::unique_ptr<Widget>> Pending;
 
-    [[nodiscard]] bool IsDispatching() const noexcept
+    [[nodiscard]] bool isDispatching() const noexcept
     {
         return DispatchingDepth.load(std::memory_order_relaxed) != 0;
     }

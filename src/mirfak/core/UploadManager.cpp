@@ -102,7 +102,7 @@ void UploadManager::ensureCapacity(Slot& In, uint64_t Required) noexcept
     }
 }
 
-void UploadManager::copyToBuffer(rhi::RCommandList& Cmd, UploadRegion const& Region,
+void UploadManager::copyToBuffer(rhi::RCommandList& CommandList, UploadRegion const& Region,
                                  std::shared_ptr<rhi::RBuffer> const& Dst, uint64_t DstOffset) const
 {
     if (!Region.Buffer || !Dst || Region.Size == 0) {
@@ -113,10 +113,10 @@ void UploadManager::copyToBuffer(rhi::RCommandList& Cmd, UploadRegion const& Reg
     Copy.DestinationOffset = DstOffset;
     Copy.Size = Region.Size;
     std::array<rhi::BufferCopyRegion, 1> const Regions{Copy};
-    Cmd.copyBuffer(Region.Buffer, Dst, Regions);
+    CommandList.copyBuffer(Region.Buffer, Dst, Regions);
 }
 
-void UploadManager::copyToImage(rhi::RCommandList& Cmd, UploadRegion const& Region,
+void UploadManager::copyToImage(rhi::RCommandList& CommandList, UploadRegion const& Region,
                                 std::shared_ptr<rhi::RImage> const& Dst,
                                 uint32_t Width, uint32_t Height,
                                 uint32_t MipLevel, uint32_t BaseLayer) const
@@ -133,7 +133,7 @@ void UploadManager::copyToImage(rhi::RCommandList& Cmd, UploadRegion const& Regi
     Copy.ImageOffset = rhi::ImageOffset3D{0, 0, 0};
     Copy.ImageExtent = rhi::ImageExtent3D{Width, Height, 1};
     std::array<rhi::BufferImageCopyRegion, 1> const Regions{Copy};
-    Cmd.copyBufferToImage(Region.Buffer, Dst, Regions);
+    CommandList.copyBufferToImage(Region.Buffer, Dst, Regions);
 }
 
 void UploadManager::clear() noexcept

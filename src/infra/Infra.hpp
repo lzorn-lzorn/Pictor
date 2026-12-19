@@ -44,6 +44,10 @@
 #include <infra/functions/HandlePool.hpp>
 #include <infra/functions/FileWriter.hpp>
 
+// ============================ asset: 资产 ===================================
+// 全引擎通用资源定位器(后续: 纹理/资产实例管理).
+#include <infra/asset/Url.hpp>
+
 // ============================ memory: 内存 =================================
 
 #include <infra/memory/MemoryAllocator.hpp>

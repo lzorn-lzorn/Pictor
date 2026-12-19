@@ -5,7 +5,7 @@
 // 分层职责(见 RDG.hpp 顶部注释):
 //   声明期  RDG::create*/read/write/add*Pass     只记录描述, 不碰设备
 //   编译期  RDG::compile(RdgCache)               纯 CPU 图算法 → RdgPlan
-//   执行期  RdgExecutor::execute(Plan, Cmd, Out) 别名分配 + 屏障插入 + 回调
+//   执行期  RdgExecutor::execute(Plan, CommandList, Out) 别名分配 + 屏障插入 + 回调
 //
 // 编译期图算法流水线:
 //   1. FNV-1a 64 位构图哈希(缓存键; 命中直接返回缓存计划)
@@ -930,7 +930,7 @@ RdgExecutor::RdgExecutor(rhi::RDevice& Device)
 
 RdgExecutor::~RdgExecutor() = default;
 
-void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& Cmd, ExecContext& Out)
+void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, ExecContext& Out)
 {
     auto& S = *Impl;
 
@@ -1126,7 +1126,7 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& Cmd, ExecConte
         }
         // Rhi.hpp 未提供独立 bufferBarriers 入口, 统一经 barriers({}, Buffers, Images)
         if (!BufferBarriers.empty() || !ImageBarriers.empty())
-            Cmd.barriers({}, BufferBarriers, ImageBarriers);
+            CommandList.barriers({}, BufferBarriers, ImageBarriers);
 
         // 4. 执行本 pass
         switch (P.Kind)
@@ -1199,23 +1199,23 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& Cmd, ExecConte
                 Info.Colors        = std::span<rhi::ColorAttachmentInfo const>(ColorInfos);
                 Info.DepthStencil  = DepthInfo ? &*DepthInfo : nullptr;
 
-                Cmd.beginRendering(Info);
+                CommandList.beginRendering(Info);
                 rhi::Viewport Viewport{0.0f, 0.0f, static_cast<float>(W),
                                        static_cast<float>(H), 0.0f, 1.0f};
-                Cmd.setViewports(std::span<rhi::Viewport const>(&Viewport, 1));
+                CommandList.setViewports(std::span<rhi::Viewport const>(&Viewport, 1));
                 rhi::RenderArea Scissor{0, 0, W, H};
-                Cmd.setScissors(std::span<rhi::RenderArea const>(&Scissor, 1));
+                CommandList.setScissors(std::span<rhi::RenderArea const>(&Scissor, 1));
 
-                PassContext Context{Cmd, W, H, this};
+                PassContext Context{CommandList, W, H, this};
                 if (P.Exec)
                     P.Exec(Context);
-                Cmd.endRendering();
+                CommandList.endRendering();
                 break;
             }
             default:
             {
                 // Compute / Copy: 渲染尺寸为图默认
-                PassContext Context{Cmd, Plan.RenderWidth, Plan.RenderHeight, this};
+                PassContext Context{CommandList, Plan.RenderWidth, Plan.RenderHeight, this};
                 if (P.Exec)
                     P.Exec(Context);
                 break;

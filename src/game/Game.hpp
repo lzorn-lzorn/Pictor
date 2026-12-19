@@ -26,6 +26,13 @@
 #include <cstdint>
 #include <memory>
 
+namespace caelum::ui {
+class UiRoot;
+class Widget;
+class ImageWidget;
+class TextWidget;
+} // namespace caelum::ui
+
 namespace pictor {
 
 /** @brief 引擎外壳注入的每帧输入快照(平台无关, 由 Game 映射到 UI 输入)。 */
@@ -62,9 +69,27 @@ public:
      */
     void shutdown() noexcept;
 
+    /**
+     * @brief 挂接 caelum UiRoot 与保留模式绘制列表(GameModule 跨模块接线注入;
+     * ui 缺失时保持 nullptr, 回落到立即模式 UI)
+     */
+    void setUiRoot(caelum::ui::UiRoot* Root, mirfak::ui::UIDrawList* RetainedList) noexcept;
+
 private:
     void update(float DeltaSeconds);
     [[nodiscard]] mirfak::ui::UISubmission buildUI(GameInput const& Input);
+    // caelum 保留模式 UI: JSON 建树 + 事件接线 + 能力演示状态(渲染提交待
+    // M2b 适配器, 立即模式窗口为当前可见预览)
+    void loadUi();
+    void shutdownUi() noexcept;
+    void updateUi(float DeltaSeconds);
+    void syncUiState();
+    void appendImmediateUi(mirfak::ui::UIDrawList& Merged, GameInput const& Input);
+    void cycleFillMode();
+    void togglePanelVisibility();
+    void toggleRotate();
+    void cycleBadgePreset();
+    void cycleOpacity();
 
     // ---- 场景数据(Game 拥有; 渲染器只消费) ----
     mirfak::scene::Scene Scene;
@@ -73,6 +98,24 @@ private:
     mirfak::scene::MeshHandle PlaneMesh;
     mirfak::scene::DebugDrawList Debug;
     mirfak::ui::ImmediateContext UI;
+
+    // ---- caelum 保留模式 UI ----
+    caelum::ui::UiRoot* UiRootPtr{nullptr};
+    mirfak::ui::UIDrawList* RetainedList{nullptr};   // caelum→mirfak 平移后的本帧列表
+    bool UiReady{false};                             // 保留模式树是否已挂接(树所有权归 UiRoot)
+    std::unique_ptr<caelum::ui::Widget> UiTree;   // 树所有权(挂接在 UiRoot 下)
+    // 接线期缓存的控件指针(树存活期内有效; 能力演示状态驱动)
+    caelum::ui::Widget* CapPanel{nullptr};
+    caelum::ui::Widget* BadgeWidget{nullptr};
+    caelum::ui::ImageWidget* Icon{nullptr};
+    caelum::ui::TextWidget* StateText{nullptr};
+    // 能力演示状态
+    int FillModeIndex{0};          // stretch → repeat → center
+    int VisibilityIndex{0};        // visible → hidden → collapsed
+    int BadgePresetIndex{0};       // center → bottomRight → topLeft
+    int OpacityIndex{0};           // 1.0 → 0.35 → 0.7
+    bool RotateEnabled{false};
+    float BadgeAngle{0.0f};
 
     // ---- 演示状态 ----
     float SpinAngle{0.0f};

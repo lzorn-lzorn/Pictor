@@ -7,32 +7,32 @@
 
 namespace caelum {
 
-StringId InternTable::Intern(std::string_view Text)
+StringId InternTable::intern(std::string_view Text)
 {
     if (auto It = Lookup.find(std::string(Text)); It != Lookup.end())
     {
-        return StringId((static_cast<std::uint32_t>(Generation) << 24) | It->second);
+        return StringId((static_cast<uint32_t>(Generation) << 24) | It->second);
     }
     if (Strings.size() >= 0x00FFFFFFu)
     {
-        ThrowLogicError("InternTable slot exhausted");
+        throwLogicError("InternTable slot exhausted");
     }
-    const std::uint32_t Slot = static_cast<std::uint32_t>(Strings.size());
+    const uint32_t Slot = static_cast<uint32_t>(Strings.size());
     Strings.emplace_back(Text);
     Lookup.emplace(Strings.back(), Slot);   // 拥有键: 扩容安全
-    return StringId((static_cast<std::uint32_t>(Generation) << 24) | Slot);
+    return StringId((static_cast<uint32_t>(Generation) << 24) | Slot);
 }
 
-std::string_view InternTable::Resolve(StringId Id) const noexcept
+std::string_view InternTable::resolve(StringId Id) const noexcept
 {
-    if (!Id.Valid() || Id.Generation() != Generation || Id.Slot() >= Strings.size())
+    if (!Id.isValid() || Id.generation() != Generation || Id.slot() >= Strings.size())
     {
         return {};
     }
-    return Strings[Id.Slot()];
+    return Strings[Id.slot()];
 }
 
-void InternTable::Clear() noexcept
+void InternTable::clear() noexcept
 {
     Strings.clear();
     Lookup.clear();
@@ -51,14 +51,14 @@ InternTable& GlobalTable()
 }
 } // namespace
 
-StringId Intern(std::string_view Text)
+StringId intern(std::string_view Text)
 {
-    return GlobalTable().Intern(Text);
+    return GlobalTable().intern(Text);
 }
 
-std::string_view Resolve(StringId Id) noexcept
+std::string_view resolve(StringId Id) noexcept
 {
-    return GlobalTable().Resolve(Id);
+    return GlobalTable().resolve(Id);
 }
 
 } // namespace caelum

@@ -14,143 +14,143 @@ CanvasSlot::CanvasSlot(Widget& Parent, std::unique_ptr<Widget> Child)
 {
 }
 
-Layout CanvasSlot::Layout_() const noexcept
+Layout CanvasSlot::currentLayout() const noexcept
 {
-    return GetLayout();
+    return layout();
 }
 
-void CanvasSlot::SetAnchors(Anchors const& Value)
+void CanvasSlot::setAnchors(Anchors const& Value)
 {
-    Layout L = Layout_();
+    Layout L = currentLayout();
     L.Anchor = Value;
-    SetLayout(L);
+    setLayout(L);
 }
 
-Anchors CanvasSlot::GetAnchors() const noexcept
+Anchors CanvasSlot::anchors() const noexcept
 {
-    return Layout_().Anchor;
+    return currentLayout().Anchor;
 }
 
-void CanvasSlot::SetPosition(Vec2f Value)
+void CanvasSlot::setPosition(Vec2f Value)
 {
-    Layout L = Layout_();
+    Layout L = currentLayout();
     L.Position = Value;
-    SetLayout(L);
+    setLayout(L);
 }
 
-Vec2f CanvasSlot::GetPosition() const noexcept
+Vec2f CanvasSlot::position() const noexcept
 {
-    return Layout_().Position;
+    return currentLayout().Position;
 }
 
-void CanvasSlot::SetSize(Vec2f Value)
+void CanvasSlot::setSize(Vec2f Value)
 {
-    Layout L = Layout_();
+    Layout L = currentLayout();
     L.Size = Value;
-    SetLayout(L);
+    setLayout(L);
 }
 
-Vec2f CanvasSlot::GetSize() const noexcept
+Vec2f CanvasSlot::size() const noexcept
 {
-    return Layout_().Size;
+    return currentLayout().Size;
 }
 
-void CanvasSlot::SetAlignment(Vec2f Value)
+void CanvasSlot::setAlignment(Vec2f Value)
 {
-    Layout L = Layout_();
+    Layout L = currentLayout();
     L.Pivot = Value;
-    SetLayout(L);
+    setLayout(L);
 }
 
-Vec2f CanvasSlot::GetAlignment() const noexcept
+Vec2f CanvasSlot::alignment() const noexcept
 {
-    return Layout_().Pivot;
+    return currentLayout().Pivot;
 }
 
-void CanvasSlot::SetOffsets(Vec2f StartMargin, Vec2f EndMargin)
+void CanvasSlot::setOffsets(Vec2f StartMargin, Vec2f EndMargin)
 {
-    Layout L = Layout_();
+    Layout L = currentLayout();
     L.StartMargin = StartMargin;
     L.EndMargin = EndMargin;
-    SetLayout(L);
+    setLayout(L);
 }
 
-void CanvasSlot::SetRotation(float Value)
+void CanvasSlot::setRotation(float Value)
 {
-    Layout L = Layout_();
+    Layout L = currentLayout();
     L.Rotation = Value;
-    SetLayout(L);
+    setLayout(L);
 }
 
-float CanvasSlot::GetRotation() const noexcept
+float CanvasSlot::rotation() const noexcept
 {
-    return Layout_().Rotation;
+    return currentLayout().Rotation;
 }
 
-void CanvasSlot::SetZOrder(int Value) noexcept
+void CanvasSlot::setZOrder(int32_t Value) noexcept
 {
-    if (ZOrder_ == Value)
+    if (ZOrder == Value)
     {
         return;
     }
-    ZOrder_ = Value;
+    ZOrder = Value;
     // Z 序属于父面板的 ChildOrder: 绘制与命中索引缓存随之重建(B1, 参考已内置).
-    GetParent()->Invalidate(EInvalidationReason::ChildOrder);
+    parent()->invalidate(EInvalidationReason::ChildOrder);
 }
 
-int CanvasSlot::GetZOrder() const noexcept
+int CanvasSlot::zOrder() const noexcept
 {
-    return ZOrder_;
+    return ZOrder;
 }
 
-std::unique_ptr<PanelSlot> CanvasPanel::CreateSlot(std::unique_ptr<Widget> Child)
+std::unique_ptr<PanelSlot> CanvasPanel::createSlot(std::unique_ptr<Widget> Child)
 {
     return std::make_unique<CanvasSlot>(*this, std::move(Child));
 }
 
-CanvasSlot& CanvasPanel::AddChildToCanvas(std::unique_ptr<Widget> Child)
+CanvasSlot& CanvasPanel::addChildToCanvas(std::unique_ptr<Widget> Child)
 {
-    // AddSlot 经由 CreateSlot 创建 CanvasSlot, 这里安全下转.
-    return static_cast<CanvasSlot&>(AddSlot(std::move(Child)));
+    // addSlot 经由 createSlot 创建 CanvasSlot, 这里安全下转.
+    return static_cast<CanvasSlot&>(addSlot(std::move(Child)));
 }
 
 #ifndef NDEBUG
-void CanvasPanel::SetEnablePaintBorder(bool Value) noexcept
+void CanvasPanel::setEnablepaintBorder(bool Value) noexcept
 {
-    EnablePaintBorder_ = Value;
-    Invalidate(EInvalidationReason::Paint);
+    EnablePaintBorder = Value;
+    invalidate(EInvalidationReason::Paint);
 }
 
-void CanvasPanel::SetEnablePaintDashedBorder(bool Value) noexcept
+void CanvasPanel::setEnablepaintDashedBorder(bool Value) noexcept
 {
-    EnablePaintDashedBorder_ = Value;
-    Invalidate(EInvalidationReason::Paint);
+    EnablePaintDashedBorder = Value;
+    invalidate(EInvalidationReason::Paint);
 }
 
-void CanvasPanel::SetBorderColor(Color Value)
+void CanvasPanel::setBorderColor(Color Value)
 {
-    if (!std::isfinite(Value.R) || !std::isfinite(Value.G) ||
-        !std::isfinite(Value.B) || !std::isfinite(Value.A))
+    if (!std::isfinite(Value.r()) || !std::isfinite(Value.g()) ||
+        !std::isfinite(Value.b()) || !std::isfinite(Value.a()))
     {
-        ThrowInvalidArgument("Border color must be finite");
+        throwInvalidArgument("Border color must be finite");
     }
-    BorderColor_ = Value;
-    Invalidate(EInvalidationReason::Paint);
+    BorderColor = Value;
+    invalidate(EInvalidationReason::Paint);
 }
 
-void CanvasPanel::SetBorderThickness(float Value)
+void CanvasPanel::setBorderThickness(float Value)
 {
     if (!std::isfinite(Value) || Value <= 0)
     {
-        ThrowInvalidArgument("Border thickness must be positive and finite");
+        throwInvalidArgument("Border thickness must be positive and finite");
     }
-    BorderThickness_ = Value;
-    Invalidate(EInvalidationReason::Paint);
+    BorderThickness = Value;
+    invalidate(EInvalidationReason::Paint);
 }
 
 namespace {
 // 沿矩形四边分段描画虚线(评审 P3: 原实现虚线分支与实线相同).
-void PaintDashedBorder(PaintContext& Context, Rect Bounds, Color Tint, float Thickness)
+void paintDashedBorder(PaintContext& Context, Rect Bounds, Color Tint, float Thickness)
 {
     constexpr float Dash = 4.0f;
     constexpr float Gap = 4.0f;
@@ -158,38 +158,38 @@ void PaintDashedBorder(PaintContext& Context, Rect Bounds, Color Tint, float Thi
     // 上边
     for (float X = 0; X < Bounds.W; X += Step)
     {
-        Context.DrawLine({X, 0}, {std::min(X + Dash, Bounds.W), 0}, Tint, Thickness);
+        Context.drawLine({X, 0}, {std::min(X + Dash, Bounds.W), 0}, Tint, Thickness);
     }
     // 下边
     for (float X = 0; X < Bounds.W; X += Step)
     {
-        Context.DrawLine({X, Bounds.H}, {std::min(X + Dash, Bounds.W), Bounds.H}, Tint, Thickness);
+        Context.drawLine({X, Bounds.H}, {std::min(X + Dash, Bounds.W), Bounds.H}, Tint, Thickness);
     }
     // 左边
     for (float Y = 0; Y < Bounds.H; Y += Step)
     {
-        Context.DrawLine({0, Y}, {0, std::min(Y + Dash, Bounds.H)}, Tint, Thickness);
+        Context.drawLine({0, Y}, {0, std::min(Y + Dash, Bounds.H)}, Tint, Thickness);
     }
     // 右边
     for (float Y = 0; Y < Bounds.H; Y += Step)
     {
-        Context.DrawLine({Bounds.W, Y}, {Bounds.W, std::min(Y + Dash, Bounds.H)}, Tint, Thickness);
+        Context.drawLine({Bounds.W, Y}, {Bounds.W, std::min(Y + Dash, Bounds.H)}, Tint, Thickness);
     }
 }
 } // namespace
 #endif
 
-void CanvasPanel::OnPaint(PaintContext& Context) const
+void CanvasPanel::onPaint(PaintContext& Context) const
 {
 #ifndef NDEBUG
-    Rect const Bounds = GetBounds();
-    if (EnablePaintBorder_)
+    Rect const Bounds = bounds();
+    if (EnablePaintBorder)
     {
-        Context.StrokeRect({0, 0, Bounds.W, Bounds.H}, BorderColor_, BorderThickness_);
+        Context.strokeRect({0, 0, Bounds.W, Bounds.H}, BorderColor, BorderThickness);
     }
-    else if (EnablePaintDashedBorder_)
+    else if (EnablePaintDashedBorder)
     {
-        PaintDashedBorder(Context, {0, 0, Bounds.W, Bounds.H}, BorderColor_, BorderThickness_);
+        paintDashedBorder(Context, {0, 0, Bounds.W, Bounds.H}, BorderColor, BorderThickness);
     }
 #else
     (void)Context;

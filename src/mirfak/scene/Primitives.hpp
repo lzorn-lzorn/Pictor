@@ -13,16 +13,16 @@
 
 namespace pictor::mirfak::scene {
 
-struct VertexP3N3C4
+struct VertexPositionNormalColor
 {
-    float PX, PY, PZ;
-    float NX, NY, NZ;
-    float R, G, B, A;
+    float PositionX{0}, PositionY{0}, PositionZ{0};
+    float NormalX{0}, NormalY{0}, NormalZ{0};
+    float R{1}, G{1}, B{1}, A{1};
 };
 
 struct PrimitiveMesh
 {
-    std::vector<VertexP3N3C4> Vertices;
+    std::vector<VertexPositionNormalColor> Vertices;
     std::vector<uint32_t> Indices;
     infra::AABB Bounds{};
 

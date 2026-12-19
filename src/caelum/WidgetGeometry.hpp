@@ -14,33 +14,33 @@ class WidgetGeometry
 public:
     WidgetGeometry() = delete;
 
-    // 轴心在父坐标系的落点 = parentOrigin + anchor * parentSize + position.
-    static Vec2f AnchorPoint(Vec2f ParentOrigin, Vec2f ParentSize, Vec2f Anchor,
+    // 轴心在父坐标系的落点 = parentOrigin + anchor * parentsize + position.
+    static Vec2f anchorPoint(Vec2f ParentOrigin, Vec2f Parentsize, Vec2f Anchor,
                              Vec2f Position) noexcept;
 
-    // 未旋转矩形原点 = 轴心 - pivot * size.
-    static Vec2f OriginFromPivot(Vec2f PivotPoint, Vec2f PivotNormalized, Vec2f Size) noexcept;
+    // 未旋转矩形原点 = 轴心 - pivot * Size.
+    static Vec2f originFromPivot(Vec2f PivotPoint, Vec2f PivotNormalized, Vec2f Size) noexcept;
 
-    // 轴心 = 原点 + pivot * size.
-    static Vec2f PivotFromOrigin(Vec2f Origin, Vec2f PivotNormalized, Vec2f Size) noexcept;
+    // 轴心 = 原点 + pivot * Size.
+    static Vec2f pivotFromOrigin(Vec2f Origin, Vec2f PivotNormalized, Vec2f Size) noexcept;
 
-    static Transform Translation(Vec2f Offset) noexcept;
-    static Transform Rotation(float AngleRadians) noexcept;
+    static Transform translation(Vec2f Offset) noexcept;
+    static Transform rotation(float AngleRadians) noexcept;
 
-    // 局部 -> 父: T(origin) * T(pivot*size) * R * T(-pivot*size); 旋转绕轴心.
-    static Transform LocalToParent(Vec2f Origin, Vec2f PivotNormalized, Vec2f Size,
-                                   float Rotation) noexcept;
+    // 局部 -> 父: T(origin) * T(pivot*Size) * R * T(-pivot*Size); 旋转绕轴心.
+    static Transform localToParent(Vec2f Origin, Vec2f PivotNormalized, Vec2f Size,
+                                   float rotation) noexcept;
 
     // 渲染变换矩阵: T(bounds) * T(translation) * T(pivot) * R * S * T(-pivot).
-    // @note 命名为 ComputeRenderTransform 以避免与方法名遮蔽类型名 RenderTransform.
-    static Transform ComputeRenderTransform(Rect Bounds, RenderTransform const& RT) noexcept;
+    // @note 命名为 computeRenderTransform 以避免与方法名遮蔽类型名 RenderTransform.
+    static Transform computeRenderTransform(Rect Bounds, RenderTransform const& RT) noexcept;
 
-    // 父 -> 局部: LocalToParent 的逆.
-    static Transform ParentToLocal(Vec2f Origin, Vec2f PivotNormalized, Vec2f Size,
-                                   float Rotation) noexcept;
+    // 父 -> 局部: localToParent 的逆.
+    static Transform parentToLocal(Vec2f Origin, Vec2f PivotNormalized, Vec2f Size,
+                                   float rotation) noexcept;
 
     // 2x2 仿射矩阵求逆(仅可逆的旋转+缩放+平移; det 为零返回原矩阵, Debug 断言).
-    static Transform Invert(Transform const& Transform_) noexcept;
+    static Transform invert(Transform const& Transform) noexcept;
 };
 
 } // namespace caelum::ui

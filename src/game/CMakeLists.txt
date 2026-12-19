@@ -14,7 +14,7 @@ target_compile_features(Game PUBLIC cxx_std_23)
 # 各自链接各自的: Rhi 经 PUBLIC 传播 <infra/rhi/...> 与内嵌 SPIR-V 头
 # (<triangle_*_spv.h>) 以及 Infra; 渲染走 mirfak(RDG/材质/场景/UI);
 # 日志宏使用 InfraLogger.
-target_link_libraries(Game PUBLIC Rhi InfraLogger Mirfak)
+target_link_libraries(Game PUBLIC Rhi InfraLogger Mirfak InfraImage)
 
 if(MSVC)
     target_compile_options(Game PRIVATE /W4 /utf-8)

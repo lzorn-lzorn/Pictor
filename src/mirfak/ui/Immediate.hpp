@@ -25,41 +25,41 @@ public:
     struct Input
     {
         float MouseX{0}, MouseY{0};
-        bool Lmb{false};         // 本帧按下
-        bool LmbHeld{false};     // 按住(拖拽)
+        bool LeftPressed{false};   // 本帧按下(点击边沿)
+        bool LeftHeld{false};      // 按住(拖拽)
     };
 
     ImmediateContext() = default;
 
     /** @brief 帧初: 重置列表与输入。 */
-    void Begin(float LogicalWidth, float LogicalHeight, Input const& In);
-    void End();
+    void begin(float FrameWidth, float FrameHeight, Input const& InputState);
+    void end();
 
-    /** @brief 产出绘制列表(End 后读取)。 */
-    [[nodiscard]] UIDrawList& DrawList() noexcept { return List; }
-    [[nodiscard]] UIDrawList const& DrawList() const noexcept { return List; }
+    /** @brief 产出绘制列表(end 后读取)。 */
+    [[nodiscard]] UIDrawList& drawList() noexcept { return List; }
+    [[nodiscard]] UIDrawList const& drawList() const noexcept { return List; }
 
     // ---- 窗口 ----
     /** @brief 开始窗口(标题条 24px + 内容区); Open 可为空(不可关闭)。 */
-    bool BeginWindow(std::string_view Title, Rect Bounds, bool* Open = nullptr);
-    void EndWindow();
+    bool beginWindow(std::string_view Title, Rect Bounds, bool* Open = nullptr);
+    void endWindow();
 
     // ---- 控件(在窗口内调用; 也支持裸画布) ----
-    void DrawRect(Rect R, infra::LinearColor4D Color, float CornerRadius = 0,
+    void drawRect(Rect Bounds, infra::LinearColor4D Color, float CornerRadius = 0,
               std::optional<Rect> Clip = std::nullopt);
     /** @brief 按钮: 返回本帧被点击(按下且位于其上)。 */
-    bool Button(Rect R, infra::LinearColor4D Color = {0.25f, 0.3f, 0.4f, 1.0f},
+    bool button(Rect Bounds, infra::LinearColor4D Color = {0.25f, 0.3f, 0.4f, 1.0f},
                 float CornerRadius = 4.0f);
     /** @brief 滑条: 返回拖动中(值已更新)。 */
-    bool Slider(Rect R, float* Value, float Min, float Max);
-    void ProgressBar(Rect R, float Fraction, infra::LinearColor4D Fill = {0.2f, 0.8f, 0.4f, 1.0f});
-    void SeparatorH(float Y, float Width, infra::LinearColor4D Color = {1.0f, 1.0f, 1.0f, 0.15f});
+    bool slider(Rect Bounds, float* Value, float Min, float Max);
+    void progressBar(Rect Bounds, float Fraction, infra::LinearColor4D Fill = {0.2f, 0.8f, 0.4f, 1.0f});
+    void separatorH(float PositionY, float Width, infra::LinearColor4D Color = {1.0f, 1.0f, 1.0f, 0.15f});
 
 private:
-    void drawFrame(Rect R, infra::LinearColor4D Color, float Radius = 4.0f);
+    void drawFrame(Rect Bounds, infra::LinearColor4D Color, float Radius = 4.0f);
 
     UIDrawList List;
-    Input In{};
+    Input FrameInput{};
     float LogicalWidth{0}, LogicalHeight{0};
     Rect CurrentWindow{};
     bool InWindow{false};

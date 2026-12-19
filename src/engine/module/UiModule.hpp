@@ -44,6 +44,7 @@ private:
     UiSubsystem* Ui = nullptr;                // 所有权在引擎注册表
     RendererSubsystem* RendererSub = nullptr; // 帧输入来源(渲染模块, 跨模块接线)
     uint64_t EventSequence = 0;               // UiPointerEvent 序列号(每次事件递增)
+    uint64_t UiModuleFrameIndex = 0;          // 周期诊断计数
 };
 
 } // namespace pictor

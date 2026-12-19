@@ -1,4 +1,4 @@
-// TestFramework.hpp — CaelumTests 轻量测试框架(零第三方依赖).
+// Testframework.hpp — CaelumTests 轻量测试框架(零第三方依赖).
 //
 // 用法:
 //   CAELUM_TEST(TestName) { CAELUM_CHECK(...); CAELUM_CHECK_EQ(...); }
@@ -38,8 +38,8 @@ int& FailureCount();
 
 // ---- 分配跟踪(TestMain.cpp 定义全局 new/delete 覆写) ----
 inline thread_local bool g_trackAllocations = false;
-inline thread_local std::int64_t g_allocationCount = 0;
-inline thread_local std::int64_t g_allocationBytes = 0;
+inline thread_local int64_t g_allocationCount = 0;
+inline thread_local int64_t g_allocationBytes = 0;
 
 struct AllocationGuard
 {
@@ -54,8 +54,8 @@ struct AllocationGuard
     {
         g_trackAllocations = Previous_;
     }
-    [[nodiscard]] std::int64_t Count() const noexcept { return g_allocationCount; }
-    [[nodiscard]] std::int64_t Bytes() const noexcept { return g_allocationBytes; }
+    [[nodiscard]] int64_t Count() const noexcept { return g_allocationCount; }
+    [[nodiscard]] int64_t Bytes() const noexcept { return g_allocationBytes; }
 
 private:
     bool Previous_;

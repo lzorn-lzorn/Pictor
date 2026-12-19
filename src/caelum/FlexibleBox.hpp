@@ -16,39 +16,39 @@ class FlexibleBox : public PanelWidget
 public:
     FlexibleBox() = default;
 
-    void SetDirection(EFlexDirection Value) noexcept;
-    EFlexDirection GetDirection() const noexcept { return Layout_.Direction; }
+    void setDirection(EFlexDirection Value) noexcept;
+    EFlexDirection direction() const noexcept { return Layout.Direction; }
 
-    void SetMainAxisAlignment(EMainAxisAlignment Value) noexcept;
-    EMainAxisAlignment GetMainAxisAlignment() const noexcept { return Layout_.MainAxisAlignment; }
+    void setMainAxisAlignment(EMainAxisAlignment Value) noexcept;
+    EMainAxisAlignment mainAxisAlignment() const noexcept { return Layout.MainAxisAlignment; }
 
-    void SetCrossAxisAlignment(ECrossAxisAlignment Value) noexcept;
-    ECrossAxisAlignment GetCrossAxisAlignment() const noexcept { return Layout_.CrossAxisAlignment; }
+    void setCrossAxisAlignment(ECrossAxisAlignment Value) noexcept;
+    ECrossAxisAlignment crossAxisAlignment() const noexcept { return Layout.CrossAxisAlignment; }
 
-    void SetSpacing(float Value);
-    float GetSpacing() const noexcept { return Layout_.Spacing; }
+    void setSpacing(float Value);
+    float spacing() const noexcept { return Layout.Spacing; }
 
     // 主轴空间不足策略: Clip 裁剪(默认) / Shrink 收缩.
-    void SetOverflow(EFlexOverflow Value) noexcept;
-    EFlexOverflow GetOverflow() const noexcept { return Layout_.Overflow; }
+    void setOverflow(EFlexOverflow Value) noexcept;
+    EFlexOverflow overflow() const noexcept { return Layout.Overflow; }
 
     // 添加子控件并返回其插槽, 便于配置 grow/basis/shrink/alignSelf/margin.
-    FlexibleSlot& AddChild(std::unique_ptr<Widget> Child);
-    FlexibleSlot& GetChildSlot(std::size_t Index);
-    FlexibleSlot const& GetChildSlot(std::size_t Index) const;
+    FlexibleSlot& addChild(std::unique_ptr<Widget> Child);
+    FlexibleSlot& childSlot(size_t Index);
+    FlexibleSlot const& childSlot(size_t Index) const;
 
 protected:
     explicit FlexibleBox(EFlexDirection Direction);
 
-    std::unique_ptr<PanelSlot> CreateSlot(std::unique_ptr<Widget> Child) override;
-    Vec2f OnMeasure(MeasureConstraints Constraints) const override;
-    void ArrangeChildren(Rect Content) override;
+    std::unique_ptr<PanelSlot> createSlot(std::unique_ptr<Widget> Child) override;
+    Vec2f onMeasure(MeasureConstraints Constraints) const override;
+    void arrangeChildren(Rect Content) override;
 
 private:
-    FlexibleLayout Layout_;
+    FlexibleLayout Layout;
     // 插槽指针集合复用缓冲(评审 P2-10: 布局路径零分配).
-    mutable std::vector<FlexibleSlot const*> MeasureSlots_;
-    std::vector<FlexibleSlot*> ArrangeSlots_;
+    mutable std::vector<FlexibleSlot const*> measureSlots;
+    std::vector<FlexibleSlot*> arrangeSlots;
 };
 
 class HorizontalBox : public FlexibleBox

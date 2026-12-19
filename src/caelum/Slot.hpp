@@ -4,8 +4,8 @@
 // 不拥有对象。子控件脱离时丢弃与父容器相关的布局元数据。
 // Slot 家族: PanelSlot(锚点/自动尺寸) → LeafSlot(内边距/对齐)、
 // FlexibleSlot(grow/basis/shrink/alignSelf/margin)、CanvasSlot(锚点/Z 序)。
-// 评审修复: TakeChild 返回 DetachedWidget(派发中延迟析构, P0-1);
-// 挂接时把根销毁队列下发给子树; AsPanelSlot 替换 dynamic_cast(P2-6).
+// 评审修复: takeChild 返回 DetachedWidget(派发中延迟析构, P0-1);
+// 挂接时把根销毁队列下发给子树; asPanelSlot 替换 dynamic_cast(P2-6).
 
 #pragma once
 
@@ -32,17 +32,17 @@ public:
     Slot(Slot const&) = delete;
     Slot& operator=(Slot const&) = delete;
 
-    Widget* GetChild() noexcept { return Child.get(); }
-    Widget const* GetChild() const noexcept { return Child.get(); }
-    Widget* GetParent() noexcept { return Parent; }
-    Widget const* GetParent() const noexcept { return Parent; }
+    Widget* child() noexcept { return Child.get(); }
+    Widget const* child() const noexcept { return Child.get(); }
+    Widget* parent() noexcept { return Parent; }
+    Widget const* parent() const noexcept { return Parent; }
 
     // 脱离子控件(所有权移出; 派发期间由删除器延迟析构, 评审 P0-1).
-    DetachedWidget TakeChild() noexcept;
+    DetachedWidget takeChild() noexcept;
 
     // 无 RTTI 的插槽族下行(评审 P2-6): PanelSlot 覆盖返回自身.
-    virtual PanelSlot* AsPanelSlot() noexcept { return nullptr; }
-    virtual PanelSlot const* AsPanelSlot() const noexcept { return nullptr; }
+    virtual PanelSlot* asPanelSlot() noexcept { return nullptr; }
+    virtual PanelSlot const* asPanelSlot() const noexcept { return nullptr; }
 
 protected:
     // 校验: 子控件非空、未挂接、不构成环(参考实现原样);
@@ -69,27 +69,27 @@ public:
     {
     }
 
-    void SetLayout(Layout const& Value);
-    Layout const& GetLayout() const noexcept { return Anchor; }
-    bool HasLayout() const noexcept { return HasAnchor; }
-    void ClearLayout() noexcept;
+    void setLayout(Layout const& Value);
+    Layout const& layout() const noexcept { return Anchor; }
+    bool hasLayout() const noexcept { return HasAnchor; }
+    void clearLayout() noexcept;
 
-    void SetAutoSize(bool Value) noexcept;
-    bool IsAutoSize() const noexcept { return EnableAutoSize; }
+    void setAutoSize(bool Value) noexcept;
+    bool isAutosize() const noexcept { return EnableAutosize; }
 
     // 通用面板无显式 Z 序(返回 0 = 按添加顺序); CanvasSlot 覆盖为自身 Z 序.
-    virtual int GetZOrder() const noexcept { return 0; }
+    virtual int zOrder() const noexcept { return 0; }
 
-    PanelSlot* AsPanelSlot() noexcept override { return this; }
-    PanelSlot const* AsPanelSlot() const noexcept override { return this; }
+    PanelSlot* asPanelSlot() noexcept override { return this; }
+    PanelSlot const* asPanelSlot() const noexcept override { return this; }
 
-    Vec2f Measure(MeasureConstraints Constraints) const override;
-    void Arrange(Rect ParentContent) override;
+    Vec2f measure(MeasureConstraints Constraints) const override;
+    void arrange(Rect ParentContent) override;
 
 private:
     Layout Anchor{};
     bool HasAnchor{};
-    bool EnableAutoSize{};
+    bool EnableAutosize{};
 };
 
 // 旧式锚点布局优先于对齐布局; 设置内边距/对齐后启用对齐布局分配(参考语义).
@@ -103,17 +103,17 @@ public:
     {
     }
 
-    void SetPadding(Padding Value);
-    Padding GetPadding() const noexcept { return Insets; }
-    void SetHorizontalAlignment(EAlignment Value);
-    EAlignment GetHorizontalAlignment() const noexcept { return Horizontal; }
-    void SetVerticalAlignment(EAlignment Value);
-    EAlignment GetVerticalAlignment() const noexcept { return Vertical; }
-    void SetLayoutEnabled(bool Value) noexcept;
-    bool IsLayoutEnabled() const noexcept { return LayoutEnabled; }
+    void setPadding(Padding Value);
+    Padding padding() const noexcept { return Insets; }
+    void setHorizontalAlignment(EAlignment Value);
+    EAlignment horizontalAlignment() const noexcept { return Horizontal; }
+    void setVerticalAlignment(EAlignment Value);
+    EAlignment verticalAlignment() const noexcept { return Vertical; }
+    void setLayoutEnabled(bool Value) noexcept;
+    bool isLayoutEnabled() const noexcept { return LayoutEnabled; }
 
-    Vec2f Measure(MeasureConstraints Constraints) const override;
-    void Arrange(Rect ParentContent) override;
+    Vec2f measure(MeasureConstraints Constraints) const override;
+    void arrange(Rect ParentContent) override;
 
 private:
     Padding Insets{};
@@ -134,31 +134,31 @@ public:
     }
 
     // 主轴拉伸权重; 0 表示不拉伸(默认).
-    void SetFlexGrow(float Value) noexcept { FlexGrow_ = Value; }
-    float GetFlexGrow() const noexcept { return FlexGrow_; }
+    void setFlexGrow(float Value) noexcept { FlexGrow = Value; }
+    float flexGrow() const noexcept { return FlexGrow; }
 
     // 主轴基准尺寸; 0 表示自动(依据子项测量结果).
-    void SetFlexBasis(float Value) noexcept { FlexBasis_ = Value; }
-    float GetFlexBasis() const noexcept { return FlexBasis_; }
+    void setFlexBasis(float Value) noexcept { FlexBasis = Value; }
+    float flexBasis() const noexcept { return FlexBasis; }
 
     // 主轴收缩权重; 空间不足且容器 Overflow=Shrink 时按权重收缩(默认 1).
-    void SetFlexShrink(float Value) noexcept { FlexShrink_ = Value; }
-    float GetFlexShrink() const noexcept { return FlexShrink_; }
+    void setFlexShrink(float Value) noexcept { FlexShrink = Value; }
+    float flexShrink() const noexcept { return FlexShrink; }
 
     // 覆盖容器的交叉轴对齐; 空表示跟随容器设置.
-    void SetAlignSelf(std::optional<ECrossAxisAlignment> Value) noexcept { AlignSelf_ = Value; }
-    std::optional<ECrossAxisAlignment> GetAlignSelf() const noexcept { return AlignSelf_; }
+    void setAlignSelf(std::optional<ECrossAxisAlignment> Value) noexcept { AlignSelf = Value; }
+    std::optional<ECrossAxisAlignment> alignSelf() const noexcept { return AlignSelf; }
 
     // 子项四周的额外间距.
-    void SetMargin(Margin Value) noexcept { Margin_ = Value; }
-    Margin const& GetMargin() const noexcept { return Margin_; }
+    void setMargin(Margin Value) noexcept { Margin = Value; }
+    Margin const& margin() const noexcept { return Margin; }
 
 private:
-    float FlexGrow_{0};
-    float FlexBasis_{0};
-    float FlexShrink_{1};
-    std::optional<ECrossAxisAlignment> AlignSelf_;
-    Margin Margin_;
+    float FlexGrow{0};
+    float FlexBasis{0};
+    float FlexShrink{1};
+    std::optional<ECrossAxisAlignment> AlignSelf;
+    Margin Margin;
 };
 
 } // namespace caelum::ui

@@ -15,7 +15,7 @@
 //               每对象 push constants(80B)。
 //   debug_lines 可选(Debug 非空): 同 backbuffer Load=Load 不清屏, 深度
 //               Load=Load(深度测试); LineList 拓扑、双面; 顶点 = DebugLine
-//               展开成 VertexP3N3C4 对写入每帧槽位调试 VB。
+//               展开成 VertexPositionNormalColor 对写入每帧槽位调试 VB。
 //   ui          可选(prepare 成功): backbuffer Load=Load, 无深度附件;
 //               Backend->ui().record() 录制 ui_rect(alpha 混合)。
 //
@@ -63,7 +63,7 @@ DECLARE_LOG_CATEGORY(LogSceneGraph, "#E67E22");
 namespace {
 
 constexpr uint64_t FrameUboBytes = sizeof(SceneFrameUniforms);   // 128
-constexpr uint32_t SceneVertexStride = sizeof(scene::VertexP3N3C4);   // 40
+constexpr uint32_t SceneVertexStride = sizeof(scene::VertexPositionNormalColor);   // 40
 
 } // namespace
 
@@ -77,8 +77,8 @@ struct SceneRenderGraph::Impl
     {
         FrameView                View;
         scene::RenderScene const* Scene{nullptr};
-        scene::DebugDrawList const* Debug{nullptr};
-        ui::UIDrawList const*    Ui{nullptr};
+        scene::DebugDrawList const* DebugLines{nullptr};
+        ui::UIDrawList const*    UiDrawList{nullptr};
         bool                     ReuseUiBuffers{false};
     } Build;
 
@@ -188,7 +188,7 @@ struct SceneRenderGraph::Impl
         PsStage.Shader = Ps;
         Desc.Vertex = VsStage;
         Desc.Pixel = PsStage;
-        // 顶点布局: VertexP3N3C4(位置 0/12, 法线 12/12, 颜色 24/16)。
+        // 顶点布局: VertexPositionNormalColor(位置 0/12, 法线 12/12, 颜色 24/16)。
         Desc.VertexInput.Buffers = {rhi::VertexBufferLayout{0, SceneVertexStride, rhi::EVertexInputRate::PerVertex}};
         Desc.VertexInput.Attributes = {
             rhi::VertexAttribute{0, 0, 0, rhi::EVertexFormat::Float3},
@@ -376,10 +376,10 @@ struct SceneRenderGraph::Impl
 
         writeFrameUniforms(View, *B.Scene, Ubo.Mapped);
 
-        rhi::RCommandList& Cmd = Ctx.Cmd;
-        Cmd.bindPipeline(Pipeline);
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
         std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{BindGroup};
-        Cmd.bindBindGroups(PipelineLayout, 0, Groups);
+        CommandList.bindBindGroups(PipelineLayout, 0, Groups);
 
         for (scene::MeshComponent const& Mesh : B.Scene->meshes()) {
             scene::GpuMesh const* Gpu = Backend->meshes().get(Mesh.Mesh);
@@ -391,19 +391,19 @@ struct SceneRenderGraph::Impl
             storeMat4ColumnMajor(Mesh.LocalToWorld.toMatrix(), Push.Model);
             Push.BaseColor = Mesh.BaseColor;
 
-            Cmd.pushConstants(PipelineLayout,
+            CommandList.pushConstants(PipelineLayout,
                               infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
                               0,
                               std::span<std::byte const>{
                                   reinterpret_cast<std::byte const*>(&Push), sizeof(Push)});
             std::array<rhi::VertexBufferBinding, 1> const VertexBuffers{
                 rhi::VertexBufferBinding{Gpu->VertexBuffer, 0}};
-            Cmd.bindVertexBuffers(0, VertexBuffers);
+            CommandList.bindVertexBuffers(0, VertexBuffers);
             if (Gpu->Indexed && Gpu->IndexBuffer) {
-                Cmd.bindIndexBuffer(Gpu->IndexBuffer, 0, rhi::EIndexFormat::UInt32);
-                Cmd.drawIndexed(Gpu->IndexCount, 1, 0, 0, 0);
+                CommandList.bindIndexBuffer(Gpu->IndexBuffer, 0, rhi::EIndexFormat::UInt32);
+                CommandList.drawIndexed(Gpu->IndexCount, 1, 0, 0, 0);
             } else {
-                Cmd.draw(Gpu->VertexCount, 1, 0, 0);
+                CommandList.draw(Gpu->VertexCount, 1, 0, 0);
             }
         }
     }
@@ -411,11 +411,11 @@ struct SceneRenderGraph::Impl
     void recordDebugLines(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
-        if (!B.Debug || B.Debug->lines().empty()) {
+        if (!B.DebugLines || B.DebugLines->lines().empty()) {
             return;
         }
-        auto const& Lines = B.Debug->lines();
-        uint64_t const Bytes = static_cast<uint64_t>(Lines.size()) * 2 * sizeof(scene::VertexP3N3C4);
+        auto const& Lines = B.DebugLines->lines();
+        uint64_t const Bytes = static_cast<uint64_t>(Lines.size()) * 2 * sizeof(scene::VertexPositionNormalColor);
 
         DebugVbSlot& Vb = ensureDebugVb(B.View.FrameSlot, Bytes);
         FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
@@ -425,47 +425,47 @@ struct SceneRenderGraph::Impl
             return;
         }
 
-        // DebugLine → VertexP3N3C4 顶点对(法线恒 0 → 着色器走环境光 = 顶点色)。
-        auto* Out = reinterpret_cast<scene::VertexP3N3C4*>(Vb.Mapped);
+        // DebugLine → VertexPositionNormalColor 顶点对(法线恒 0 → 着色器走环境光 = 顶点色)。
+        auto* Out = reinterpret_cast<scene::VertexPositionNormalColor*>(Vb.Mapped);
         for (scene::DebugLine const& L : Lines) {
-            scene::VertexP3N3C4& V0 = Out[0];
-            scene::VertexP3N3C4& V1 = Out[1];
-            V0.PX = L.From.x(); V0.PY = L.From.y(); V0.PZ = L.From.z();
-            V0.NX = 0.0f; V0.NY = 0.0f; V0.NZ = 0.0f;
+            scene::VertexPositionNormalColor& V0 = Out[0];
+            scene::VertexPositionNormalColor& V1 = Out[1];
+            V0.PositionX = L.From.x(); V0.PositionY = L.From.y(); V0.PositionZ = L.From.z();
+            V0.NormalX = 0.0f; V0.NormalY = 0.0f; V0.NormalZ = 0.0f;
             V0.R = L.Color.r(); V0.G = L.Color.g(); V0.B = L.Color.b(); V0.A = L.Color.a();
-            V1.PX = L.To.x(); V1.PY = L.To.y(); V1.PZ = L.To.z();
-            V1.NX = 0.0f; V1.NY = 0.0f; V1.NZ = 0.0f;
+            V1.PositionX = L.To.x(); V1.PositionY = L.To.y(); V1.PositionZ = L.To.z();
+            V1.NormalX = 0.0f; V1.NormalY = 0.0f; V1.NormalZ = 0.0f;
             V1.R = L.Color.r(); V1.G = L.Color.g(); V1.B = L.Color.b(); V1.A = L.Color.a();
             Out += 2;
         }
 
-        rhi::RCommandList& Cmd = Ctx.Cmd;
-        Cmd.bindPipeline(Pipeline);
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
         std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{BindGroup};
-        Cmd.bindBindGroups(PipelineLayout, 0, Groups);
+        CommandList.bindBindGroups(PipelineLayout, 0, Groups);
 
         // 调试线模型矩阵 = 单位阵(顶点已是世界空间), 基色 = 白(顶点色直通)。
         SceneObjectPush Push{};
         storeMat4ColumnMajor(infra::Mat4f::identity(), Push.Model);
         Push.BaseColor = {1.0f, 1.0f, 1.0f, 1.0f};
-        Cmd.pushConstants(PipelineLayout,
+        CommandList.pushConstants(PipelineLayout,
                           infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
                           0,
                           std::span<std::byte const>{
                               reinterpret_cast<std::byte const*>(&Push), sizeof(Push)});
         std::array<rhi::VertexBufferBinding, 1> const VertexBuffers{
             rhi::VertexBufferBinding{Vb.Buffer, 0}};
-        Cmd.bindVertexBuffers(0, VertexBuffers);
-        Cmd.draw(static_cast<uint32_t>(Lines.size() * 2), 1, 0, 0);
+        CommandList.bindVertexBuffers(0, VertexBuffers);
+        CommandList.draw(static_cast<uint32_t>(Lines.size() * 2), 1, 0, 0);
     }
 
     void recordUi(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
-        if (!B.Ui) {
+        if (!B.UiDrawList) {
             return;
         }
-        Backend->ui().record(Ctx.Cmd, B.View.Width, B.View.Height,
+        Backend->ui().record(Ctx.CommandList, B.View.Width, B.View.Height,
                              B.View.LogicalWidth, B.View.LogicalHeight,
                              B.View.BackbufferFormat);
     }
@@ -486,16 +486,16 @@ void SceneRenderGraph::setSettings(RenderSettings const& InSettings) noexcept
     Impl->Settings = InSettings;
 }
 
-void SceneRenderGraph::build(rdg::RDG& G, FrameView const& View,
+void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
                              scene::RenderScene const& Scene,
-                             scene::DebugDrawList const* Debug,
-                             ui::UIDrawList const* Ui, bool ReuseUiBuffers)
+                             scene::DebugDrawList const* DebugLines,
+                             ui::UIDrawList const* UiDrawList, bool ReuseUiBuffers)
 {
     // 更新每帧构建上下文: 执行回调只经 Impl 读取, RdgPlan 可跨帧缓存复用。
     Impl->Build.View = View;
     Impl->Build.Scene = &Scene;
-    Impl->Build.Debug = Debug;
-    Impl->Build.Ui = Ui;
+    Impl->Build.DebugLines = DebugLines;
+    Impl->Build.UiDrawList = UiDrawList;
     Impl->Build.ReuseUiBuffers = ReuseUiBuffers;
 
     // ---- backbuffer 导入(约定: 由本函数负责; 见文件头注释) ----
@@ -508,7 +508,7 @@ void SceneRenderGraph::build(rdg::RDG& G, FrameView const& View,
     BackbufferDesc.External = static_cast<bool>(View.BackbufferImage);
     BackbufferDesc.Imported = View.BackbufferImage;
     BackbufferDesc.Name = "backbuffer";
-    rdg::ResourceId const Backbuffer = G.createTexture(BackbufferDesc);
+    rdg::ResourceId const Backbuffer = Graph.createTexture(BackbufferDesc);
 
     // ---- 深度(瞬态, 仅几何/调试 Pass 使用) ----
     rdg::TextureDesc DepthDesc;
@@ -518,12 +518,11 @@ void SceneRenderGraph::build(rdg::RDG& G, FrameView const& View,
     DepthDesc.Height = View.Height;
     DepthDesc.Transient = true;
     DepthDesc.Name = "depth";
-    rdg::ResourceId const Depth = G.createTexture(DepthDesc);
+    rdg::ResourceId const Depth = Graph.createTexture(DepthDesc);
 
     // ---- UI 上传(在 build 内、执行器之外完成; 与录制同线程) ----
     // 多列表/多窗口为后续里程碑(v1 单列表)。
-    bool const DrawUi = Ui != nullptr && Backend->ui().prepare(*Ui, ReuseUiBuffers);
-
+    bool const DrawUi = UiDrawList != nullptr && Backend->ui().prepare(*UiDrawList, ReuseUiBuffers);
     // ---- 几何 Pass ----
     std::array<rdg::RenderTargetDesc, 1> const GeometryColors{
         rdg::RenderTargetDesc{
@@ -539,12 +538,12 @@ void SceneRenderGraph::build(rdg::RDG& G, FrameView const& View,
     GeometryDepth.Load = rhi::ELoadOp::Clear;
     GeometryDepth.Store = rhi::EStoreOp::DontCare;   // 深度仅本 Pass 消费
     GeometryDepth.Clear = rhi::ClearDepthStencilValue{1.0f, 0};
-    [[maybe_unused]] rdg::PassId const GeometryPass = G.addRenderPass(
+    [[maybe_unused]] rdg::PassId const GeometryPass = Graph.addRenderPass(
         "geometry", GeometryColors, GeometryDepth,
         [this](rdg::PassContext& Ctx) { Impl->recordGeometry(Ctx); });
 
     // ---- 调试线 Pass(可选) ----
-    if (Debug != nullptr && !Debug->lines().empty()) {
+    if (DebugLines != nullptr && !DebugLines->lines().empty()) {
         std::array<rdg::RenderTargetDesc, 1> const DebugColors{
             rdg::RenderTargetDesc{Backbuffer, rhi::ELoadOp::Load, rhi::EStoreOp::Store, std::nullopt},
         };
@@ -553,7 +552,7 @@ void SceneRenderGraph::build(rdg::RDG& G, FrameView const& View,
         DebugDepth.ReadOnly = false;
         DebugDepth.Load = rhi::ELoadOp::Load;        // 深度测试需要既有深度
         DebugDepth.Store = rhi::EStoreOp::DontCare;
-        [[maybe_unused]] rdg::PassId const DebugPass = G.addRenderPass(
+        [[maybe_unused]] rdg::PassId const DebugPass = Graph.addRenderPass(
             "debug_lines", DebugColors, DebugDepth,
             [this](rdg::PassContext& Ctx) { Impl->recordDebugLines(Ctx); });
     }
@@ -563,7 +562,7 @@ void SceneRenderGraph::build(rdg::RDG& G, FrameView const& View,
         std::array<rdg::RenderTargetDesc, 1> const UiColors{
             rdg::RenderTargetDesc{Backbuffer, rhi::ELoadOp::Load, rhi::EStoreOp::Store, std::nullopt},
         };
-        [[maybe_unused]] rdg::PassId const UiPass = G.addRenderPass(
+        [[maybe_unused]] rdg::PassId const UiPass = Graph.addRenderPass(
             "ui", UiColors, std::nullopt,
             [this](rdg::PassContext& Ctx) { Impl->recordUi(Ctx); });
     }

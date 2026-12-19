@@ -23,6 +23,7 @@
 #   * UiModule 消费 caelum UI 框架(UiRoot), 故 Engine 直接链接 Caelum.
 
 add_subdirectory(renderer)
+add_subdirectory(ui)
 
 add_library(Engine STATIC
     Engine.cpp
@@ -40,7 +41,7 @@ target_include_directories(Engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # Renderer / Rhi 的 PUBLIC 链接流入最终链接行。
 # Game(游戏模块)由 GameModule 的 GameplaySubsystem 拉起; Caelum 提供
 # UiModule 的 UiRoot; InfraLogger 提供 Initializer 使用的 LOG 系统.
-target_link_libraries(Engine PUBLIC Renderer Rhi GenericPlatform InfraLogger Game Caelum)
+target_link_libraries(Engine PUBLIC Renderer Rhi GenericPlatform InfraLogger Game Caelum EngineUi InfraImage)
 target_compile_features(Engine PUBLIC cxx_std_23)
 
 if(MSVC)

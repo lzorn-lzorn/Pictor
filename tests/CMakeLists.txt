@@ -27,6 +27,8 @@
 add_executable(InfraTests
     TestMain.cpp
     InfraUmbrellaTests.cpp
+    asset/UrlTests.cpp
+    asset/AssetTests.cpp
     containers/LinkedHashTableTests.cpp
     containers/IntrusiveRBTreeTests.cpp
     functions/HandlePoolTests.cpp
@@ -50,6 +52,7 @@ add_executable(InfraTests
     platform/PlatformSurfaceTests.cpp
     platform/PlatformNullBackendTests.cpp
     platform/PlatformFontTests.cpp
+    platform/PlatformFontTextTests.cpp
     platform/PlatformTimeTests.cpp
     benchmark/BenchmarkMain.cpp
     benchmark/HashTableBenchmark.cpp
@@ -74,8 +77,8 @@ add_executable(InfraTests
 # 文件不会进入最终链接行(见 ninja 的 order-only 依赖), 因此这里显式直连
 # 各模块目标, 使其对象进入测试可执行文件(引擎侧的 Infra 动态库打包方案
 # 落地后本段可收敛回 `Infra`).
-target_link_libraries(InfraTests PRIVATE PlatformCore
-    InfraCommon InfraMath InfraContainers InfraQueue InfraFunctions
+target_link_libraries(InfraTests PRIVATE PlatformCore PlatformFont
+    InfraCommon InfraMath InfraContainers InfraQueue InfraFunctions InfraAsset
     InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraString)
 target_include_directories(InfraTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(InfraTests PRIVATE cxx_std_23)

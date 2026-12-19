@@ -51,11 +51,11 @@ public:
     [[nodiscard]] UploadRegion stage(std::span<std::byte const> Data, uint64_t Alignment = 16);
 
     /** @brief 录制 staging → GPU 缓冲拷贝(屏障由调用方负责)。 */
-    void copyToBuffer(rhi::RCommandList& Cmd, UploadRegion const& Region,
+    void copyToBuffer(rhi::RCommandList& CommandList, UploadRegion const& Region,
                       std::shared_ptr<rhi::RBuffer> const& Dst, uint64_t DstOffset) const;
 
     /** @brief 录制 staging → GPU 图像拷贝(整 mip/层, 紧密行)。 */
-    void copyToImage(rhi::RCommandList& Cmd, UploadRegion const& Region,
+    void copyToImage(rhi::RCommandList& CommandList, UploadRegion const& Region,
                      std::shared_ptr<rhi::RImage> const& Dst,
                      uint32_t Width, uint32_t Height,
                      uint32_t MipLevel = 0, uint32_t BaseLayer = 0) const;

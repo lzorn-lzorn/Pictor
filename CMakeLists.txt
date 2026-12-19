@@ -25,8 +25,9 @@ add_subdirectory(src/engine)
 add_subdirectory(src/game)
 
 # ---------------------------------------------------------------------------
-# Caelum — 引擎无关的 UI 框架(独立静态库, 不依赖 infra/engine;
-# 引擎后续基于它构建 editor, 经 IUIRenderer 与事件注入接口接入).
+# Caelum — 引擎无关的 UI 框架(独立静态库; 依赖 infra 的数学/字符串/字体
+# 低层(PlatformFont)三块, 不依赖 engine; 引擎后续基于它构建 editor,
+# 经 IUIRenderer 与事件注入接口接入).
 # ---------------------------------------------------------------------------
 add_subdirectory(src/caelum)
 

@@ -59,7 +59,7 @@ public:
      * @param FrameIndex 全局帧号(上传槽位取模)
      */
     EFrameStatus renderFrame(scene::SceneSubmission const& Submission,
-                             ui::UISubmission const* Ui,
+                             ui::UISubmission const* UiSubmission,
                              uint64_t FrameIndex);
 
     void setSettings(RenderSettings Settings);

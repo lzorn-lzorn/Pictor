@@ -9,65 +9,65 @@
 
 namespace caelum::ui {
 
-UiRoot::UiRoot() : Dispatcher_(*this)
+UiRoot::UiRoot() : Dispatcher(*this)
 {
     // 根自身不接受事件: 空区域点击命中为空 → 清焦点(点背景桌面惯例, §5.3).
-    SetAcceptEvents(false);
+    setAcceptEvents(false);
     // 延迟销毁队列(评审 P0-1): 子树经 Slot 挂接时继承本队列.
-    SetDestroyQueue(std::make_shared<WidgetDestroyQueue>());
+    setDestroyQueue(std::make_shared<WidgetDestroyQueue>());
 }
 
 UiRoot::~UiRoot()
 {
     // 先于成员析构清空子树(基类成员在其后析构), 保证子控件销毁回调
-    // (OnChildDetached) 到达时路由层仍存活(§5.2 悬空防护).
-    ClearChildren();
-    FlushPendingDestroy();
+    // (onChildDetached) 到达时路由层仍存活(§5.2 悬空防护).
+    clearChildren();
+    flushPendingDestroy();
 }
 
-void UiRoot::SetLogicalSize(Size Size)
+void UiRoot::setLogicalSize(Size LogicalSize)
 {
-    SetBounds({0, 0, Size.W, Size.H});
+    setBounds({0, 0, LogicalSize.x(), LogicalSize.y()});
 }
 
-Size UiRoot::GetLogicalSize() const noexcept
+Size UiRoot::logicalsize() const noexcept
 {
-    Rect const B = GetBounds();
+    Rect const B = bounds();
     return {B.W, B.H};
 }
 
-void UiRoot::SetDpiScale(float Scale) noexcept
+void UiRoot::setDpiScale(float Scale) noexcept
 {
-    if (DpiScale_ == Scale)
+    if (DpiScale == Scale)
     {
         return;
     }
-    DpiScale_ = Scale;
-    Invalidate(EInvalidationReason::IVisual);   // §3.5: 布局缓存整体作废
+    DpiScale = Scale;
+    invalidate(EInvalidationReason::IVisual);   // §3.5: 布局缓存整体作废
 }
 
-void UiRoot::ProcessPointerEvent(UiPointerEvent Event)
+void UiRoot::processPointerEvent(UiPointerEvent Event)
 {
-    Event.FrameId = FrameId_;
-    Dispatcher_.ProcessPointerEvent(Event);
-    FlushPendingDestroy();   // 评审 P0-1: 事件末尾统一析构被延迟销毁的控件
+    Event.FrameId = FrameId;
+    Dispatcher.processPointerEvent(Event);
+    flushPendingDestroy();   // 评审 P0-1: 事件末尾统一析构被延迟销毁的控件
 }
 
 void UiRoot::ProcessKeyEvent(UiKeyEvent Event)
 {
-    Dispatcher_.ProcessKeyEvent(Event);
-    FlushPendingDestroy();
+    Dispatcher.ProcessKeyEvent(Event);
+    flushPendingDestroy();
 }
 
 void UiRoot::ProcessTextEvent(UiTextEvent Event)
 {
-    Dispatcher_.ProcessTextEvent(Event);
-    FlushPendingDestroy();
+    Dispatcher.ProcessTextEvent(Event);
+    flushPendingDestroy();
 }
 
-void UiRoot::FlushPendingDestroy()
+void UiRoot::flushPendingDestroy()
 {
-    if (auto const& Queue = GetDestroyQueue())
+    if (auto const& Queue = destroyQueue())
     {
         // 换出批次后析构: 析构链不触碰正在派发的状态(此时已不在派发中).
         std::vector<std::unique_ptr<Widget>> Batch;
@@ -76,29 +76,48 @@ void UiRoot::FlushPendingDestroy()
     }
 }
 
-bool UiRoot::IsDispatching() const noexcept
+bool UiRoot::isDispatching() const noexcept
 {
-    auto const& Queue = GetDestroyQueue();
-    return Queue && Queue->IsDispatching();
+    auto const& Queue = destroyQueue();
+    return Queue && Queue->isDispatching();
 }
 
-bool UiRoot::Frame()
+bool UiRoot::frame()
 {
     // 布局消费(参考模型: 根 IVisual 脏 → 全树重排; 测量缓存吸收重复测量成本,
     // 静态 UI 稳态零布局 §3.3).
-    if (IsInvalidated(EInvalidationReason::IVisual))
+    if (isinvalidated(EInvalidationReason::IVisual))
     {
-        Arrange(GetBounds());
+        arrange(bounds());
     }
-    const bool Dirty = IsInvalidated(PaintInvalidationReasons);
+
+    // 渲染器协议(§4.1): 开始帧 → 提交绘制列表 → 结束帧.
+    // ReuseBuffers = 未变更帧(保留模式: 复用 GPU 缓冲跳过上传, §4.4).
+    bool FrameStarted = true;
+    if (Renderer)
+    {
+        UIFrameInfo Info;
+        Info.LogicalSize = bounds().sizeOf();
+        Info.PixelSize   = bounds().sizeOf();   // DPI=1 约定: 逻辑 = 像素
+        Info.ClearColor  = {};
+        FrameStarted = Renderer->canBeginFrame(Info);
+    }
+
+    const bool Dirty = isinvalidated(PaintInvalidationReasons);
     if (Dirty)
     {
-        DrawList_.Clear();               // 帧间复用缓冲(§15.2)
-        PaintContext Context(DrawList_, Renderer_);
-        Paint(Context);                  // 内部消费 Paint 族失效(参考语义);
+        DrawList.clear();               // 帧间复用缓冲(§15.2)
+        PaintContext Context(DrawList, Renderer);
+        paint(Context);                  // 内部消费 paint 族失效(参考语义);
                                          // 干净子树经分段缓存重发射(评审 P2-9)
     }
-    ++FrameId_;
+
+    if (FrameStarted && Renderer)
+    {
+        Renderer->submitDrawList(DrawList, !Dirty);
+        Renderer->endFrame();
+    }
+    ++FrameId;
     return Dirty;
 }
 

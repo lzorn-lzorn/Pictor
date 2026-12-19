@@ -8,7 +8,9 @@ add_executable(CaelumTests
     TreeTests.cpp
     RoutingTests.cpp
     PaintTests.cpp
+    FontServiceTests.cpp
     RegressionTests.cpp
+    UiLoaderTests.cpp
 )
 
 target_link_libraries(CaelumTests PRIVATE caelum::Caelum)

@@ -1,0 +1,53 @@
+#pragma once
+// ============================================================================
+// AssetType.hpp — 资产类别 / 生命周期状态 / 封装标志(infra/asset 模块)
+// ============================================================================
+//
+// EAssetType 是 Asset 的"类别标签": 决定负载字节由哪个 IAssetCodec 解释。
+// 内置类别取值固定(持久化兼容); CustomBase 起的值域开放给模块/用户注册,
+// 引擎只认"类别 + 解码器", 不认具体业务类型, 避免中心枚举爆炸。
+//
+// EAssetState 是生命周期状态(状态机见 Asset.hpp)。
+// EAssetFlags 是 PAS1 封装头的标志位(二进制格式见 Asset.hpp)。
+
+#include <cstdint>
+#include <string_view>
+
+namespace infra::asset {
+
+enum class EAssetType : uint32_t {
+    Unknown = 0,   // 未指定/无法推断: 退化为纯字节容器
+    Scene,         // 场景描述(mirfak::scene::Scene 组件集合)
+    Object,        // 场景对象模板 / prefab
+    Light,         // 光源描述
+    Mesh,          // 网格几何
+    Material,      // 材质
+    Camera,        // 相机
+    Image,         // 图片(负载 = PNG/JPEG 等原始编码字节, 解码走 infra::image)
+    UiDesc,        // UI 描述(caelum widget 树)
+    Font,          // 字体(负载 = TTF/OTF/TTC/WOFF/WOFF2 原始字节, 见 FontFile.hpp)
+    Audio,         // 音频
+    Shader,        // 着色器
+    CustomBase = 0x8000'0000,   // 自定义类别起点(此后值域开放)
+};
+
+/** @brief 资产生命周期状态。 */
+enum class EAssetState : uint8_t {
+    Empty,   // 只有元数据(Url/类型), 字节尚未注入 —— "待加载壳"
+    Loaded,  // 字节已注入并通过哈希校验, 尚未解码
+    Ready,   // 已解码, 原生对象缓存, as<T>() 可用
+    Failed,  // 加载或解码失败, error() 记录原因(可重试)
+};
+
+/** @brief PAS1 封装头标志位。 */
+enum EAssetFlags : uint16_t {
+    AssetFlagNone       = 0,
+    AssetFlagCompressed = 1u << 0,   // 负载经 zstd 压缩(RawSize 为解压后大小)
+    // 其余位保留: 复合资产(内嵌子资产)、增量补丁等后续占用;
+    // unpack 拒绝任何未识别位(前向兼容的失败是显式的)。
+};
+
+/** @brief 类别名的诊断文本(日志/错误消息用; 未知取值返回 "unknown")。 */
+[[nodiscard]] std::string_view assetTypeName(EAssetType Type) noexcept;
+
+} // namespace infra::asset

@@ -10,17 +10,17 @@
 
 namespace pictor::mirfak::ui {
 
-void PushRect(UIDrawList& List, Rect R, infra::LinearColor4D Color,
+void pushRect(UIDrawList& List, Rect Bounds, infra::LinearColor4D Color,
               std::optional<Rect> Clip, float CornerRadius, uint32_t TextureSlot, bool Textured)
 {
     uint32_t const FirstVertex = static_cast<uint32_t>(List.Vertices.size());
     uint32_t const FirstIndex  = static_cast<uint32_t>(List.Indices.size());
 
     // 4 顶点: 四角位置 + UV(0,0)(1,0)(1,1)(0,1) + 同色
-    List.Vertices.push_back(UIVertex{R.X, R.Y, 0.0f, 0.0f, Color.r(), Color.g(), Color.b(), Color.a()});
-    List.Vertices.push_back(UIVertex{R.right(), R.Y, 1.0f, 0.0f, Color.r(), Color.g(), Color.b(), Color.a()});
-    List.Vertices.push_back(UIVertex{R.right(), R.bottom(), 1.0f, 1.0f, Color.r(), Color.g(), Color.b(), Color.a()});
-    List.Vertices.push_back(UIVertex{R.X, R.bottom(), 0.0f, 1.0f, Color.r(), Color.g(), Color.b(), Color.a()});
+    List.Vertices.push_back(UIVertex{Bounds.X, Bounds.Y, 0.0f, 0.0f, Color.r(), Color.g(), Color.b(), Color.a()});
+    List.Vertices.push_back(UIVertex{Bounds.right(), Bounds.Y, 1.0f, 0.0f, Color.r(), Color.g(), Color.b(), Color.a()});
+    List.Vertices.push_back(UIVertex{Bounds.right(), Bounds.bottom(), 1.0f, 1.0f, Color.r(), Color.g(), Color.b(), Color.a()});
+    List.Vertices.push_back(UIVertex{Bounds.X, Bounds.bottom(), 0.0f, 1.0f, Color.r(), Color.g(), Color.b(), Color.a()});
 
     // 6 索引: (0,1,2) (0,2,3)
     List.Indices.push_back(FirstVertex + 0);
@@ -47,7 +47,7 @@ void PushRect(UIDrawList& List, Rect R, infra::LinearColor4D Color,
     // 追加命令本身不覆盖该标志。
 }
 
-bool UIDrawList::Validate() const noexcept
+bool UIDrawList::validate() const noexcept
 {
     if (Commands.empty()) {
         return true;

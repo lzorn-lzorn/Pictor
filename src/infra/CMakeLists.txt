@@ -19,7 +19,8 @@
 #                事件/呈现面/服务/字体六子模块 + time 时间原语) + 可插拔
 #                后端(SDL3 底座, Null/Mock 测试后端); SDL3 在
 #                platform/CMakeLists.txt 内 vendoring, 仅 PlatformSDL3
-#                目标链接它.
+#                目标链接它; PlatformFont 为字体文本后端(FreeType +
+#                HarfBuzz: 解析/整形/光栅化/排版).
 #   rhi        — Vulkan render hardware interface; Vulkan headers, DXC and
 #                HLSL→SPIR-V shader compilation are all configured inside
 #                rhi/CMakeLists.txt.
@@ -34,6 +35,7 @@ add_subdirectory(tracer)
 add_subdirectory(event)
 add_subdirectory(logger)
 add_subdirectory(string)
+add_subdirectory(asset)
 
 # Umbrella target so consumers that want the whole infra can link a single
 # target; include directories and compile features flow through the modules.
@@ -45,15 +47,17 @@ add_subdirectory(string)
 add_library(Infra STATIC
     Infra.hpp    # 统一入口头: 外部 include <infra/Infra.hpp> 即得全部公共能力
     $<TARGET_OBJECTS:InfraFunctions>
+    $<TARGET_OBJECTS:InfraAsset>
     $<TARGET_OBJECTS:InfraMemory>
     $<TARGET_OBJECTS:InfraTask>
     $<TARGET_OBJECTS:InfraEvent>
     $<TARGET_OBJECTS:InfraSerde>
     $<TARGET_OBJECTS:InfraStringUnicode>
 )
-target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraLogger InfraString)
+target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraAsset InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraLogger InfraString)
 
 # platform / rhi depend on the Infra umbrella target (and rhi also on
 # GenericPlatform), so they are added after it exists.
 add_subdirectory(platform)
+add_subdirectory(image)
 add_subdirectory(rhi)

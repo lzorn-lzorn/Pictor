@@ -23,16 +23,16 @@ public:
     EFlexOverflow Overflow{EFlexOverflow::Clip};
     float Spacing{0};
 
-    void Validate() const override;
+    void validate() const override;
 
     // 容器自然尺寸: 主轴为各子项主轴尺寸之和(加间距), 交叉轴取子项最大值.
-    Vec2f Measure(std::vector<FlexibleSlot const*> const& Slots, MeasureConstraints Constraints) const;
+    Vec2f measure(std::vector<FlexibleSlot const*> const& Slots, MeasureConstraints Constraints) const;
     // 依据 Content 计算每个子项外接矩形并排布.
-    void Arrange(std::vector<FlexibleSlot*> const& Slots, Rect Content) const;
+    void arrange(std::vector<FlexibleSlot*> const& Slots, Rect Content) const;
 
 private:
-    [[nodiscard]] bool IsHorizontal() const noexcept;
-    [[nodiscard]] bool IsReverse() const noexcept;
+    [[nodiscard]] bool isHorizontal() const noexcept;
+    [[nodiscard]] bool isReverse() const noexcept;
 };
 
 } // namespace caelum::ui

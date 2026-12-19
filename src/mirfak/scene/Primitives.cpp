@@ -26,7 +26,7 @@ namespace {
 constexpr float White = 1.0f; // 顶点色全白
 
 /** @brief 按 (N, U, V) 右手三元组生成一面(4 顶点 + 2 三角形, 法线 = N)。 */
-void pushFace(std::vector<VertexP3N3C4>& Vertices, std::vector<uint32_t>& Indices,
+void pushFace(std::vector<VertexPositionNormalColor>& Vertices, std::vector<uint32_t>& Indices,
               infra::Vec3f const& Normal, infra::Vec3f const& U, infra::Vec3f const& V,
               float HalfExtent)
 {
@@ -38,7 +38,7 @@ void pushFace(std::vector<VertexP3N3C4>& Vertices, std::vector<uint32_t>& Indice
     };
     uint32_t const Base = static_cast<uint32_t>(Vertices.size());
     for (infra::Vec3f const& Corner : Corners) {
-        Vertices.push_back(VertexP3N3C4 {
+        Vertices.push_back(VertexPositionNormalColor {
             Corner.x(), Corner.y(), Corner.z(),
             Normal.x(), Normal.y(), Normal.z(),
             White, White, White, White,
@@ -104,7 +104,7 @@ PrimitiveMesh makeUVSphere(uint32_t Sectors, uint32_t Rings, float Radius)
             float const NX = SinPhi * std::cos(Theta);
             float const NY = CosPhi;
             float const NZ = SinPhi * std::sin(Theta);
-            Result.Vertices.push_back(VertexP3N3C4 {
+            Result.Vertices.push_back(VertexPositionNormalColor {
                 NX * Radius, NY * Radius, NZ * Radius,
                 NX, NY, NZ,
                 White, White, White, White,
@@ -175,7 +175,7 @@ PrimitiveMesh makeIcosphere(uint32_t Subdivisions, float Radius)
     for (infra::Vec3f const& P : Points) {
         // P 已落在半径 Radius 球面上 → 法线 = P / Radius(单位化)。
         infra::Vec3f const N = (P / Radius).normalized();
-        Result.Vertices.push_back(VertexP3N3C4 {
+        Result.Vertices.push_back(VertexPositionNormalColor {
             P.x(), P.y(), P.z(),
             N.x(), N.y(), N.z(),
             White, White, White, White,
@@ -201,7 +201,7 @@ PrimitiveMesh makePlane(float HalfExtent)
         {-H, 0.0f, H}, {H, 0.0f, H}, {H, 0.0f, -H}, {-H, 0.0f, -H},
     };
     for (float const (&C)[3] : P) {
-        Result.Vertices.push_back(VertexP3N3C4 {
+        Result.Vertices.push_back(VertexPositionNormalColor {
             C[0], C[1], C[2],
             0.0f, 1.0f, 0.0f,
             White, White, White, White,
@@ -219,10 +219,10 @@ void PrimitiveMesh::computeBounds() noexcept
         Bounds = infra::AABB {};
         return;
     }
-    infra::Vec3f Min {Vertices[0].PX, Vertices[0].PY, Vertices[0].PZ};
+    infra::Vec3f Min {Vertices[0].PositionX, Vertices[0].PositionY, Vertices[0].PositionZ};
     infra::Vec3f Max = Min;
-    for (VertexP3N3C4 const& V : Vertices) {
-        infra::Vec3f const P {V.PX, V.PY, V.PZ};
+    for (VertexPositionNormalColor const& V : Vertices) {
+        infra::Vec3f const P {V.PositionX, V.PositionY, V.PositionZ};
         Min = infra::componentMin(Min, P);
         Max = infra::componentMax(Max, P);
     }

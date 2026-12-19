@@ -85,32 +85,32 @@ public:
     }
 
     /** @brief 销毁对象: 世代推进使全部旧句柄失效; 无效句柄为 no-op。 */
-    void destroy(HandleType H) noexcept
+    void destroy(HandleType HandleValue) noexcept
     {
-        if (!isAlive(H)) {
+        if (!isAlive(HandleValue)) {
             return;
         }
-        Slots[H.Index].Value.reset();
-        Slots[H.Index].Epoch++;
-        FreeList.push_back(H.Index);
+        Slots[HandleValue.Index].Value.reset();
+        Slots[HandleValue.Index].Epoch++;
+        FreeList.push_back(HandleValue.Index);
     }
 
     /** @brief 按句柄取对象; 句柄失效(悬垂/错池/世代不符)返回 nullptr。 */
-    [[nodiscard]] T* get(HandleType H) noexcept
+    [[nodiscard]] T* get(HandleType HandleValue) noexcept
     {
-        return isAlive(H) ? &*Slots[H.Index].Value : nullptr;
+        return isAlive(HandleValue) ? &*Slots[HandleValue.Index].Value : nullptr;
     }
 
-    [[nodiscard]] T const* get(HandleType H) const noexcept
+    [[nodiscard]] T const* get(HandleType HandleValue) const noexcept
     {
-        return isAlive(H) ? &*Slots[H.Index].Value : nullptr;
+        return isAlive(HandleValue) ? &*Slots[HandleValue.Index].Value : nullptr;
     }
 
     /** @brief 句柄有效性三重校验: 索引在界 && 槽位有值 && 世代匹配。 */
-    [[nodiscard]] bool isAlive(HandleType H) const noexcept
+    [[nodiscard]] bool isAlive(HandleType HandleValue) const noexcept
     {
-        return H.Index < Slots.size() && Slots[H.Index].Value.has_value()
-            && Slots[H.Index].Epoch == H.Epoch;
+        return HandleValue.Index < Slots.size() && Slots[HandleValue.Index].Value.has_value()
+            && Slots[HandleValue.Index].Epoch == HandleValue.Epoch;
     }
 
     /** @brief 全池失效(逐槽世代推进 + 重建空闲链表), 槽位存储保留。 */

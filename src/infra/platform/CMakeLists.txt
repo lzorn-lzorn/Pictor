@@ -24,7 +24,53 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/external/SDL "${CMAKE_BINARY_DIR}/external/
                  EXCLUDE_FROM_ALL)
 
 # ---------------------------------------------------------------------------
-# PlatformCore — 平台无关前端 + Null/Mock 后端 + 字体提供者
+# PlatformFont — font/ 子模块全部实现: 系统字体发现提供者(CoreText/Null)
+# + 字体文本后端(FreeType + HarfBuzz: 解析/整形/光栅化/排版).
+# 平台头不出公共头; freetype/harfbuzz 为 PRIVATE 依赖, 上层(caelum
+# FontService / 引擎文字子系统)只面对 FontTextBackend 头. 独立于
+# PlatformCore 的窗口/事件前端, caelum 可只链接本目标获得全部字体能力.
+# ---------------------------------------------------------------------------
+# harfbuzz 的 hb-ft 互操作: 其 CMake 检测到已存在的 freetype 目标即自动
+# 开启(HB_HAVE_FREETYPE 由 TARGET freetype 推断), 因此 freetype 必须先配.
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/freetype "${CMAKE_BINARY_DIR}/external/freetype"
+                 EXCLUDE_FROM_ALL)
+
+set(HB_CMAKE_SHOW_NOTICE OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_SUBSET OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_RASTER OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_VECTOR OFF CACHE BOOL "" FORCE)
+set(HB_BUILD_GPU OFF CACHE BOOL "" FORCE)
+set(HB_HAVE_CORETEXT OFF CACHE BOOL "" FORCE)   # 仅需 'ot' 整形器, 免 CoreText 链接
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/harfbuzz "${CMAKE_BINARY_DIR}/external/harfbuzz"
+                 EXCLUDE_FROM_ALL)
+
+add_library(PlatformFont STATIC
+    font/FontTextBackend.cpp
+    font/SystemFontDiscovery.cpp
+    font/NullFontProvider.cpp
+)
+
+# 系统字体提供者: 字体发现与窗口后端解耦, 按平台选择实现
+#   Apple   — CoreText(纯 C API, 无窗口依赖, headless 可用)
+#   其余    — Null 占位(能力 false; DirectWrite/fontconfig 提供者待补)
+if(APPLE)
+    target_sources(PlatformFont PRIVATE font/CoreTextFontProvider.cpp)
+    target_link_libraries(PlatformFont PUBLIC "-framework CoreText" "-framework CoreFoundation")
+endif()
+
+target_include_directories(PlatformFont PUBLIC . ../..)
+target_link_libraries(PlatformFont PUBLIC InfraCommon PRIVATE freetype harfbuzz)
+target_compile_features(PlatformFont PUBLIC cxx_std_23)
+
+if(MSVC)
+    target_compile_options(PlatformFont PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(PlatformFont PRIVATE -Wall -Wextra)
+endif()
+
+# ---------------------------------------------------------------------------
+# PlatformCore — 平台无关前端 + Null/Mock 后端(字体提供者与文本后端在
+# PlatformFont, 经 PUBLIC 链接带入)
 # ---------------------------------------------------------------------------
 add_library(PlatformCore STATIC
     GenericApplication.cpp
@@ -38,25 +84,16 @@ add_library(PlatformCore STATIC
     impl/WindowManagerImpl.cpp
     backends/MockBackend.cpp
     backends/NullBackend.cpp
-    font/NullFontProvider.cpp
     time/TimeGeneric.cpp
     time/TimeWin32.cpp
     time/TimeApple.cpp
     time/TimeLinux.cpp
 )
 
-# 系统字体提供者: 字体发现与窗口后端解耦, 按平台选择实现
-#   Apple   — CoreText(纯 C API, 无窗口依赖, headless 可用)
-#   其余    — Null 占位(能力 false; DirectWrite/fontconfig 提供者待补)
-if(APPLE)
-    target_sources(PlatformCore PRIVATE font/CoreTextFontProvider.cpp)
-    target_link_libraries(PlatformCore PUBLIC "-framework CoreText" "-framework CoreFoundation")
-endif()
-
 # PUBLIC 暴露 platform/ 与 src/(模块根)两级, 使模块内部与外部都能以
 # <infra/platform/...> 前缀引用.
 target_include_directories(PlatformCore PUBLIC . ../..)
-target_link_libraries(PlatformCore PUBLIC Infra)
+target_link_libraries(PlatformCore PUBLIC Infra PlatformFont)
 target_compile_features(PlatformCore PUBLIC cxx_std_23)
 
 if(MSVC)

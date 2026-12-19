@@ -15,26 +15,26 @@ namespace caelum::ui {
 
 namespace {
 
-Vec2f GetPaddingSize(Padding Insets)
+Vec2f paddingSize(Padding Insets)
 {
     return {Insets.L + Insets.R, Insets.T + Insets.B};
 }
 
-Vec2f SubtractPadding(Vec2f Size, Padding Insets)
+Vec2f subtractPadding(Vec2f Size, Padding Insets)
 {
-    const Vec2f Total = GetPaddingSize(Insets);
-    return {std::max(0.0f, Size.X - Total.X), std::max(0.0f, Size.Y - Total.Y)};
+    const Vec2f Total = paddingSize(Insets);
+    return {std::max(0.0f, Size.x() - Total.x()), std::max(0.0f, Size.y() - Total.y())};
 }
 
-void ValidateNonNegative(float Value, char const* Name)
+void validateNonNegative(float Value, char const* Name)
 {
     if (!std::isfinite(Value) || Value < 0)
     {
-        ThrowInvalidArgument(std::string(Name) + " must be finite and nonnegative");
+        throwInvalidArgument(std::string(Name) + " must be finite and nonnegative");
     }
 }
 
-bool IsActivationKey(UiKeyEvent const& Event)
+bool isActivationKey(UiKeyEvent const& Event)
 {
     return Event.Key == EKey::Space || Event.Key == EKey::Return;
 }
@@ -43,179 +43,179 @@ bool IsActivationKey(UiKeyEvent const& Event)
 
 Button::Button()
 {
-    SetAcceptEvents(true);
-    SetFocusable(true);
+    setAcceptEvents(true);
+    setFocusable(true);
 }
 
 Button::Button(std::unique_ptr<Widget> Content) : Button()
 {
-    SetChild(std::move(Content));
+    setChild(std::move(Content));
 }
 
-void Button::SetBackgroundColor(Color Value)
+void Button::setBackgroundColor(Color Value)
 {
-    BackgroundColor_ = Value;
-    InvalidateVisual();
+    BackgroundColor = Value;
+    invalidateVisual();
 }
 
-void Button::SetHoverColor(Color Value)
+void Button::setHoverColor(Color Value)
 {
-    HoverColor_ = Value;
-    InvalidateVisual();
+    HoverColor = Value;
+    invalidateVisual();
 }
 
-void Button::SetPressedColor(Color Value)
+void Button::setPressedColor(Color Value)
 {
-    PressedColor_ = Value;
-    InvalidateVisual();
+    PressedColor = Value;
+    invalidateVisual();
 }
 
-void Button::SetDisabledColor(Color Value)
+void Button::setDisabledColor(Color Value)
 {
-    DisabledColor_ = Value;
-    InvalidateVisual();
+    DisabledColor = Value;
+    invalidateVisual();
 }
 
-void Button::SetBorderThickness(float Value)
+void Button::setBorderThickness(float Value)
 {
-    ValidateNonNegative(Value, "BorderThickness");
-    BorderThickness_ = Value;
-    InvalidateVisual();
+    validateNonNegative(Value, "BorderThickness");
+    BorderThickness = Value;
+    invalidateVisual();
 }
 
-void Button::SetCornerRadius(float Value)
+void Button::setCornerRadius(float Value)
 {
-    ValidateNonNegative(Value, "CornerRadius");
-    CornerRadius_ = Value;
-    InvalidateVisual();
+    validateNonNegative(Value, "CornerRadius");
+    CornerRadius = Value;
+    invalidateVisual();
 }
 
-void Button::SetPadding(Padding Value)
+void Button::setPadding(Padding Value)
 {
-    PaddingValue_ = Value;
-    if (auto* Slot = GetChildSlot())
+    PaddingValue = Value;
+    if (auto* Slot = childSlot())
     {
-        Slot->SetPadding(Value);
+        Slot->setPadding(Value);
     }
 }
 
-void Button::SetEnabled(bool Value)
+void Button::setEnabled(bool Value)
 {
-    if (IsEnabled() == Value)
+    if (isEnabled() == Value)
     {
         return;
     }
-    Widget::SetEnabled(Value);
+    Widget::setEnabled(Value);
     if (!Value)
     {
         // 用状态位助手复位, 使 Hover/Pressed 变化回调保持同步.
-        SetPressed(false);
-        KeyPressed_ = false;
+        setPressed(false);
+        KeyPressed = false;
     }
-    InvalidateVisual();
+    invalidateVisual();
 }
 
-Vec2f Button::OnMeasure(MeasureConstraints Constraints) const
+Vec2f Button::onMeasure(MeasureConstraints Constraints) const
 {
-    const Vec2f Inner = SubtractPadding({Constraints.MaxW, Constraints.MaxH}, PaddingValue_);
+    const Vec2f Inner = subtractPadding({Constraints.MaxW, Constraints.MaxH}, PaddingValue);
     Vec2f Desired{};
-    if (Widget const* Child = GetChild())
+    if (Widget const* Child = child())
     {
-        Desired = Child->Measure({0, Inner.X, 0, Inner.Y});
+        Desired = Child->measure({0, Inner.x(), 0, Inner.y()});
     }
-    return Desired + GetPaddingSize(PaddingValue_);
+    return Desired + paddingSize(PaddingValue);
 }
 
-void Button::OnArrange(Rect)
+void Button::onArrange(Rect)
 {
-    SyncChildSlot();
+    syncChildSlot();
 }
 
-void Button::OnPaint(PaintContext& Context) const
+void Button::onPaint(PaintContext& Context) const
 {
-    const Rect R{0, 0, GetBounds().W, GetBounds().H};
-    Context.FillRoundedRect(R, CornerRadius_, GetEffectiveFillColor());
-    if (BorderThickness_ > 0)
+    const Rect R{0, 0, bounds().W, bounds().H};
+    Context.fillRoundedRect(R, CornerRadius, effectiveFillColor());
+    if (BorderThickness > 0)
     {
-        Context.StrokeRoundedRect(R, CornerRadius_, BorderColor_, BorderThickness_);
-    }
-}
-
-void Button::OnStateChanged(EWidgetState OldState, EWidgetState NewState)
-{
-    Widget::OnStateChanged(OldState, NewState);
-    const bool Hovered = HasState(NewState, EWidgetState::Hovered);
-    const bool Pressed = HasState(NewState, EWidgetState::Pressed);
-    const bool OldHovered = HasState(OldState, EWidgetState::Hovered);
-    const bool OldPressed = HasState(OldState, EWidgetState::Pressed);
-    if (Hovered != OldHovered && !OnHoverChanged_.Empty())
-    {
-        OnHoverChanged_(Hovered);
-    }
-    if (Pressed != OldPressed && !OnPressedChanged_.Empty())
-    {
-        OnPressedChanged_(Pressed);
+        Context.strokeRoundedRect(R, CornerRadius, BorderColor, BorderThickness);
     }
 }
 
-EventReply Button::OnPointerDown(UiPointerEvent const& Event, Point)
+void Button::onStateChanged(EWidgetState OldState, EWidgetState NewState)
 {
-    if (!IsEffectivelyEnabled() || Event.Button != 0)
+    Widget::onStateChanged(OldState, NewState);
+    const bool Hovered = hasState(NewState, EWidgetState::Hovered);
+    const bool Pressed = hasState(NewState, EWidgetState::Pressed);
+    const bool OldHovered = hasState(OldState, EWidgetState::Hovered);
+    const bool OldPressed = hasState(OldState, EWidgetState::Pressed);
+    if (Hovered != OldHovered && !HoverChanged.isEmpty())
+    {
+        HoverChanged(Hovered);
+    }
+    if (Pressed != OldPressed && !PressedChanged.isEmpty())
+    {
+        PressedChanged(Pressed);
+    }
+}
+
+EventReply Button::onPointerDown(UiPointerEvent const& Event, Point)
+{
+    if (!isEffectivelyEnabled() || Event.Button != 0)
     {
         return EventReplyUnhandled;
     }
-    SetPressed(true);
-    if (!OnDown_.Empty())
+    setPressed(true);
+    if (!Down.isEmpty())
     {
-        OnDown_();
+        Down();
     }
     return EventReplyHandled;
 }
 
-EventReply Button::OnPointerUp(UiPointerEvent const& Event, Point)
+EventReply Button::onPointerUp(UiPointerEvent const& Event, Point)
 {
     if (Event.Button != 0)
     {
         return EventReplyUnhandled;
     }
-    SetPressed(false);
-    if (!IsEffectivelyEnabled())
+    setPressed(false);
+    if (!isEffectivelyEnabled())
     {
         return EventReplyUnhandled;
     }
-    if (!OnUp_.Empty())
+    if (!Up.isEmpty())
     {
-        OnUp_();
+        Up();
     }
     return EventReplyHandled;
 }
 
-EventReply Button::OnPointerClicked(UiPointerEvent const& Event, Point)
+EventReply Button::onPointerClicked(UiPointerEvent const& Event, Point)
 {
-    if (!IsEffectivelyEnabled() || Event.Button != 0)
+    if (!isEffectivelyEnabled() || Event.Button != 0)
     {
         return EventReplyUnhandled;
     }
-    FireClick();
+    fireClick();
     return EventReplyHandled;
 }
 
-EventReply Button::OnPointerEnter(UiPointerEvent const&, Point)
+EventReply Button::onPointerEnter(UiPointerEvent const&, Point)
 {
-    // 悬停状态位由路由层维护(§2.1); 此处仅处理视觉与回调经 OnStateChanged 触发.
-    return IsEffectivelyEnabled() ? EventReplyHandled : EventReplyUnhandled;
+    // 悬停状态位由路由层维护(§2.1); 此处仅处理视觉与回调经 onStateChanged 触发.
+    return isEffectivelyEnabled() ? EventReplyHandled : EventReplyUnhandled;
 }
 
-EventReply Button::OnPointerLeave(UiPointerEvent const&, Point)
+EventReply Button::onPointerLeave(UiPointerEvent const&, Point)
 {
     // 指针移出时取消按下视觉, 避免拖出后释放导致状态滞留(参考语义).
-    SetPressed(false);
-    return IsEffectivelyEnabled() ? EventReplyHandled : EventReplyUnhandled;
+    setPressed(false);
+    return isEffectivelyEnabled() ? EventReplyHandled : EventReplyUnhandled;
 }
 
-EventReply Button::OnKeyDown(UiKeyEvent const& Event)
+EventReply Button::onkeydown(UiKeyEvent const& Event)
 {
-    if (!IsEffectivelyEnabled() || !IsActivationKey(Event))
+    if (!isEffectivelyEnabled() || !isActivationKey(Event))
     {
         return EventReplyUnhandled;
     }
@@ -223,76 +223,76 @@ EventReply Button::OnKeyDown(UiKeyEvent const& Event)
     {
         return EventReplyHandled;
     }
-    KeyPressed_ = true;
-    SetPressed(true);
+    KeyPressed = true;
+    setPressed(true);
     return EventReplyHandled;
 }
 
-EventReply Button::OnKeyUp(UiKeyEvent const& Event)
+EventReply Button::onkeyup(UiKeyEvent const& Event)
 {
-    if (!IsActivationKey(Event))
+    if (!isActivationKey(Event))
     {
         return EventReplyUnhandled;
     }
-    const bool WasPressed = KeyPressed_;
-    KeyPressed_ = false;
-    SetPressed(false);
-    if (IsEffectivelyEnabled() && WasPressed)
+    const bool WasPressed = KeyPressed;
+    KeyPressed = false;
+    setPressed(false);
+    if (isEffectivelyEnabled() && WasPressed)
     {
-        FireClick();
+        fireClick();
         return EventReplyHandled;
     }
     return EventReplyUnhandled;
 }
 
-void Button::OnFocusLost()
+void Button::onFocusLost()
 {
-    SetPressed(false);   // §5.4 兼容: 失焦复位按压态
+    setPressed(false);   // §5.4 兼容: 失焦复位按压态
 }
 
-Color Button::GetEffectiveFillColor() const noexcept
+Color Button::effectiveFillColor() const noexcept
 {
-    if (!IsEffectivelyEnabled())
+    if (!isEffectivelyEnabled())
     {
-        return DisabledColor_;
+        return DisabledColor;
     }
-    if (IsPressed())
+    if (isPressed())
     {
-        return PressedColor_;
+        return PressedColor;
     }
-    if (IsHovered())
+    if (isHovered())
     {
-        return HoverColor_;
+        return HoverColor;
     }
-    return BackgroundColor_;
+    return BackgroundColor;
 }
 
-void Button::SetPressed(bool Value)
+void Button::setPressed(bool Value)
 {
-    SetStateBits(EWidgetState::Pressed, Value);
+    setStateBits(EWidgetState::Pressed, Value);
 }
 
-void Button::FireClick()
+void Button::fireClick()
 {
-    if (!OnClick_.Empty())
+    if (!Click.isEmpty())
     {
-        OnClick_();
+        Click();
     }
 }
 
-void Button::SyncChildSlot()
+void Button::syncChildSlot()
 {
-    if (auto* Slot = GetChildSlot())
+    if (auto* Slot = childSlot())
     {
-        if (!Slot->IsLayoutEnabled())
+        if (!Slot->isLayoutEnabled())
         {
-            Slot->SetLayoutEnabled(true);
+            Slot->setLayoutEnabled(true);
         }
-        const Padding Current = Slot->GetPadding();
-        if (Current.L != PaddingValue_.L || Current.T != PaddingValue_.T ||
-            Current.R != PaddingValue_.R || Current.B != PaddingValue_.B)
+        const Padding Current = Slot->padding();
+        if (Current.L != PaddingValue.L || Current.T != PaddingValue.T ||
+            Current.R != PaddingValue.R || Current.B != PaddingValue.B)
         {
-            Slot->SetPadding(PaddingValue_);
+            Slot->setPadding(PaddingValue);
         }
     }
 }

@@ -12,7 +12,7 @@
 namespace caelum::ui {
 
 // UI 渲染模式.
-enum class EUIMode : std::uint8_t
+enum class EUIMode : uint8_t
 {
     Immediate,   // 立即模式: 每帧重新布局/重建/上传
     Retained,    // 保留模式(默认): 仅失效时重算, 复用上次结果
@@ -24,20 +24,20 @@ public:
     virtual ~IUIRenderer() = default;
 
     // 成功时开始帧(必须配对 endFrame); 返回 false 时未开始帧.
-    virtual bool CanBeginFrame(UIFrameInfo const& Frame) = 0;
+    virtual bool canBeginFrame(UIFrameInfo const& frame) = 0;
 
     // 提交绘制列表; 须在成功开始帧后、结束帧前调用; 各次调用按顺序绘制.
-    virtual void SubmitDrawList(UIDrawList const& DrawList, bool ReuseBuffers = false) = 0;
+    virtual void submitDrawList(UIDrawList const& DrawList, bool ReuseBuffers = false) = 0;
 
-    virtual void EndFrame() = 0;
+    virtual void endFrame() = 0;
 
     // 渲染器当前所处的 UI 模式(驱动是否启用增量布局与绘制).
-    [[nodiscard]] virtual EUIMode GetUIMode() const noexcept = 0;
+    [[nodiscard]] virtual EUIMode uiMode() const noexcept = 0;
 
     // 纹理协议: RGBA8; 整张创建 / 子矩形更新(图集脏区, §4.5).
-    virtual TextureHandle CreateTexture(UITextureData const& Data) = 0;
-    virtual void UpdateTexture(TextureHandle Texture, UITextureUpdate const& Update) = 0;
-    virtual void DestroyTexture(TextureHandle Texture) = 0;
+    virtual TextureHandle createTexture(UITextureData const& Data) = 0;
+    virtual void updateTexture(TextureHandle Texture, UITextureUpdate const& Update) = 0;
+    virtual void destroyTexture(TextureHandle Texture) = 0;
 
 protected:
     IUIRenderer() = default;

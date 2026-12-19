@@ -2,7 +2,7 @@
 // ============================================================================
 //
 // 覆盖:
-//   1. PushRect 单矩形: 顶点/索引/命令数量与区间、Validate 通过;
+//   1. pushRect 单矩形: 顶点/索引/命令数量与区间、Validate 通过;
 //   2. 多矩形: 命令区间连续覆盖;
 //   3. 立即模式按钮: 无输入不点击 / 点击命中 / 窗口外的按钮不响应;
 //   4. 滑条: 拖动到 50% 位置 → 值 ≈ 中值; Min>Max 时值 clamp 且不崩;
@@ -19,10 +19,10 @@
 
 using namespace pictor::mirfak::ui;
 
-PICTOR_TEST_CASE(UI_PushRect_SingleRect)
+PICTOR_TEST_CASE(UI_pushRect_SingleRect)
 {
     UIDrawList List;
-    PushRect(List, Rect{10.0f, 20.0f, 100.0f, 50.0f}, infra::LinearColor4D{1.0f, 0.5f, 0.25f, 1.0f});
+    pushRect(List, Rect{10.0f, 20.0f, 100.0f, 50.0f}, infra::LinearColor4D{1.0f, 0.5f, 0.25f, 1.0f});
 
     PICTOR_CHECK_EQ(List.Vertices.size(), size_t(4));
     PICTOR_CHECK_EQ(List.Indices.size(), size_t(6));
@@ -62,16 +62,16 @@ PICTOR_TEST_CASE(UI_PushRect_SingleRect)
     PICTOR_CHECK_EQ(List.Indices[4], 2u);
     PICTOR_CHECK_EQ(List.Indices[5], 3u);
 
-    PICTOR_CHECK(List.Validate());
+    PICTOR_CHECK(List.validate());
 }
 
-PICTOR_TEST_CASE(UI_PushRect_CommandContiguity)
+PICTOR_TEST_CASE(UI_pushRect_CommandContiguity)
 {
     UIDrawList List;
-    PushRect(List, Rect{0.0f, 0.0f, 10.0f, 10.0f}, infra::LinearColor4D::white());
-    PushRect(List, Rect{20.0f, 20.0f, 30.0f, 30.0f}, infra::LinearColor4D::red(),
+    pushRect(List, Rect{0.0f, 0.0f, 10.0f, 10.0f}, infra::LinearColor4D::white());
+    pushRect(List, Rect{20.0f, 20.0f, 30.0f, 30.0f}, infra::LinearColor4D::red(),
              std::optional<Rect>{Rect{0.0f, 0.0f, 64.0f, 64.0f}}, 4.0f, 1, true);
-    PushRect(List, Rect{5.0f, 5.0f, 8.0f, 8.0f}, infra::LinearColor4D::green());
+    pushRect(List, Rect{5.0f, 5.0f, 8.0f, 8.0f}, infra::LinearColor4D::green());
 
     PICTOR_CHECK_EQ(List.Vertices.size(), size_t(12));
     PICTOR_CHECK_EQ(List.Indices.size(), size_t(18));
@@ -91,7 +91,7 @@ PICTOR_TEST_CASE(UI_PushRect_CommandContiguity)
     PICTOR_CHECK_EQ(List.Commands[1].TextureSlot, 1u);
     PICTOR_CHECK(List.Commands[1].Textured);
 
-    PICTOR_CHECK(List.Validate());
+    PICTOR_CHECK(List.validate());
 }
 
 PICTOR_TEST_CASE(UI_Immediate_ButtonClicks)
@@ -99,28 +99,28 @@ PICTOR_TEST_CASE(UI_Immediate_ButtonClicks)
     ImmediateContext Context;
 
     // 无输入 → 不点击
-    Context.Begin(800.0f, 600.0f, {});
-    bool const NoInput = Context.Button(Rect{100.0f, 100.0f, 120.0f, 40.0f});
-    Context.End();
+    Context.begin(800.0f, 600.0f, {});
+    bool const NoInput = Context.button(Rect{100.0f, 100.0f, 120.0f, 40.0f});
+    Context.end();
     PICTOR_CHECK(!NoInput);
 
     // 注入点击(按钮内): Lmb=true, LmbHeld=false → 点击
     ImmediateContext::Input Click;
     Click.MouseX = 150.0f;
     Click.MouseY = 110.0f;
-    Click.Lmb = true;
-    Click.LmbHeld = false;
-    Context.Begin(800.0f, 600.0f, Click);
-    bool const Clicked = Context.Button(Rect{100.0f, 100.0f, 120.0f, 40.0f});
-    Context.End();
+    Click.LeftPressed = true;
+    Click.LeftHeld = false;
+    Context.begin(800.0f, 600.0f, Click);
+    bool const Clicked = Context.button(Rect{100.0f, 100.0f, 120.0f, 40.0f});
+    Context.end();
     PICTOR_CHECK(Clicked);
 
     // 窗口外的按钮不响应(裁剪与命中一致)
-    Context.Begin(800.0f, 600.0f, Click);
-    PICTOR_CHECK(Context.BeginWindow("win", Rect{100.0f, 100.0f, 200.0f, 200.0f}));
-    bool const Outside = Context.Button(Rect{400.0f, 100.0f, 80.0f, 40.0f});
-    Context.EndWindow();
-    Context.End();
+    Context.begin(800.0f, 600.0f, Click);
+    PICTOR_CHECK(Context.beginWindow("win", Rect{100.0f, 100.0f, 200.0f, 200.0f}));
+    bool const Outside = Context.button(Rect{400.0f, 100.0f, 80.0f, 40.0f});
+    Context.endWindow();
+    Context.end();
     PICTOR_CHECK(!Outside);
 }
 
@@ -132,20 +132,20 @@ PICTOR_TEST_CASE(UI_Immediate_SliderDrag)
     ImmediateContext::Input Drag;
     Drag.MouseX = 200.0f; // 轨道 {100,0,200,20} 的中点
     Drag.MouseY = 10.0f;
-    Drag.Lmb = false;
-    Drag.LmbHeld = true;
-    Context.Begin(800.0f, 600.0f, Drag);
+    Drag.LeftPressed = false;
+    Drag.LeftHeld = true;
+    Context.begin(800.0f, 600.0f, Drag);
     float Value = 0.0f;
-    bool const Active = Context.Slider(Rect{100.0f, 0.0f, 200.0f, 20.0f}, &Value, 0.0f, 10.0f);
-    Context.End();
+    bool const Active = Context.slider(Rect{100.0f, 0.0f, 200.0f, 20.0f}, &Value, 0.0f, 10.0f);
+    Context.end();
     PICTOR_CHECK(Active);
     PICTOR_CHECK_NEAR(Value, 5.0, 0.001);
 
     // Min > Max: 行为安全(不崩), 值 clamp 进 [min, max]
-    Context.Begin(800.0f, 600.0f, Drag);
+    Context.begin(800.0f, 600.0f, Drag);
     float Weird = 42.0f;
-    bool const Active2 = Context.Slider(Rect{100.0f, 0.0f, 200.0f, 20.0f}, &Weird, 10.0f, 0.0f);
-    Context.End();
+    bool const Active2 = Context.slider(Rect{100.0f, 0.0f, 200.0f, 20.0f}, &Weird, 10.0f, 0.0f);
+    Context.end();
     PICTOR_CHECK(Weird >= 0.0f && Weird <= 10.0f);
     (void)Active2; // 返回值语义不在此断言
 }
@@ -153,13 +153,13 @@ PICTOR_TEST_CASE(UI_Immediate_SliderDrag)
 PICTOR_TEST_CASE(UI_Immediate_WindowClip)
 {
     ImmediateContext Context;
-    Context.Begin(800.0f, 600.0f, {});
-    PICTOR_CHECK(Context.BeginWindow("clip test", Rect{100.0f, 100.0f, 300.0f, 200.0f}));
-    Context.DrawRect(Rect{0.0f, 0.0f, 40.0f, 40.0f}, infra::LinearColor4D::red());
-    Context.EndWindow();
-    Context.End();
+    Context.begin(800.0f, 600.0f, {});
+    PICTOR_CHECK(Context.beginWindow("clip test", Rect{100.0f, 100.0f, 300.0f, 200.0f}));
+    Context.drawRect(Rect{0.0f, 0.0f, 40.0f, 40.0f}, infra::LinearColor4D::red());
+    Context.endWindow();
+    Context.end();
 
-    UIDrawList const& List = Context.DrawList();
+    UIDrawList const& List = Context.drawList();
     PICTOR_CHECK(!List.Commands.empty());
 
     // 全部命令带 Clip 且裁剪在窗口矩形内
@@ -170,7 +170,7 @@ PICTOR_TEST_CASE(UI_Immediate_WindowClip)
         PICTOR_CHECK(Cmd.Clip->right() <= 400.0f + 1e-4);
         PICTOR_CHECK(Cmd.Clip->bottom() <= 300.0f + 1e-4);
     }
-    PICTOR_CHECK(List.Validate());
+    PICTOR_CHECK(List.validate());
 }
 
 PICTOR_TEST_CASE(UI_Validate_RejectsBadCommands)
@@ -186,7 +186,7 @@ PICTOR_TEST_CASE(UI_Validate_RejectsBadCommands)
         Bad.FirstIndex = 0;
         Bad.IndexCount = 11; // 11 % 3 != 0
         List.Commands.push_back(Bad);
-        PICTOR_CHECK(!List.Validate());
+        PICTOR_CHECK(!List.validate());
     }
     // 顶点区间越界
     {
@@ -199,7 +199,7 @@ PICTOR_TEST_CASE(UI_Validate_RejectsBadCommands)
         Over.FirstIndex = 0;
         Over.IndexCount = 6;
         List.Commands.push_back(Over);
-        PICTOR_CHECK(!List.Validate());
+        PICTOR_CHECK(!List.validate());
     }
     // 命令区间不连续(第二条命令未从第一条终点接续)
     {
@@ -208,13 +208,13 @@ PICTOR_TEST_CASE(UI_Validate_RejectsBadCommands)
         List.Indices.resize(18);
         List.Commands.push_back(UIDrawCommand{0u, 4u, 0u, 6u, std::nullopt, 0u, 0u, 0.0f, false});
         List.Commands.push_back(UIDrawCommand{8u, 4u, 6u, 6u, std::nullopt, 0u, 0u, 0.0f, false}); // FirstVertex 应为 4
-        PICTOR_CHECK(!List.Validate());
+        PICTOR_CHECK(!List.validate());
     }
     // 正常列表应通过(对照)
     {
         UIDrawList List;
-        PushRect(List, Rect{0.0f, 0.0f, 16.0f, 16.0f}, infra::LinearColor4D::white());
-        PushRect(List, Rect{8.0f, 8.0f, 16.0f, 16.0f}, infra::LinearColor4D::white());
-        PICTOR_CHECK(List.Validate());
+        pushRect(List, Rect{0.0f, 0.0f, 16.0f, 16.0f}, infra::LinearColor4D::white());
+        pushRect(List, Rect{8.0f, 8.0f, 16.0f, 16.0f}, infra::LinearColor4D::white());
+        PICTOR_CHECK(List.validate());
     }
 }

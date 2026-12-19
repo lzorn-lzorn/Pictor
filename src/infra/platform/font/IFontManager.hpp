@@ -3,7 +3,7 @@
 // 职责边界(与 GenericApplication 其余子模块一致):
 //   * 本接口只回答"系统里有什么字体、这个需求该用哪个文件" —— 字体发现;
 //   * 字体文件解析(度量/轮廓)、整形(复杂脚本/Bidi)、光栅化与排版属于
-//     引擎文字子系统(FreeType / HarfBuzz), 不在平台层.
+//     字体文本后端(FontTextBackend, FreeType / HarfBuzz, 同目录).
 //
 // 系统字体库变更(安装/卸载字体)经事件队列以 FontDatabaseChanged 事件
 // 通知: 后端维护字体库版本号, 前端在 pump 期间对账并发出事件 —— 与

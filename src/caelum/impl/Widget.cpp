@@ -3,14 +3,14 @@
 // 相对参考实现的差异(v2 §3):
 //   B1 已内建于参考 CanvasSlot(此处保留)
 //   B2 面板绘制/命中改用 Z 序索引缓存(稳态零排序)
-//   B3 测量缓存(约束 + MeasureVersion)
+//   B3 测量缓存(约束 + measureVersion)
 //   B5 命中测试补可见性判定
-//   B6 SetRenderTransform 产生失效
+//   B6 setRenderTransform 产生失效
 //   B7 EVisibility 三态(Collapsed 不参与布局/绘制/命中)
-//   新增: 状态位(SetStateBits/OnStateChanged)、结构变更通知、UiId、悬空防护.
-// 评审修复: P0-1 延迟销毁(Paint 无关, 见 Slot/DestroyQueue)/ P2-4 局部坐标
-// 命中判定 / P2-6 去 RTTI(AsPanelSlot)/ P2-7 FindById 通用遍历 /
-// P2-9 局部重绘(分段缓存: 自身 OnPaint 缓存, 子级始终遍历).
+//   新增: 状态位(setStateBits/onStateChanged)、结构变更通知、UiId、悬空防护.
+// 评审修复: P0-1 延迟销毁(paint 无关, 见 Slot/DestroyQueue)/ P2-4 局部坐标
+// 命中判定 / P2-6 去 RTTI(asPanelSlot)/ P2-7 findById 通用遍历 /
+// P2-9 局部重绘(分段缓存: 自身 onPaint 缓存, 子级始终遍历).
 
 #include <caelum/Widget.hpp>
 
@@ -29,30 +29,30 @@ namespace caelum::ui {
 
 namespace {
 
-// 布局缓存相关失效(使测量缓存作废的原因; 纯 Paint/HitTest 不重测).
+// 布局缓存相关失效(使测量缓存作废的原因; 纯 paint/hitTest 不重测).
 constexpr EInvalidationReason LayoutInvalidationReasons =
     EInvalidationReason::IVisual | EInvalidationReason::Visibility | EInvalidationReason::ChildOrder;
 
 // 挂接前置校验: 必须在插槽创建/所有权转移之前完成 —— 否则异常路径会
 // 双重释放已挂接控件或破坏祖先链(§2.1 所有权不变式).
-void ValidateAttach(Widget const& Parent, Widget const* Child)
+void validateattach(Widget const& Parent, Widget const* Child)
 {
     if (!Child)
     {
-        ThrowInvalidArgument("Cannot attach a null widget");
+        throwInvalidArgument("Cannot attach a null widget");
     }
-    if (Child->GetSlot())
+    if (Child->slot())
     {
-        ThrowInvalidArgument("Widget is already attached");
+        throwInvalidArgument("Widget is already attached");
     }
     for (Widget const* Ancestor = &Parent; Ancestor;)
     {
         if (Ancestor == Child)
         {
-            ThrowInvalidArgument("Widget attachment would create a cycle");
+            throwInvalidArgument("Widget attachment would create a cycle");
         }
-        Slot const* AncestorSlot = Ancestor->GetSlot();
-        Ancestor = AncestorSlot ? AncestorSlot->GetParent() : nullptr;
+        Slot const* AncestorSlot = Ancestor->slot();
+        Ancestor = AncestorSlot ? AncestorSlot->parent() : nullptr;
     }
 }
 
@@ -64,7 +64,7 @@ void WidgetDeleter::operator()(Widget* W) const noexcept
     std::unique_ptr<Widget> Owned(W);
     try
     {
-        if (Queue && Queue->IsDispatching())
+        if (Queue && Queue->isDispatching())
         {
             Queue->Pending.push_back(std::move(Owned));
             return;
@@ -79,61 +79,61 @@ void WidgetDeleter::operator()(Widget* W) const noexcept
 Widget::~Widget()
 {
     // 控件必须经插槽脱离后再销毁(插槽独占所有权; 悬挂的挂接是使用错误).
-    CAELUM_ASSERT(ParentSlot_ == nullptr, "Widget destroyed while still attached to a slot");
+    CAELUM_ASSERT(ParentSlot == nullptr, "Widget destroyed while still attached to a slot");
 }
 
 // ============================ 可见性与状态 ================================
 
-void Widget::SetVisibility(EVisibility Value) noexcept
+void Widget::setVisibility(EVisibility Value) noexcept
 {
-    if (Visibility_ == Value)
+    if (Visibility == Value)
     {
         return;
     }
     // Collapsed 切换影响父布局(§2.1 三态): 联动 IVisual 使父重排.
     const bool LayoutAffected =
-        Value == EVisibility::Collapsed || Visibility_ == EVisibility::Collapsed;
-    Visibility_ = Value;
-    Invalidate(EInvalidationReason::Visibility |
+        Value == EVisibility::Collapsed || Visibility == EVisibility::Collapsed;
+    Visibility = Value;
+    invalidate(EInvalidationReason::Visibility |
                (LayoutAffected ? EInvalidationReason::IVisual : EInvalidationReason::None));
 }
 
-void Widget::SetStateBits(EWidgetState Bits, bool Set)
+void Widget::setStateBits(EWidgetState Bits, bool Set)
 {
-    const EWidgetState Old = State_;
-    EWidgetState New = Set ? (Old | Bits) : (Old & static_cast<EWidgetState>(~static_cast<std::uint16_t>(Bits)));
+    const EWidgetState Old = State;
+    EWidgetState New = Set ? (Old | Bits) : (Old & static_cast<EWidgetState>(~static_cast<uint16_t>(Bits)));
     if (New == Old)
     {
         return;
     }
-    State_ = New;
-    OnStateChanged(Old, New);
+    State = New;
+    onStateChanged(Old, New);
 }
 
-void Widget::OnStateChanged(EWidgetState OldState, EWidgetState NewState)
+void Widget::onStateChanged(EWidgetState OldState, EWidgetState NewState)
 {
     (void)OldState;
     (void)NewState;
-    // 状态驱动视觉(样式伪类 §8.1): 默认让 Paint 失效.
-    Invalidate(EInvalidationReason::Paint);
+    // 状态驱动视觉(样式伪类 §8.1): 默认让 paint 失效.
+    invalidate(EInvalidationReason::Paint);
 }
 
-void Widget::SetEnabled(bool Value) noexcept
+void Widget::setEnabled(bool Value) noexcept
 {
-    if (Enabled_ == Value)
+    if (Enabled == Value)
     {
         return;
     }
-    Enabled_ = Value;
-    SetStateBits(EWidgetState::Disabled, !Value);
-    Invalidate(EInvalidationReason::Paint | EInvalidationReason::HitTest);
+    Enabled = Value;
+    setStateBits(EWidgetState::Disabled, !Value);
+    invalidate(EInvalidationReason::Paint | EInvalidationReason::hitTest);
 }
 
-bool Widget::IsEffectivelyEnabled() const noexcept
+bool Widget::isEffectivelyEnabled() const noexcept
 {
-    for (Widget const* W = this; W; W = W->GetParent())
+    for (Widget const* W = this; W; W = W->parent())
     {
-        if (!W->Enabled_)
+        if (!W->Enabled)
         {
             return false;
         }
@@ -141,364 +141,380 @@ bool Widget::IsEffectivelyEnabled() const noexcept
     return true;
 }
 
-void Widget::SetAcceptEvents(bool Value) noexcept
+void Widget::setAcceptEvents(bool Value) noexcept
 {
-    if (AcceptEvents_ == Value)
+    if (AcceptEvents == Value)
     {
         return;
     }
-    AcceptEvents_ = Value;
-    Invalidate(EInvalidationReason::HitTest);
+    AcceptEvents = Value;
+    invalidate(EInvalidationReason::hitTest);
 }
 
-void Widget::SetFocusable(bool Value) noexcept
+void Widget::setFocusable(bool Value) noexcept
 {
-    Focusable_ = Value;
+    Focusable = Value;
 }
 
 // ============================ 透明度与变换 ==================================
 
-void Widget::SetOpacity(float Value)
+void Widget::setOpacity(float Value)
 {
     if (!std::isfinite(Value) || Value < 0 || Value > 1)
     {
-        ThrowInvalidArgument("Opacity must be finite and within [0, 1]");
+        throwInvalidArgument("Opacity must be finite and within [0, 1]");
     }
-    if (Opacity_ == Value)
+    if (Opacity == Value)
     {
         return;
     }
-    Opacity_ = Value;
-    Invalidate(EInvalidationReason::Paint);
+    Opacity = Value;
+    invalidate(EInvalidationReason::Paint);
 }
 
-void Widget::SetEnableOuterRender(bool Value) noexcept
+void Widget::setEnableOuterRender(bool Value) noexcept
 {
-    if (EnableOuterRender_ == Value)
+    if (EnableOuterRender == Value)
     {
         return;
     }
-    EnableOuterRender_ = Value;
-    Invalidate(EInvalidationReason::Clipping);
+    EnableOuterRender = Value;
+    invalidate(EInvalidationReason::Clipping);
 }
 
-void Widget::SetRenderTransform(RenderTransform Value) noexcept
+void Widget::setRenderTransform(caelum::ui::RenderTransform Value) noexcept
 {
-    if (RenderTransform_ == Value)
+    if (RenderTransform == Value)
     {
         return;
     }
-    RenderTransform_ = Value;
+    RenderTransform = Value;
     // B6: 变换同时影响渲染顶点与命中测试(§2.1).
-    Invalidate(EInvalidationReason::Paint | EInvalidationReason::HitTest);
+    invalidate(EInvalidationReason::Paint | EInvalidationReason::hitTest);
 }
 
-void Widget::SetPivot(Vec2f Value) noexcept
+void Widget::setPivot(Vec2f Value) noexcept
 {
-    if (RenderTransform_.Pivot == Value)
+    if (RenderTransform.Pivot == Value)
     {
         return;
     }
-    RenderTransform_.Pivot = Value;
+    RenderTransform.Pivot = Value;
     // 评审 P3: 轴心参与渲染变换烘焙与命中求逆, 变化须失效.
-    Invalidate(EInvalidationReason::Paint | EInvalidationReason::HitTest);
+    invalidate(EInvalidationReason::Paint | EInvalidationReason::hitTest);
 }
 
-void Widget::SetRotation(float Value)
+void Widget::setRotation(float Value)
 {
     if (!std::isfinite(Value))
     {
-        ThrowInvalidArgument("Rotation must be finite");
+        throwInvalidArgument("rotation must be finite");
     }
-    if (RenderTransform_.Rotation == Value)
+    if (RenderTransform.Rotation == Value)
     {
         return;
     }
-    RenderTransform_.Rotation = Value;
-    Invalidate(EInvalidationReason::Paint | EInvalidationReason::HitTest);
+    RenderTransform.Rotation = Value;
+    invalidate(EInvalidationReason::Paint | EInvalidationReason::hitTest);
 }
 
 // ============================ 边界与布局参数 =================================
 
-void Widget::SetBounds(Rect Value)
+void Widget::setBounds(Rect Value)
 {
-    ValidateLayoutBounds(Value);
-    Bounds_ = Value;
-    Invalidate(EInvalidationReason::IVisual);
+    validateLayoutBounds(Value);
+    Bounds = Value;
+    invalidate(EInvalidationReason::IVisual);
 }
 
-void Widget::SetLayout(Layout const& Value)
+void Widget::setLayout(Layout const& Value)
 {
-    Value.Validate();
-    if (auto* Slot = ParentSlot_ ? ParentSlot_->AsPanelSlot() : nullptr)
+    Value.validate();
+    if (auto* Slot = ParentSlot ? ParentSlot->asPanelSlot() : nullptr)
     {
-        Slot->SetLayout(Value);
+        Slot->setLayout(Value);
     }
-    else if (ParentSlot_)
+    else if (ParentSlot)
     {
-        ThrowLogicError("Parent slot does not support anchors");
+        throwLogicError("Parent slot does not support anchors");
     }
     else
     {
-        PendingAnchor_ = Value;
+        PendingAnchor = Value;
     }
-    Invalidate(EInvalidationReason::IVisual);
+    invalidate(EInvalidationReason::IVisual);
 }
 
-Layout const& Widget::GetLayout() const noexcept
+Layout const& Widget::layout() const noexcept
 {
-    if (auto const* Slot = ParentSlot_ ? ParentSlot_->AsPanelSlot() : nullptr)
+    if (auto const* Slot = ParentSlot ? ParentSlot->asPanelSlot() : nullptr)
     {
-        return Slot->GetLayout();
+        return Slot->layout();
     }
     static Layout const DefaultLayout;
-    return PendingAnchor_ ? *PendingAnchor_ : DefaultLayout;
+    return PendingAnchor ? *PendingAnchor : DefaultLayout;
 }
 
-bool Widget::HasLayout() const noexcept
+bool Widget::hasLayout() const noexcept
 {
-    if (auto const* Slot = ParentSlot_ ? ParentSlot_->AsPanelSlot() : nullptr)
+    if (auto const* Slot = ParentSlot ? ParentSlot->asPanelSlot() : nullptr)
     {
-        return Slot->HasLayout();
+        return Slot->hasLayout();
     }
-    return PendingAnchor_.has_value();
+    return PendingAnchor.has_value();
 }
 
-void Widget::ClearLayout() noexcept
+void Widget::clearLayout() noexcept
 {
-    if (auto* Slot = ParentSlot_ ? ParentSlot_->AsPanelSlot() : nullptr)
+    if (auto* Slot = ParentSlot ? ParentSlot->asPanelSlot() : nullptr)
     {
-        Slot->ClearLayout();
+        Slot->clearLayout();
     }
-    PendingAnchor_.reset();
-    Invalidate(EInvalidationReason::IVisual);
+    PendingAnchor.reset();
+    invalidate(EInvalidationReason::IVisual);
 }
 
-std::optional<Layout> Widget::TakePendingAnchor() noexcept
+std::optional<Layout> Widget::takePendingAnchor() noexcept
 {
-    auto Result = std::move(PendingAnchor_);
-    PendingAnchor_.reset();
+    auto Result = std::move(PendingAnchor);
+    PendingAnchor.reset();
     return Result;
 }
 
 // ============================ 失效(§3.3) =====================================
 
-void Widget::Invalidate(EInvalidationReason Reason) noexcept
+void Widget::invalidate(EInvalidationReason Reason) noexcept
 {
-    Reason = NormalizeInvalidation(Reason);
+    Reason = normalizeInvalidation(Reason);
     if (Reason == EInvalidationReason::None)
     {
         return;
     }
-    const EInvalidationReason Combined = Invalidation_ | Reason;
-    if (Combined == Invalidation_)
+    const EInvalidationReason Combined = Invalidation | Reason;
+    if (Combined == Invalidation)
     {
         return;
     }
-    Invalidation_ = Combined;
+    Invalidation = Combined;
     // B3: 布局相关失效使测量缓存作废(子树版本语义).
-    if (HasInvalidation(Reason, LayoutInvalidationReasons))
+    if (hasInvalidation(Reason, LayoutInvalidationReasons))
     {
-        ++MeasureVersion_;
+        ++measureVersion;
     }
-    OnInvalidated(Reason);
-    if (ParentSlot_)
+    oninvalidated(Reason);
+    if (ParentSlot)
     {
-        ParentSlot_->GetParent()->Invalidate(Reason);
+        ParentSlot->parent()->invalidate(Reason);
     }
-    else if (HasInvalidation(Reason, EInvalidationReason::ChildOrder))
+    else if (hasInvalidation(Reason, EInvalidationReason::ChildOrder))
     {
         // 结构变更到达最顶控件 → 悬空防护置位(§5.2).
-        OnTreeStructureChanged();
+        onTreeStructureChanged();
     }
 }
 
-void Widget::ConsumeInvalidation(EInvalidationReason Reason) const noexcept
+void Widget::consumeInvalidation(EInvalidationReason Reason) const noexcept
 {
-    Invalidation_ = Invalidation_ & ~Reason;
+    Invalidation = Invalidation & ~Reason;
 }
 
 // ============================ 布局(§3.1) =====================================
 
-Vec2f Widget::Measure(MeasureConstraints Constraints) const
+Vec2f Widget::measure(MeasureConstraints Constraints) const
 {
-    ValidateConstraints(Constraints);
+    validateConstraints(Constraints);
     // 测量缓存: (约束 + 版本) 命中即跳过整棵子树(§3.1).
-    if (MeasureCache_.Valid && MeasureCache_.Version == MeasureVersion_ &&
-        MeasureCache_.Key == Constraints)
+    if (measureCache.Valid && measureCache.Version == measureVersion &&
+        measureCache.Key == Constraints)
     {
-        return MeasureCache_.Desired;
+        return measureCache.Desired;
     }
-    const Vec2f Desired = OnMeasure(Constraints);
-    ValidateLayoutSize(Desired);
-    MeasureCache_ = {true, MeasureVersion_, Constraints, Desired};
+    const Vec2f Desired = onMeasure(Constraints);
+    validateLayoutsize(Desired);
+    measureCache = {true, measureVersion, Constraints, Desired};
     return Desired;
 }
 
-Vec2f Widget::OnMeasure(MeasureConstraints) const
+Vec2f Widget::onMeasure(MeasureConstraints) const
 {
     return {};
 }
 
-void Widget::Arrange(Rect Value)
+void Widget::arrange(Rect Value)
 {
-    ConsumeInvalidation(EInvalidationReason::IVisual);
-    ValidateLayoutBounds(Value);
-    Bounds_ = Value;
-    const Rect LocalContent{0, 0, Bounds_.W, Bounds_.H};
-    OnArrange(LocalContent);
-    ArrangeChildren(LocalContent);
+    consumeInvalidation(EInvalidationReason::IVisual);
+    validateLayoutBounds(Value);
+    Bounds = Value;
+    const Rect LocalContent{0, 0, Bounds.W, Bounds.H};
+    onArrange(LocalContent);
+    arrangeChildren(LocalContent);
 }
 
-void Widget::OnArrange(Rect)
+void Widget::onArrange(Rect)
 {
 }
 
 // ============================ 绘制(§4) ======================================
 
-void Widget::Paint(PaintContext& Context) const
+void Widget::paint(PaintContext& Context) const
 {
-    // 参考语义: 帧内绘制路径消费 Paint 族失效(保留模式).
-    const bool NeedsRepaint = IsInvalidated(PaintInvalidationReasons);
-    ConsumeInvalidation(EInvalidationReason::Paint | EInvalidationReason::Visibility |
+    // 参考语义: 帧内绘制路径消费 paint 族失效(保留模式).
+    const bool NeedsRepaint = isinvalidated(PaintInvalidationReasons);
+    consumeInvalidation(EInvalidationReason::Paint | EInvalidationReason::Visibility |
                         EInvalidationReason::ChildOrder | EInvalidationReason::Clipping |
-                        EInvalidationReason::HitTest | EInvalidationReason::Style);
-    if (!IsVisible())
+                        EInvalidationReason::hitTest | EInvalidationReason::Style);
+    if (!isVisible())
     {
         return;
     }
 
     const Transform WrapperTransform =
-        WidgetGeometry::ComputeRenderTransform(Bounds_, RenderTransform_);
-    const bool ClipsSelf = ShouldClipSelf();
+        WidgetGeometry::computeRenderTransform(Bounds, RenderTransform);
+    const bool ClipsSelf = shouldClipSelf();
 
     // 局部重绘(评审 P2-9): 自身绘制以分段缓存记录/重发射(包装空间 →
     // 按当前含祖先的变换/透明度烘焙); 子级始终继续遍历, 各自决定脏/缓存.
     if (NeedsRepaint)
     {
-        Context.BeginSegment();   // 包装基准 = 当前祖先链(不含自身 wrapper)
+        Context.beginSegment();   // 包装基准 = 当前祖先链(不含自身 wrapper)
     }
-    Context.PushTransform(WrapperTransform);
+    Context.pushTransform(WrapperTransform);
     if (ClipsSelf)
     {
         try
         {
-            Context.PushClip({0, 0, Bounds_.W, Bounds_.H}, EnableOuterRender_);
+            Context.pushClip({0, 0, Bounds.W, Bounds.H}, EnableOuterRender);
         }
         catch (...)
         {
-            Context.PopTransform();
+            Context.popTransform();
             throw;
         }
     }
     try
     {
-        Context.PushOpacity(Opacity_);
+        Context.pushOpacity(Opacity);
     }
     catch (...)
     {
         if (ClipsSelf)
         {
-            Context.PopClip();
+            Context.popClip();
         }
-        Context.PopTransform();
+        Context.popTransform();
         throw;
     }
     try
     {
         if (NeedsRepaint)
         {
-            OnPaint(Context);
+            onPaint(Context);
         }
-        else if (PaintCache_.Valid)
+        else if (PaintCache.Valid)
         {
-            Context.AppendCachedSegment(PaintCache_);
+            Context.appendCachedSegment(PaintCache);
         }
-        PaintChildren(Context);
     }
     catch (...)
     {
-        Context.PopOpacity();
+        Context.popOpacity();
         if (ClipsSelf)
         {
-            Context.PopClip();
+            Context.popClip();
         }
-        Context.PopTransform();
+        Context.popTransform();
         throw;
     }
-    Context.PopOpacity();
-    if (ClipsSelf)
-    {
-        Context.PopClip();
-    }
-    Context.PopTransform();
+    // 自身分段在此收口 —— 子级绘制不属于本控件分段(否则子级 beginSegment 会
+    // 清空父级分段, 形成"带子级的控件自身缓存恒为空"的 bug: 按钮背景从第 2
+    // 帧起消失, 而叶子控件正常).
     if (NeedsRepaint)
     {
-        Context.EndSegment(PaintCache_);
+        Context.endSegment(PaintCache);
     }
+    try
+    {
+        paintChildren(Context);
+    }
+    catch (...)
+    {
+        Context.popOpacity();
+        if (ClipsSelf)
+        {
+            Context.popClip();
+        }
+        Context.popTransform();
+        throw;
+    }
+    Context.popOpacity();
+    if (ClipsSelf)
+    {
+        Context.popClip();
+    }
+    Context.popTransform();
 }
 
-void Widget::OnPaint(PaintContext&) const
+void Widget::onPaint(PaintContext&) const
 {
 }
 
 // ============================ 命中测试(§5.2) =================================
 
-bool Widget::ContainsPoint(Point Point_) const noexcept
+bool Widget::containsPoint(Point Position) const noexcept
 {
-    return Point_.X >= Bounds_.X && Point_.Y >= Bounds_.Y &&
-           Point_.X < Bounds_.X + Bounds_.W && Point_.Y < Bounds_.Y + Bounds_.H;
+    return Position.x() >= Bounds.X && Position.y() >= Bounds.Y &&
+           Position.x() < Bounds.X + Bounds.W && Position.y() < Bounds.Y + Bounds.H;
 }
 
-Widget const* Widget::HitTest(Point Point_) const
+Widget const* Widget::hitTest(Point Position) const
 {
-    if (!IsVisible())
+    if (!isVisible())
     {
         return nullptr;
     }
     // 渲染变换只影响渲染与命中(§2.1/§4.4 同源): 父坐标 → 局部坐标.
-    const Transform LocalToParent =
-        WidgetGeometry::ComputeRenderTransform(Bounds_, RenderTransform_);
-    const Point Local = WidgetGeometry::Invert(LocalToParent).TransformPoint(Point_);
+    const Transform localToParent =
+        WidgetGeometry::computeRenderTransform(Bounds, RenderTransform);
+    const Point Local = WidgetGeometry::invert(localToParent).transformPoint(Position);
     // 自身矩形裁剪(局部坐标半开区间, 评审 P2-4 统一判定).
-    if (!ContainsLocalPoint(Local))
+    if (!containsLocalPoint(Local))
     {
         return nullptr;
     }
-    if (Widget const* ChildHit = HitTestChildren(Local))
+    if (Widget const* ChildHit = hitTestChildren(Local))
     {
         return ChildHit;
     }
     // B5: 不可见已在上方判定; AcceptEvents 为假时穿透(参考语义).
-    if (!AcceptEvents_)
+    if (!AcceptEvents)
     {
         return nullptr;
     }
     return this;
 }
 
-Widget* Widget::HitTest(Point Point_)
+Widget* Widget::hitTest(Point Position)
 {
-    return const_cast<Widget*>(std::as_const(*this).HitTest(Point_));
+    return const_cast<Widget*>(std::as_const(*this).hitTest(Position));
 }
 
-Point Widget::LocalizePoint(Point Point_) const noexcept
+Point Widget::localizePoint(Point Position) const noexcept
 {
     // 沿祖先链累乘局部->父变换, 再求逆(§4.3, 参考实现原样).
     Transform ToRoot{};
     for (Widget const* Current = this; Current;)
     {
-        ToRoot = WidgetGeometry::ComputeRenderTransform(Current->Bounds_, Current->RenderTransform_)
-                     .Compose(ToRoot);
-        Slot const* CurrentSlot = Current->GetSlot();
-        Current = CurrentSlot ? CurrentSlot->GetParent() : nullptr;
+        ToRoot = WidgetGeometry::computeRenderTransform(Current->Bounds, Current->RenderTransform)
+                     .compose(ToRoot);
+        Slot const* CurrentSlot = Current->slot();
+        Current = CurrentSlot ? CurrentSlot->parent() : nullptr;
     }
-    return WidgetGeometry::Invert(ToRoot).TransformPoint(Point_);
+    return WidgetGeometry::invert(ToRoot).transformPoint(Position);
 }
 
-bool Widget::IsAttachedTo(Widget const* Root) const noexcept
+bool Widget::isAttachedTo(Widget const* Root) const noexcept
 {
-    for (Widget const* W = this; W; W = W->GetParent())
+    for (Widget const* W = this; W; W = W->parent())
     {
         if (W == Root)
         {
@@ -510,43 +526,43 @@ bool Widget::IsAttachedTo(Widget const* Root) const noexcept
 
 // ============================ 结构变更通知 ===================================
 
-void Widget::NotifyTreeStructureChanged() noexcept
+void Widget::notifyTreeStructureChanged() noexcept
 {
     Widget* Top = this;
-    while (Top->GetParent())
+    while (Top->parent())
     {
-        Top = Top->GetParent();
+        Top = Top->parent();
     }
-    Top->OnTreeStructureChanged();
+    Top->onTreeStructureChanged();
 }
 
-void Widget::NotifyChildDetached(Widget const* Child) noexcept
+void Widget::notifyChildDetached(Widget const* Child) noexcept
 {
     Widget* Top = this;
-    while (Top->GetParent())
+    while (Top->parent())
     {
-        Top = Top->GetParent();
+        Top = Top->parent();
     }
-    Top->OnChildDetached(Child);
+    Top->onChildDetached(Child);
 }
 
 // ============================ 按 id 查找(评审 P2-7 通用遍历) ===================
 
-Widget* Widget::FindById(StringId Id) noexcept
+Widget* Widget::findById(StringId WidgetId) noexcept
 {
-    if (!Id.Valid())
+    if (!WidgetId.isValid())
     {
         return nullptr;
     }
-    if (Id_ == Id)
+    if (Id == WidgetId)
     {
         return this;
     }
-    for (std::size_t I = 0, N = GetChildCount(); I < N; ++I)
+    for (size_t I = 0, N = childCount(); I < N; ++I)
     {
-        if (Widget* Child = GetChildAt(I))
+        if (Widget* Child = childAt(I))
         {
-            if (Widget* Found = Child->FindById(Id))
+            if (Widget* Found = Child->findById(WidgetId))
             {
                 return Found;
             }
@@ -555,21 +571,21 @@ Widget* Widget::FindById(StringId Id) noexcept
     return nullptr;
 }
 
-Widget const* Widget::FindById(StringId Id) const noexcept
+Widget const* Widget::findById(StringId WidgetId) const noexcept
 {
-    if (!Id.Valid())
+    if (!WidgetId.isValid())
     {
         return nullptr;
     }
-    if (Id_ == Id)
+    if (Id == WidgetId)
     {
         return this;
     }
-    for (std::size_t I = 0, N = GetChildCount(); I < N; ++I)
+    for (size_t I = 0, N = childCount(); I < N; ++I)
     {
-        if (Widget const* Child = GetChildAt(I))
+        if (Widget const* Child = childAt(I))
         {
-            if (Widget const* Found = Child->FindById(Id))
+            if (Widget const* Found = Child->findById(WidgetId))
             {
                 return Found;
             }
@@ -580,161 +596,161 @@ Widget const* Widget::FindById(StringId Id) const noexcept
 
 // ============================ 输入钩子默认实现 =================================
 
-EventReply Widget::OnPointerDown(UiPointerEvent const&, Point)
+EventReply Widget::onPointerDown(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnPointerUp(UiPointerEvent const&, Point)
+EventReply Widget::onPointerUp(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnPointerClicked(UiPointerEvent const&, Point)
+EventReply Widget::onPointerClicked(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnPointerMoved(UiPointerEvent const&, Point)
+EventReply Widget::onPointerMoved(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnPointerEnter(UiPointerEvent const&, Point)
+EventReply Widget::onPointerEnter(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnPointerLeave(UiPointerEvent const&, Point)
+EventReply Widget::onPointerLeave(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnPointerWheel(UiPointerEvent const&, Point)
+EventReply Widget::onPointerWheel(UiPointerEvent const&, Point)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnKeyDown(UiKeyEvent const&)
+EventReply Widget::onkeydown(UiKeyEvent const&)
 {
     return EventReplyUnhandled;
 }
-EventReply Widget::OnKeyUp(UiKeyEvent const&)
+EventReply Widget::onkeyup(UiKeyEvent const&)
 {
     return EventReplyUnhandled;
 }
 
 // ============================ ContentWidget ==================================
 
-LeafSlot& ContentWidget::AddSlotImpl(std::unique_ptr<Widget> Child)
+LeafSlot& ContentWidget::addSlotImpl(std::unique_ptr<Widget> Child)
 {
-    ValidateAttach(*this, Child.get());
+    validateattach(*this, Child.get());
     auto NewSlot = std::make_unique<LeafSlot>(*this, std::move(Child));
-    NewSlot->SetLayoutEnabled(true);
-    ChildSlot_ = std::move(NewSlot);
-    Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-    NotifyTreeStructureChanged();
-    return *ChildSlot_;
+    NewSlot->setLayoutEnabled(true);
+    ChildSlot = std::move(NewSlot);
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+    notifyTreeStructureChanged();
+    return *ChildSlot;
 }
 
-void ContentWidget::SetChildImpl(std::unique_ptr<Widget> Child)
+void ContentWidget::setChildImpl(std::unique_ptr<Widget> Child)
 {
-    ValidateAttach(*this, Child.get());
+    validateattach(*this, Child.get());
     if (!Child)
     {
-        ChildSlot_.reset();
-        Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-        NotifyTreeStructureChanged();
+        ChildSlot.reset();
+        invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+        notifyTreeStructureChanged();
         return;
     }
     auto NewSlot = std::make_unique<LeafSlot>(*this, std::move(Child));
-    ChildSlot_ = std::move(NewSlot);
-    Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-    NotifyTreeStructureChanged();
+    ChildSlot = std::move(NewSlot);
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+    notifyTreeStructureChanged();
 }
 
-DetachedWidget ContentWidget::TakeChild() noexcept
+DetachedWidget ContentWidget::takeChild() noexcept
 {
-    if (!ChildSlot_)
+    if (!ChildSlot)
     {
         return DetachedWidget{};
     }
-    auto Result = ChildSlot_->TakeChild();
-    ChildSlot_.reset();
-    Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-    NotifyTreeStructureChanged();
+    auto Result = ChildSlot->takeChild();
+    ChildSlot.reset();
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+    notifyTreeStructureChanged();
     return Result;
 }
 
-Vec2f ContentWidget::OnMeasure(MeasureConstraints Constraints) const
+Vec2f ContentWidget::onMeasure(MeasureConstraints Constraints) const
 {
-    if (!ChildSlot_)
+    if (!ChildSlot)
     {
         return {};
     }
-    return ChildSlot_->Measure(Constraints);
+    return ChildSlot->measure(Constraints);
 }
 
-void ContentWidget::PaintChildren(PaintContext& Context) const
+void ContentWidget::paintChildren(PaintContext& Context) const
 {
-    if (Widget const* Child = GetChild())
+    if (Widget const* Child = child())
     {
-        Child->Paint(Context);
+        Child->paint(Context);
     }
 }
 
-void ContentWidget::ArrangeChildren(Rect Content)
+void ContentWidget::arrangeChildren(Rect Content)
 {
-    if (ChildSlot_)
+    if (ChildSlot)
     {
-        ChildSlot_->Arrange(Content);
+        ChildSlot->arrange(Content);
     }
 }
 
-Widget const* ContentWidget::HitTestChildren(Point Point_) const
+Widget const* ContentWidget::hitTestChildren(Point Position) const
 {
-    Widget const* Child = GetChild();
+    Widget const* Child = child();
     if (!Child)
     {
         return nullptr;
     }
     // 轴对齐快剔除仅对单位变换成立(§4.4 同源); 门槛用子控件自身矩形
     // (输入已是父局部坐标; 子控件矩形即其在该坐标系的外接盒).
-    if (!Child->IsEnableOuterRender() && Child->GetRenderTransform().IsIdentity() &&
-        !Child->ContainsPoint(Point_))
+    if (!Child->isEnableOuterRender() && Child->renderTransform().isIdentity() &&
+        !Child->containsPoint(Position))
     {
         return nullptr;
     }
-    return Child->HitTest(Point_);
+    return Child->hitTest(Position);
 }
 
 // ============================ PanelWidget ====================================
 
-std::unique_ptr<PanelSlot> PanelWidget::CreateSlot(std::unique_ptr<Widget> Child)
+std::unique_ptr<PanelSlot> PanelWidget::createSlot(std::unique_ptr<Widget> Child)
 {
     return std::make_unique<PanelSlot>(*this, std::move(Child));
 }
 
-PanelSlot& PanelWidget::AddSlotImpl(std::unique_ptr<Widget> Child)
+PanelSlot& PanelWidget::addSlotImpl(std::unique_ptr<Widget> Child)
 {
-    ValidateAttach(*this, Child.get());
-    auto NewSlot = CreateSlot(std::move(Child));
-    Slots_.push_back(std::move(NewSlot));
-    ZOrderDirty_ = true;
-    Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-    NotifyTreeStructureChanged();
-    return *Slots_.back();
+    validateattach(*this, Child.get());
+    auto NewSlot = createSlot(std::move(Child));
+    Slots.push_back(std::move(NewSlot));
+    ZOrderDirty = true;
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+    notifyTreeStructureChanged();
+    return *Slots.back();
 }
 
-Widget& PanelWidget::AddChildImpl(std::unique_ptr<Widget> Child)
+Widget& PanelWidget::addChildImpl(std::unique_ptr<Widget> Child)
 {
-    return *AddSlotImpl(std::move(Child)).GetChild();
+    return *addSlotImpl(std::move(Child)).child();
 }
 
-std::size_t PanelWidget::GetChildCount() const noexcept
+size_t PanelWidget::childCount() const noexcept
 {
-    return static_cast<std::size_t>(std::count_if(Slots_.begin(), Slots_.end(),
-        [](auto const& ChildSlot) { return ChildSlot->GetChild() != nullptr; }));
+    return static_cast<size_t>(std::count_if(Slots.begin(), Slots.end(),
+        [](auto const& ChildSlot) { return ChildSlot->child() != nullptr; }));
 }
 
-std::size_t PanelWidget::GetChildSlotIndex(std::size_t Index) const
+size_t PanelWidget::childSlotIndex(size_t Index) const
 {
-    for (std::size_t SlotIndex = 0; SlotIndex < Slots_.size(); ++SlotIndex)
+    for (size_t SlotIndex = 0; SlotIndex < Slots.size(); ++SlotIndex)
     {
-        if (Slots_[SlotIndex]->GetChild())
+        if (Slots[SlotIndex]->child())
         {
             if (Index == 0)
             {
@@ -743,52 +759,52 @@ std::size_t PanelWidget::GetChildSlotIndex(std::size_t Index) const
             --Index;
         }
     }
-    ThrowOutOfRange("Invalid widget child index");
+    throwOutOfRange("Invalid widget child index");
 }
 
-Widget& PanelWidget::GetChild(std::size_t Index)
+Widget& PanelWidget::child(size_t Index)
 {
-    return *Slots_[GetChildSlotIndex(Index)]->GetChild();
+    return *Slots[childSlotIndex(Index)]->child();
 }
 
-Widget const& PanelWidget::GetChild(std::size_t Index) const
+Widget const& PanelWidget::child(size_t Index) const
 {
-    return *Slots_[GetChildSlotIndex(Index)]->GetChild();
+    return *Slots[childSlotIndex(Index)]->child();
 }
 
-PanelSlot& PanelWidget::GetChildSlot(std::size_t Index)
+PanelSlot& PanelWidget::childSlot(size_t Index)
 {
-    return *Slots_[GetChildSlotIndex(Index)];
+    return *Slots[childSlotIndex(Index)];
 }
 
-PanelSlot const& PanelWidget::GetChildSlot(std::size_t Index) const
+PanelSlot const& PanelWidget::childSlot(size_t Index) const
 {
-    return *Slots_[GetChildSlotIndex(Index)];
+    return *Slots[childSlotIndex(Index)];
 }
 
-PanelSlot& PanelWidget::GetSlot(std::size_t Index)
+PanelSlot& PanelWidget::slot(size_t Index)
 {
-    if (Index >= Slots_.size())
+    if (Index >= Slots.size())
     {
-        ThrowOutOfRange("Invalid widget slot index");
+        throwOutOfRange("Invalid widget slot index");
     }
-    return *Slots_[Index];
+    return *Slots[Index];
 }
 
-PanelSlot const& PanelWidget::GetSlot(std::size_t Index) const
+PanelSlot const& PanelWidget::slot(size_t Index) const
 {
-    if (Index >= Slots_.size())
+    if (Index >= Slots.size())
     {
-        ThrowOutOfRange("Invalid widget slot index");
+        throwOutOfRange("Invalid widget slot index");
     }
-    return *Slots_[Index];
+    return *Slots[Index];
 }
 
-PanelSlot* PanelWidget::GetSlotForChild(Widget const& Child) noexcept
+PanelSlot* PanelWidget::slotForChild(Widget const& Child) noexcept
 {
-    for (auto const& ChildSlot : Slots_)
+    for (auto const& ChildSlot : Slots)
     {
-        if (ChildSlot->GetChild() == &Child)
+        if (ChildSlot->child() == &Child)
         {
             return ChildSlot.get();
         }
@@ -796,11 +812,11 @@ PanelSlot* PanelWidget::GetSlotForChild(Widget const& Child) noexcept
     return nullptr;
 }
 
-PanelSlot const* PanelWidget::GetSlotForChild(Widget const& Child) const noexcept
+PanelSlot const* PanelWidget::slotForChild(Widget const& Child) const noexcept
 {
-    for (auto const& ChildSlot : Slots_)
+    for (auto const& ChildSlot : Slots)
     {
-        if (ChildSlot->GetChild() == &Child)
+        if (ChildSlot->child() == &Child)
         {
             return ChildSlot.get();
         }
@@ -808,12 +824,12 @@ PanelSlot const* PanelWidget::GetSlotForChild(Widget const& Child) const noexcep
     return nullptr;
 }
 
-Widget* PanelWidget::GetChildAt(std::size_t Index) noexcept
+Widget* PanelWidget::childAt(size_t Index) noexcept
 {
-    std::size_t Seen = 0;
-    for (auto const& ChildSlot : Slots_)
+    size_t Seen = 0;
+    for (auto const& ChildSlot : Slots)
     {
-        if (Widget* Child = ChildSlot->GetChild())
+        if (Widget* Child = ChildSlot->child())
         {
             if (Seen == Index)
             {
@@ -825,12 +841,12 @@ Widget* PanelWidget::GetChildAt(std::size_t Index) noexcept
     return nullptr;
 }
 
-Widget const* PanelWidget::GetChildAt(std::size_t Index) const noexcept
+Widget const* PanelWidget::childAt(size_t Index) const noexcept
 {
-    std::size_t Seen = 0;
-    for (auto const& ChildSlot : Slots_)
+    size_t Seen = 0;
+    for (auto const& ChildSlot : Slots)
     {
-        if (Widget const* Child = ChildSlot->GetChild())
+        if (Widget const* Child = ChildSlot->child())
         {
             if (Seen == Index)
             {
@@ -842,109 +858,109 @@ Widget const* PanelWidget::GetChildAt(std::size_t Index) const noexcept
     return nullptr;
 }
 
-DetachedWidget PanelWidget::TakeChild(std::size_t Index)
+DetachedWidget PanelWidget::takeChild(size_t Index)
 {
-    const std::size_t SlotIndex = GetChildSlotIndex(Index);
-    auto Result = Slots_[SlotIndex]->TakeChild();
-    Slots_.erase(Slots_.begin() + static_cast<std::ptrdiff_t>(SlotIndex));
-    ZOrderDirty_ = true;
-    Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-    NotifyTreeStructureChanged();
+    const size_t SlotIndex = childSlotIndex(Index);
+    auto Result = Slots[SlotIndex]->takeChild();
+    Slots.erase(Slots.begin() + static_cast<std::ptrdiff_t>(SlotIndex));
+    ZOrderDirty = true;
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+    notifyTreeStructureChanged();
     return Result;
 }
 
-void PanelWidget::RemoveSlot(std::size_t Index)
+void PanelWidget::removeSlot(size_t Index)
 {
-    if (Index >= Slots_.size())
+    if (Index >= Slots.size())
     {
-        ThrowOutOfRange("Invalid widget slot index");
+        throwOutOfRange("Invalid widget slot index");
     }
-    Slots_.erase(Slots_.begin() + static_cast<std::ptrdiff_t>(Index));
-    ZOrderDirty_ = true;
-    Invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
-    NotifyTreeStructureChanged();
+    Slots.erase(Slots.begin() + static_cast<std::ptrdiff_t>(Index));
+    ZOrderDirty = true;
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::ChildOrder);
+    notifyTreeStructureChanged();
 }
 
-void PanelWidget::ClearChildren()
+void PanelWidget::clearChildren()
 {
-    while (!Slots_.empty())
+    while (!Slots.empty())
     {
-        RemoveSlot(0);
+        removeSlot(0);
     }
 }
 
-Vec2f PanelWidget::OnMeasure(MeasureConstraints Constraints) const
+Vec2f PanelWidget::onMeasure(MeasureConstraints Constraints) const
 {
     Vec2f Desired{};
-    for (auto const& ChildSlot : Slots_)
+    for (auto const& ChildSlot : Slots)
     {
-        Widget const* Child = ChildSlot->GetChild();
-        if (!Child || Child->GetVisibility() == EVisibility::Collapsed)
+        Widget const* Child = ChildSlot->child();
+        if (!Child || Child->visibility() == EVisibility::Collapsed)
         {
             continue;   // Collapsed 不参与布局(§2.1)
         }
-        const Vec2f ChildDesired = ChildSlot->Measure(Constraints);
-        Desired.X = std::max(Desired.X, ChildDesired.X);
-        Desired.Y = std::max(Desired.Y, ChildDesired.Y);
+        const Vec2f ChildDesired = ChildSlot->measure(Constraints);
+        Desired.x() = std::max(Desired.x(), ChildDesired.x());
+        Desired.y() = std::max(Desired.y(), ChildDesired.y());
     }
     return Desired;
 }
 
-void PanelWidget::EnsureZOrder() const
+void PanelWidget::ensureZOrder() const
 {
     // Z 序缓存: 仅在 ChildOrder 失效(含子槽 Z 序变更经失效上传)时重建(§4.4).
-    if (!ZOrderDirty_ && !IsInvalidated(EInvalidationReason::ChildOrder))
+    if (!ZOrderDirty && !isinvalidated(EInvalidationReason::ChildOrder))
     {
         return;
     }
-    ZOrder_.resize(Slots_.size());
-    std::iota(ZOrder_.begin(), ZOrder_.end(), std::size_t{0});
-    std::sort(ZOrder_.begin(), ZOrder_.end(), [this](std::size_t Left, std::size_t Right) {
-        const int ZLeft = Slots_[Left]->GetZOrder();
-        const int ZRight = Slots_[Right]->GetZOrder();
+    ZOrder.resize(Slots.size());
+    std::iota(ZOrder.begin(), ZOrder.end(), size_t{0});
+    std::sort(ZOrder.begin(), ZOrder.end(), [this](size_t Left, size_t Right) {
+        const int ZLeft = Slots[Left]->zOrder();
+        const int ZRight = Slots[Right]->zOrder();
         return ZLeft != ZRight ? ZLeft < ZRight : Left < Right;   // 平 Z 按添加顺序
     });
-    ZOrderDirty_ = false;
+    ZOrderDirty = false;
 }
 
-void PanelWidget::PaintChildren(PaintContext& Context) const
+void PanelWidget::paintChildren(PaintContext& Context) const
 {
-    EnsureZOrder();
-    for (std::size_t Index : ZOrder_)   // 升序: 值小的在下层先画
+    ensureZOrder();
+    for (size_t Index : ZOrder)   // 升序: 值小的在下层先画
     {
-        if (Widget const* Child = Slots_[Index]->GetChild())
+        if (Widget const* Child = Slots[Index]->child())
         {
-            Child->Paint(Context);
+            Child->paint(Context);
         }
     }
 }
 
-void PanelWidget::ArrangeChildren(Rect Content)
+void PanelWidget::arrangeChildren(Rect Content)
 {
-    for (auto const& ChildSlot : Slots_)
+    for (auto const& ChildSlot : Slots)
     {
-        ChildSlot->Arrange(Content);
+        ChildSlot->arrange(Content);
     }
 }
 
-Widget const* PanelWidget::HitTestChildren(Point Point_) const
+Widget const* PanelWidget::hitTestChildren(Point Position) const
 {
-    EnsureZOrder();
-    for (auto It = ZOrder_.rbegin(); It != ZOrder_.rend(); ++It)   // 降序: 值大的在上层先命中
+    ensureZOrder();
+    for (auto It = ZOrder.rbegin(); It != ZOrder.rend(); ++It)   // 降序: 值大的在上层先命中
     {
-        Widget const* Child = Slots_[*It]->GetChild();
+        Widget const* Child = Slots[*It]->child();
         if (!Child)
         {
             continue;
         }
         // 轴对齐快剔除仅对单位变换成立(§4.4 同源); 门槛用子控件自身矩形
         // (输入已是父局部坐标; 子控件矩形即其在该坐标系的外接盒).
-        if (!Child->IsEnableOuterRender() && Child->GetRenderTransform().IsIdentity() &&
-            !Child->ContainsPoint(Point_))
+        if (!Child->isEnableOuterRender() && Child->renderTransform().isIdentity() &&
+            !Child->containsPoint(Position))
         {
             continue;
         }
-        if (Widget const* Hit = Child->HitTest(Point_))
+        if (Widget const* Hit = Child->hitTest(Position))
         {
             return Hit;
         }

@@ -27,41 +27,41 @@ namespace caelum::ui {
 namespace {
 
 // 拖拽判定阈值(设计 §5.3: 默认 4 DIP).
-constexpr float kDragThreshold = 4.0f;
-constexpr float kDragThresholdSq = kDragThreshold * kDragThreshold;
+constexpr float DragThreshold = 4.0f;
+constexpr float DragThresholdSq = DragThreshold * DragThreshold;
 
 } // namespace
 
 // ============================ FocusManager ===================================
 
-void FocusManager::RequestFocus(Widget* W)
+void FocusManager::requestFocus(Widget* W)
 {
-    if (Focused_ == W)
+    if (Focused == W)
     {
         return;
     }
-    if (Focused_)
+    if (Focused)
     {
-        Focused_->OnFocusLost();   // 失焦复位按压态(与按钮状态机兼容, §5.4)
-        Focused_->SetStateBits(EWidgetState::Focused, false);
+        Focused->onFocusLost();   // 失焦复位按压态(与按钮状态机兼容, §5.4)
+        Focused->setStateBits(EWidgetState::Focused, false);
     }
-    Focused_ = W;
+    Focused = W;
     if (W)
     {
-        // 评审 P3: 状态位先于回调, OnFocusGained 内查询 IsFocused() 得新值.
-        W->SetStateBits(EWidgetState::Focused, true);
-        W->OnFocusGained();
+        // 评审 P3: 状态位先于回调, onFocusGained 内查询 isFocused() 得新值.
+        W->setStateBits(EWidgetState::Focused, true);
+        W->onFocusGained();
     }
 }
 
-void FocusManager::Clear()
+void FocusManager::clear()
 {
-    RequestFocus(nullptr);
+    requestFocus(nullptr);
 }
 
-void FocusManager::RebuildChain(Widget* Scope)
+void FocusManager::rebuildChain(Widget* Scope)
 {
-    Chain_.clear();
+    Chain.clear();
     if (!Scope)
     {
         return;
@@ -74,13 +74,13 @@ void FocusManager::RebuildChain(Widget* Scope)
     {
         Widget* W = Stack.back();
         Stack.pop_back();
-        if (W->IsFocusable() && W->IsEffectivelyEnabled() && W->IsVisible())
+        if (W->isFocusable() && W->isEffectivelyEnabled() && W->isVisible())
         {
-            Chain_.push_back(W);
+            Chain.push_back(W);
         }
-        for (std::size_t I = W->GetChildCount(); I > 0; --I)
+        for (size_t I = W->childCount(); I > 0; --I)
         {
-            if (Widget* Child = W->GetChildAt(I - 1))
+            if (Widget* Child = W->childAt(I - 1))
             {
                 Stack.push_back(Child);
             }
@@ -88,32 +88,32 @@ void FocusManager::RebuildChain(Widget* Scope)
     }
 }
 
-bool FocusManager::Advance(Widget* Scope, bool Backward)
+bool FocusManager::advance(Widget* Scope, bool Backward)
 {
-    RebuildChain(Scope);
-    if (Chain_.empty())
+    rebuildChain(Scope);
+    if (Chain.empty())
     {
         return false;
     }
-    auto It = std::find(Chain_.begin(), Chain_.end(), Focused_);
-    if (It == Chain_.end())
+    auto It = std::find(Chain.begin(), Chain.end(), Focused);
+    if (It == Chain.end())
     {
         // 当前焦点不在链内(模态 push 等): 前进取链首, 后退取链尾(§5.5).
-        RequestFocus(Chain_[Backward ? Chain_.size() - 1 : 0]);
+        requestFocus(Chain[Backward ? Chain.size() - 1 : 0]);
         return true;
     }
-    const std::size_t N = Chain_.size();
-    std::size_t Index = static_cast<std::size_t>(It - Chain_.begin());
+    const size_t N = Chain.size();
+    size_t Index = static_cast<size_t>(It - Chain.begin());
     Index = Backward ? (Index + N - 1) % N : (Index + 1) % N;
-    RequestFocus(Chain_[Index]);
+    requestFocus(Chain[Index]);
     return true;
 }
 
-void FocusManager::Validate(Widget const* Root) noexcept
+void FocusManager::validate(Widget const* Root) noexcept
 {
-    if (Focused_ && !Focused_->IsAttachedTo(Root))
+    if (Focused && !Focused->isAttachedTo(Root))
     {
-        Focused_ = nullptr;
+        Focused = nullptr;
     }
 }
 
@@ -123,253 +123,253 @@ void ModalStack::Push(Widget* Root, EModalDismiss Dismiss, Delegate<void()> Barr
 {
     if (!Root)
     {
-        ThrowInvalidArgument("Cannot push a null modal root");
+        throwInvalidArgument("Cannot push a null modal root");
     }
-    Entry Entry_;
-    Entry_.Root = Root;
-    Entry_.Dismiss = Dismiss;
-    Entry_.SavedFocus = nullptr;
-    Entry_.BarrierClick = std::move(BarrierClick);
-    OnFocusSave(&Entry_.SavedFocus);   // 保存当前焦点
-    Stack_.push_back(std::move(Entry_));
+    Entry Entry;
+    Entry.Root = Root;
+    Entry.Dismiss = Dismiss;
+    Entry.SavedFocus = nullptr;
+    Entry.BarrierClick = std::move(BarrierClick);
+    OnFocusSave(&Entry.SavedFocus);   // 保存当前焦点
+    Stack.push_back(std::move(Entry));
     OnFocusFirst(Root);                // 聚焦栈顶首可聚焦(§5.5)
-    Root->Invalidate(EInvalidationReason::Paint | EInvalidationReason::HitTest);
+    Root->invalidate(EInvalidationReason::Paint | EInvalidationReason::hitTest);
 }
 
 void ModalStack::Pop()
 {
-    if (Stack_.empty())
+    if (Stack.empty())
     {
         return;
     }
-    Widget* Saved = Stack_.back().SavedFocus;
-    Stack_.pop_back();
+    Widget* Saved = Stack.back().SavedFocus;
+    Stack.pop_back();
     if (Saved)
     {
         OnFocusRestore(Saved);
     }
-    else if (Widget* Top = this->Top())
+    else if (Widget* Top = this->top())
     {
         OnFocusFirst(Top);   // 回到下一层模态
     }
-    if (!Stack_.empty())
+    if (!Stack.empty())
     {
-        Stack_.back().Root->Invalidate(EInvalidationReason::Paint | EInvalidationReason::HitTest);
+        Stack.back().Root->invalidate(EInvalidationReason::Paint | EInvalidationReason::hitTest);
     }
 }
 
-Widget* ModalStack::Top() const noexcept
+Widget* ModalStack::top() const noexcept
 {
-    return Stack_.empty() ? nullptr : Stack_.back().Root;
+    return Stack.empty() ? nullptr : Stack.back().Root;
 }
 
-void ModalStack::NotifyBarrierClick()
+void ModalStack::notifyBarrierClick()
 {
-    if (Stack_.empty())
+    if (Stack.empty())
     {
         return;
     }
-    Entry& Top_ = Stack_.back();
-    if (Top_.Dismiss != EModalDismiss::OnBarrierClick)
+    Entry& top_ = Stack.back();
+    if (top_.Dismiss != EModalDismiss::OnBarrierClick)
     {
         return;
     }
     // 评审 P1-2 修复: 先把回调移出栈再调用 —— 回调内 Pop(销毁自身 Entry)
     // 不再触碰已销毁对象.
-    Delegate<void()> Callback = std::move(Top_.BarrierClick);
-    if (!Callback.Empty())
+    Delegate<void()> Callback = std::move(top_.BarrierClick);
+    if (!Callback.isEmpty())
     {
         Callback();
     }
 }
 
-void ModalStack::Validate(Widget const* Root) noexcept
+void ModalStack::validate(Widget const* Root) noexcept
 {
-    for (Entry& E : Stack_)
+    for (Entry& E : Stack)
     {
-        if (E.Root && !E.Root->IsAttachedTo(Root))
+        if (E.Root && !E.Root->isAttachedTo(Root))
         {
             E.Root = nullptr;
         }
-        if (E.SavedFocus && !E.SavedFocus->IsAttachedTo(Root))
+        if (E.SavedFocus && !E.SavedFocus->isAttachedTo(Root))
         {
             E.SavedFocus = nullptr;
         }
     }
-    // 剔除断链的栈顶(惰性; 全部事件入口经 GuardCachedPointers 触发).
-    while (!Stack_.empty() && Stack_.back().Root == nullptr)
+    // 剔除断链的栈顶(惰性; 全部事件入口经 guardCachedPointers 触发).
+    while (!Stack.empty() && Stack.back().Root == nullptr)
     {
-        Stack_.pop_back();
+        Stack.pop_back();
     }
 }
 
 // ============================ Dispatcher =====================================
 
-Dispatcher::Dispatcher(Widget& Root) : Root_(Root)
+Dispatcher::Dispatcher(Widget& Root) : Root(Root)
 {
     // 焦点保存/恢复/首聚焦接线(ModalStack → FocusManager).
-    Modals_.OnFocusSave.Subscribe<Dispatcher, &Dispatcher::OnModalFocusSave>(this);
-    Modals_.OnFocusRestore.Subscribe<Dispatcher, &Dispatcher::OnModalFocusRestore>(this);
-    Modals_.OnFocusFirst.Subscribe<Dispatcher, &Dispatcher::OnModalFocusFirst>(this);
+    Modals.OnFocusSave.subscribe<Dispatcher, &Dispatcher::onModalFocusSave>(this);
+    Modals.OnFocusRestore.subscribe<Dispatcher, &Dispatcher::onModalFocusRestore>(this);
+    Modals.OnFocusFirst.subscribe<Dispatcher, &Dispatcher::onModalFocusFirst>(this);
 }
 
-void Dispatcher::AssertOwnerThread() const noexcept
+void Dispatcher::assertOwnerThread() const noexcept
 {
-    CAELUM_ASSERT(OwnerThread_ == std::this_thread::get_id(), "UI 线程禁锢契约(§15.3)");
+    CAELUM_ASSERT(OwnerThread == std::this_thread::get_id(), "UI 线程禁锢契约(§15.3)");
 }
 
-void Dispatcher::SetPointerCapture(Widget& W)
+void Dispatcher::setPointerCapture(Widget& W)
 {
-    Primary_.Capture = &W;
+    Primary.Capture = &W;
 }
 
 // ---- 焦点与模态栈的接线(成员函数, 供 Delegate 成员指针订阅) ----
-void Dispatcher::OnModalFocusSave(Widget** Out)
+void Dispatcher::onModalFocusSave(Widget** Out)
 {
-    *Out = Focus_.GetFocused();
+    *Out = Focus.focused();
 }
 
-void Dispatcher::OnModalFocusRestore(Widget* W)
+void Dispatcher::onModalFocusRestore(Widget* W)
 {
-    Focus_.RequestFocus(W);
+    Focus.requestFocus(W);
 }
 
-void Dispatcher::OnModalFocusFirst(Widget* Scope)
+void Dispatcher::onModalFocusFirst(Widget* Scope)
 {
-    Focus_.Advance(Scope, /*Backward*/ false);   // 空链前进失败即无副作用
+    Focus.advance(Scope, /*Backward*/ false);   // 空链前进失败即无副作用
 }
 
-void Dispatcher::ReleasePointerCapture(Widget const& W)
+void Dispatcher::releasePointerCapture(Widget const& W)
 {
-    if (Primary_.Capture == &W)
+    if (Primary.Capture == &W)
     {
-        Primary_.Capture = nullptr;
+        Primary.Capture = nullptr;
     }
 }
 
-void Dispatcher::NotifyWidgetDetached(Widget const* W) noexcept
+void Dispatcher::notifyWidgetDetached(Widget const* W) noexcept
 {
     // 子树语义: 缓存的悬停/捕获/按下/焦点若指向 W 或其任一后代, 一并清空
     // (整棵子树脱离时后代随后销毁, 任何指向后代节点的缓存都不可再解引用, §5.2).
     auto InSubtree = [&](Widget const* P) noexcept {
-        return P && (P == W || P->IsAttachedTo(W));
+        return P && (P == W || P->isAttachedTo(W));
     };
-    if (InSubtree(Hover_))
+    if (InSubtree(Hover))
     {
-        Hover_ = nullptr;
+        Hover = nullptr;
     }
-    if (InSubtree(Primary_.Capture))
+    if (InSubtree(Primary.Capture))
     {
-        Primary_.Capture = nullptr;
+        Primary.Capture = nullptr;
     }
-    if (InSubtree(Primary_.Source))
+    if (InSubtree(Primary.Source))
     {
-        Primary_.Source = nullptr;
+        Primary.Source = nullptr;
     }
-    if (InSubtree(HitCache_))
+    if (InSubtree(HitCache))
     {
-        HitCache_ = nullptr;
-        HitCacheValid_ = false;
+        HitCache = nullptr;
+        HitCacheisValid = false;
     }
-    if (Widget* F = Focus_.GetFocused(); InSubtree(F))
+    if (Widget* F = Focus.focused(); InSubtree(F))
     {
-        Focus_.Clear();
+        Focus.clear();
     }
-    Modals_.Validate(&Root_);
-    TreeDirty_ = true;
+    Modals.validate(&Root);
+    TreeDirty = true;
 }
 
-void Dispatcher::NotifyWindowFocus(bool HasFocus)
+void Dispatcher::notifyWindowFocus(bool HasFocus)
 {
-    Focus_.NotifyWindowFocus(HasFocus);
+    Focus.notifyWindowFocus(HasFocus);
     if (!HasFocus)
     {
-        ClearHover();   // 窗口失焦清悬停链(§5.4)
-        ClearPress();
+        clearHover();   // 窗口失焦清悬停链(§5.4)
+        clearPress();
     }
 }
 
-void Dispatcher::ClearHover()
+void Dispatcher::clearHover()
 {
     UiPointerEvent E;
     E.Action = EPointerAction::Move;
-    E.X = LastPointerPos_.X;
-    E.Y = LastPointerPos_.Y;
-    E.Sequence = LastSequence_;
-    E.FrameId = LastFrameId_;
-    UpdateHover(nullptr, E);
+    E.X = LastPointerPos.x();
+    E.Y = LastPointerPos.y();
+    E.Sequence = LastSequence;
+    E.FrameId = LastFrameId;
+    updateHover(nullptr, E);
 }
 
 // ---- 悬空防护(§5.2): 树结构变更后的事件入口惰性校验, 稳态零成本 ----
-void Dispatcher::GuardCachedPointers()
+void Dispatcher::guardCachedPointers()
 {
-    if (!TreeDirty_)
+    if (!TreeDirty)
     {
         return;
     }
-    auto Validate_ = [this](Widget*& P) noexcept {
-        if (P && !P->IsAttachedTo(&Root_))
+    auto validate_ = [this](Widget*& P) noexcept {
+        if (P && !P->isAttachedTo(&Root))
         {
             P = nullptr;
         }
     };
-    Validate_(Hover_);
-    Validate_(Primary_.Capture);
-    Validate_(Primary_.Source);
-    Focus_.Validate(&Root_);
-    Modals_.Validate(&Root_);
-    if (HitCache_ && !HitCache_->IsAttachedTo(&Root_))
+    validate_(Hover);
+    validate_(Primary.Capture);
+    validate_(Primary.Source);
+    Focus.validate(&Root);
+    Modals.validate(&Root);
+    if (HitCache && !HitCache->isAttachedTo(&Root))
     {
-        HitCache_ = nullptr;
-        HitCacheValid_ = false;
+        HitCache = nullptr;
+        HitCacheisValid = false;
     }
-    TreeDirty_ = false;
+    TreeDirty = false;
 }
 
-Widget* Dispatcher::HitTest(Point P)
+Widget* Dispatcher::hitTest(Point P)
 {
     // 命中缓存: 上次命中目标仍含点且仍挂树 → 复用; 否则全树遍历(§15.1).
     // 评审 P2-4 修复: 缓存判定用局部坐标(自身矩形 [0,W)x[0,H)), 与
-    // LocalizePoint 的坐标空间一致 —— 原实现误用父空间 ContainsPoint,
+    // localizePoint 的坐标空间一致 —— 原实现误用父空间 containsPoint,
     // 非零原点控件的缓存恒不命中.
-    if (HitCacheValid_ && HitCache_ && HitCache_->IsAttachedTo(&Root_))
+    if (HitCacheisValid && HitCache && HitCache->isAttachedTo(&Root))
     {
-        const Point Local = HitCache_->LocalizePoint(P);
-        if (HitCache_->IsVisible() && HitCache_->IsAcceptEvents() &&
-            HitCache_->ContainsLocalPoint(Local))
+        const Point Local = HitCache->localizePoint(P);
+        if (HitCache->isVisible() && HitCache->isAcceptEvents() &&
+            HitCache->containsLocalPoint(Local))
         {
-            return HitCache_;
+            return HitCache;
         }
     }
-    ++FullHitTestCount_;
-    Widget* Scope = Modals_.Top();
-    Widget* Hit = (Scope ? Scope : &Root_)->HitTest(P);
-    HitCache_ = Hit;
-    HitCachePos_ = P;
-    HitCacheValid_ = true;
+    ++FullhitTestCount;
+    Widget* Scope = Modals.top();
+    Widget* Hit = (Scope ? Scope : &Root)->hitTest(P);
+    HitCache = Hit;
+    HitCachePos = P;
+    HitCacheisValid = true;
     return Hit;
 }
 
 // ---- 悬停链 diff(固定缓冲零分配; Enter 浅→深, Leave 深→浅, §5.2) ----
-void Dispatcher::UpdateHover(Widget* NewTarget, UiPointerEvent const& SourceEvent)
+void Dispatcher::updateHover(Widget* NewTarget, UiPointerEvent const& SourceEvent)
 {
-    std::array<Widget*, kMaxUiDepth> Old{};
-    std::array<Widget*, kMaxUiDepth> New{};
-    std::size_t OldN = 0, NewN = 0;
-    for (Widget* W = Hover_; W && OldN < kMaxUiDepth; W = W->GetParent())
+    std::array<Widget*, MaxUiDepth> Old{};
+    std::array<Widget*, MaxUiDepth> New{};
+    size_t OldN = 0, NewN = 0;
+    for (Widget* W = Hover; W && OldN < MaxUiDepth; W = W->parent())
     {
         Old[OldN++] = W;
     }
-    CAELUM_ASSERT(Hover_ == nullptr || OldN < kMaxUiDepth, "Hover chain exceeds kMaxUiDepth");
-    for (Widget* W = NewTarget; W && NewN < kMaxUiDepth; W = W->GetParent())
+    CAELUM_ASSERT(Hover == nullptr || OldN < MaxUiDepth, "Hover chain exceeds MaxUiDepth");
+    for (Widget* W = NewTarget; W && NewN < MaxUiDepth; W = W->parent())
     {
         New[NewN++] = W;
     }
-    CAELUM_ASSERT(NewTarget == nullptr || NewN < kMaxUiDepth, "Hover chain exceeds kMaxUiDepth");
+    CAELUM_ASSERT(NewTarget == nullptr || NewN < MaxUiDepth, "Hover chain exceeds MaxUiDepth");
     std::reverse(Old.begin(), Old.begin() + static_cast<std::ptrdiff_t>(OldN));
     std::reverse(New.begin(), New.begin() + static_cast<std::ptrdiff_t>(NewN));
 
-    std::size_t Common = 0;
+    size_t Common = 0;
     while (Common < OldN && Common < NewN && Old[Common] == New[Common])
     {
         ++Common;
@@ -382,37 +382,37 @@ void Dispatcher::UpdateHover(Widget* NewTarget, UiPointerEvent const& SourceEven
     E.Sequence = SourceEvent.Sequence;
     E.FrameId = SourceEvent.FrameId;
 
-    for (std::size_t I = OldN; I > Common; --I)   // Leave 深→浅
+    for (size_t I = OldN; I > Common; --I)   // Leave 深→浅
     {
         Widget* W = Old[I - 1];
-        W->SetStateBits(EWidgetState::Hovered, false);
-        W->OnPointerLeave(E, W->LocalizePoint({E.X, E.Y}));
+        W->setStateBits(EWidgetState::Hovered, false);
+        W->onPointerLeave(E, W->localizePoint({E.X, E.Y}));
     }
-    for (std::size_t I = Common; I < NewN; ++I)   // Enter 浅→深
+    for (size_t I = Common; I < NewN; ++I)   // Enter 浅→深
     {
         Widget* W = New[I];
-        W->SetStateBits(EWidgetState::Hovered, true);
-        W->OnPointerEnter(E, W->LocalizePoint({E.X, E.Y}));
+        W->setStateBits(EWidgetState::Hovered, true);
+        W->onPointerEnter(E, W->localizePoint({E.X, E.Y}));
     }
-    Hover_ = NewTarget;
+    Hover = NewTarget;
 }
 
-void Dispatcher::UpdateCursor(Widget* HoverTarget)
+void Dispatcher::updateCursor(Widget* HoverTarget)
 {
     const ECursorShape Shape =
-        HoverTarget ? HoverTarget->GetCursorShape() : ECursorShape::Arrow;
-    if (Shape == LastCursor_)
+        HoverTarget ? HoverTarget->cursorShape() : ECursorShape::Arrow;
+    if (Shape == LastCursor)
     {
         return;
     }
-    LastCursor_ = Shape;
-    if (!OnCursorChanged.Empty())
+    LastCursor = Shape;
+    if (!OnCursorChanged.isEmpty())
     {
         OnCursorChanged(Shape);   // 仅变化时通知平台(§6.3)
     }
 }
 
-EventReply Dispatcher::DispatchPointer(Widget* Target, bool Bubble, UiPointerEvent& Event,
+EventReply Dispatcher::dispatchPointer(Widget* Target, bool Bubble, UiPointerEvent& Event,
                                        EventReply (Widget::*Fn)(UiPointerEvent const&, Point))
 {
     if (!Target)
@@ -420,15 +420,15 @@ EventReply Dispatcher::DispatchPointer(Widget* Target, bool Bubble, UiPointerEve
         return EventReplyUnhandled;
     }
     Event.Phase = ERoutePhase::Target;
-    EventReply Reply = (Target->*Fn)(Event, Target->LocalizePoint({Event.X, Event.Y}));
+    EventReply Reply = (Target->*Fn)(Event, Target->localizePoint({Event.X, Event.Y}));
     if (Reply.Handled || !Bubble)
     {
         return Reply;
     }
     Event.Phase = ERoutePhase::Bubble;
-    for (Widget* P = Target->GetParent(); P; P = P->GetParent())
+    for (Widget* P = Target->parent(); P; P = P->parent())
     {
-        if ((P->*Fn)(Event, P->LocalizePoint({Event.X, Event.Y})).Handled)
+        if ((P->*Fn)(Event, P->localizePoint({Event.X, Event.Y})).Handled)
         {
             return EventReplyHandled;
         }
@@ -436,20 +436,20 @@ EventReply Dispatcher::DispatchPointer(Widget* Target, bool Bubble, UiPointerEve
     return EventReplyUnhandled;
 }
 
-EventReply Dispatcher::DispatchKey(Widget* Target, UiKeyEvent const& Event)
+EventReply Dispatcher::dispatchKey(Widget* Target, UiKeyEvent const& Event)
 {
     if (!Target)
     {
         return EventReplyUnhandled;
     }
-    EventReply Reply = Event.Down ? Target->OnKeyDown(Event) : Target->OnKeyUp(Event);
+    EventReply Reply = Event.Down ? Target->onkeydown(Event) : Target->onkeyup(Event);
     if (Reply.Handled)
     {
         return Reply;
     }
-    for (Widget* P = Target->GetParent(); P; P = P->GetParent())
+    for (Widget* P = Target->parent(); P; P = P->parent())
     {
-        EventReply ParentReply = Event.Down ? P->OnKeyDown(Event) : P->OnKeyUp(Event);
+        EventReply ParentReply = Event.Down ? P->onkeydown(Event) : P->onkeyup(Event);
         if (ParentReply.Handled)
         {
             return EventReplyHandled;
@@ -458,12 +458,12 @@ EventReply Dispatcher::DispatchKey(Widget* Target, UiKeyEvent const& Event)
     return EventReplyUnhandled;
 }
 
-void Dispatcher::ProcessPointerEvent(UiPointerEvent Event)
+void Dispatcher::processPointerEvent(UiPointerEvent Event)
 {
-    AssertOwnerThread();
-    GuardCachedPointers();
+    assertOwnerThread();
+    guardCachedPointers();
     // 派发深度守卫(评审 P0-1): 期间脱离的控件转入根延迟销毁队列.
-    WidgetDestroyQueue* Queue = Root_.GetDestroyQueue().get();
+    WidgetDestroyQueue* Queue = Root.destroyQueue().get();
     struct DepthGuard
     {
         WidgetDestroyQueue* Q;
@@ -483,85 +483,85 @@ void Dispatcher::ProcessPointerEvent(UiPointerEvent Event)
         }
     } Guard(Queue);
 
-    LastPointerPos_ = {Event.X, Event.Y};
-    LastSequence_ = Event.Sequence;
-    LastFrameId_ = Event.FrameId;
+    LastPointerPos = {Event.X, Event.Y};
+    LastSequence = Event.Sequence;
+    LastFrameId = Event.FrameId;
 
     switch (Event.Action)
     {
     case EPointerAction::Down:
         {
-            Widget* Target = HitTest({Event.X, Event.Y});
+            Widget* Target = hitTest({Event.X, Event.Y});
             if (!Target)
             {
                 // 点背景: 清焦点(桌面惯例); 模态期间背景点击被屏障吞掉(§5.5).
-                Focus_.Clear();
-                UpdateHover(nullptr, Event);
-                Modals_.NotifyBarrierClick();
+                Focus.clear();
+                updateHover(nullptr, Event);
+                Modals.notifyBarrierClick();
                 return;
             }
-            if (Target->IsFocusable() && Target->IsEffectivelyEnabled())
+            if (Target->isFocusable() && Target->isEffectivelyEnabled())
             {
-                Focus_.RequestFocus(Target);   // 按下即聚焦(桌面惯例)
+                Focus.requestFocus(Target);   // 按下即聚焦(桌面惯例)
             }
-            Primary_ = {Target, Target, {Event.X, Event.Y}, false, Event.Button, Event.Sequence};
-            UpdateHover(Target, Event);   // 悬停钉在 Target
-            DispatchPointer(Target, /*Bubble*/ true, Event, &Widget::OnPointerDown);
+            Primary = {Target, Target, {Event.X, Event.Y}, false, Event.Button, Event.Sequence};
+            updateHover(Target, Event);   // 悬停钉在 Target
+            dispatchPointer(Target, /*Bubble*/ true, Event, &Widget::onPointerDown);
             break;
         }
     case EPointerAction::Up:
         {
-            if (!Primary_.Capture)
+            if (!Primary.Capture)
             {
                 return;   // 无按下状态则忽略
             }
-            Widget* Current = HitTest({Event.X, Event.Y});
+            Widget* Current = hitTest({Event.X, Event.Y});
             // 捕获者优先: 拖出控件也能复位按压态(§5.3).
-            DispatchPointer(Primary_.Capture, /*Bubble*/ false, Event, &Widget::OnPointerUp);
-            if (Current && Current == Primary_.Source)
+            dispatchPointer(Primary.Capture, /*Bubble*/ false, Event, &Widget::onPointerUp);
+            if (Current && Current == Primary.Source)
             {
                 // 按下释放同目标 → Clicked(参考语义).
-                DispatchPointer(Current, /*Bubble*/ true, Event, &Widget::OnPointerClicked);
+                dispatchPointer(Current, /*Bubble*/ true, Event, &Widget::onPointerClicked);
             }
-            ClearPress();
+            clearPress();
             // 回调可能重建/移除控件(点击关闭对话框): 重新命中后再重建悬停,
             // 避免悬停指针指向已入延迟销毁队列的控件(评审 P0-1).
-            Current = HitTest({Event.X, Event.Y});
-            UpdateHover(Current, Event);
+            Current = hitTest({Event.X, Event.Y});
+            updateHover(Current, Event);
             break;
         }
     case EPointerAction::Move:
         {
-            if (Primary_.Capture)
+            if (Primary.Capture)
             {
                 // 捕获期间: Move 只给捕获者(悬停钉住, 无 Enter/Leave 风暴).
-                if (!Primary_.DragStarted &&
-                    DistanceSquared({Event.X, Event.Y}, Primary_.DownPos) > kDragThresholdSq)
+                if (!Primary.DragStarted &&
+                    distanceSquared({Event.X, Event.Y}, Primary.DownPos) > DragThresholdSq)
                 {
-                    Primary_.DragStarted = true;
-                    Primary_.Capture->OnDragStarted(
-                        {Primary_.DownPos, {Event.X, Event.Y}, Event.Sequence});
+                    Primary.DragStarted = true;
+                    Primary.Capture->onDragStarted(
+                        {Primary.DownPos, {Event.X, Event.Y}, Event.Sequence});
                 }
-                DispatchPointer(Primary_.Capture, /*Bubble*/ false, Event, &Widget::OnPointerMoved);
+                dispatchPointer(Primary.Capture, /*Bubble*/ false, Event, &Widget::onPointerMoved);
                 return;
             }
-            Widget* Target = HitTest({Event.X, Event.Y});
-            UpdateHover(Target, Event);
+            Widget* Target = hitTest({Event.X, Event.Y});
+            updateHover(Target, Event);
             if (Target)
             {
                 // Move 只派发目标, 不冒泡(每帧上千次, §5.3).
-                DispatchPointer(Target, /*Bubble*/ false, Event, &Widget::OnPointerMoved);
+                dispatchPointer(Target, /*Bubble*/ false, Event, &Widget::onPointerMoved);
             }
-            UpdateCursor(Target);
+            updateCursor(Target);
             break;
         }
     case EPointerAction::Scroll:
         {
-            Widget* Target = HitTest({Event.X, Event.Y});
+            Widget* Target = hitTest({Event.X, Event.Y});
             if (Target)
             {
                 // 悬停目标 + 冒泡(滚轮链式落点: 内层滚到底, 外层继续).
-                DispatchPointer(Target, /*Bubble*/ true, Event, &Widget::OnPointerWheel);
+                dispatchPointer(Target, /*Bubble*/ true, Event, &Widget::onPointerWheel);
             }
             break;
         }
@@ -570,9 +570,9 @@ void Dispatcher::ProcessPointerEvent(UiPointerEvent Event)
 
 void Dispatcher::ProcessKeyEvent(UiKeyEvent Event)
 {
-    AssertOwnerThread();
-    GuardCachedPointers();
-    WidgetDestroyQueue* Queue = Root_.GetDestroyQueue().get();
+    assertOwnerThread();
+    guardCachedPointers();
+    WidgetDestroyQueue* Queue = Root.destroyQueue().get();
     struct DepthGuard
     {
         WidgetDestroyQueue* Q;
@@ -593,7 +593,7 @@ void Dispatcher::ProcessKeyEvent(UiKeyEvent Event)
     } Guard(Queue);
 
     // 窗口失焦: 键盘不派发(§5.4), 焦点对象保留.
-    if (!Focus_.IsWindowFocused())
+    if (!Focus.isWindowFocused())
     {
         return;
     }
@@ -602,42 +602,42 @@ void Dispatcher::ProcessKeyEvent(UiKeyEvent Event)
     // 否则才走焦点导航(模态陷阱在栈顶).
     if (Event.Down && Event.Key == EKey::Tab)
     {
-        for (Widget* W = Focus_.GetFocused(); W; W = W->GetParent())
+        for (Widget* W = Focus.focused(); W; W = W->parent())
         {
-            if (auto* Text = W->AsTextInputHandler())
+            if (auto* Text = W->asTextInputHandler())
             {
-                if (Text->WantsKeyForText(Event))
+                if (Text->wantsKeyForText(Event))
                 {
-                    DispatchKey(Focus_.GetFocused(), Event);   // 编辑器吃掉 Tab
+                    dispatchKey(Focus.focused(), Event);   // 编辑器吃掉 Tab
                     return;
                 }
                 break;   // 最近的处理器不让路 → 焦点导航(§5.4)
             }
         }
-        Widget* Scope = Modals_.Top();
+        Widget* Scope = Modals.top();
         if (!Scope)
         {
-            Scope = &Root_;
+            Scope = &Root;
         }
-        Focus_.Advance(Scope, HasModifier(Event.Modifiers, EKeyModifier::Shift));
+        Focus.advance(Scope, hasModifier(Event.Modifiers, EKeyModifier::Shift));
         return;
     }
 
-    Widget* F = Focus_.GetFocused();
+    Widget* F = Focus.focused();
     if (F)
     {
-        if (auto* Text = F->AsTextInputHandler(); Text && Text->WantsKeyForText(Event))
+        if (auto* Text = F->asTextInputHandler(); Text && Text->wantsKeyForText(Event))
         {
             // 编辑器声明吃掉其它按键(§5.4/§5.7).
-            DispatchKey(F, Event);
+            dispatchKey(F, Event);
             return;
         }
-        if (DispatchKey(F, Event).Handled)
+        if (dispatchKey(F, Event).Handled)
         {
             return;
         }
     }
-    if (Event.Down && !OnUnhandledKey.Empty())
+    if (Event.Down && !OnUnhandledKey.isEmpty())
     {
         OnUnhandledKey(Event);   // 未消费按键 → 动作表(§5.6)
     }
@@ -645,9 +645,9 @@ void Dispatcher::ProcessKeyEvent(UiKeyEvent Event)
 
 void Dispatcher::ProcessTextEvent(UiTextEvent Event)
 {
-    AssertOwnerThread();
-    GuardCachedPointers();
-    WidgetDestroyQueue* Queue = Root_.GetDestroyQueue().get();
+    assertOwnerThread();
+    guardCachedPointers();
+    WidgetDestroyQueue* Queue = Root.destroyQueue().get();
     struct DepthGuard
     {
         WidgetDestroyQueue* Q;
@@ -667,16 +667,16 @@ void Dispatcher::ProcessTextEvent(UiTextEvent Event)
         }
     } Guard(Queue);
 
-    if (!Focus_.IsWindowFocused())
+    if (!Focus.isWindowFocused())
     {
         return;
     }
     // 冒泡找第一个 ITextInputHandler(§5.7).
-    for (Widget* W = Focus_.GetFocused(); W; W = W->GetParent())
+    for (Widget* W = Focus.focused(); W; W = W->parent())
     {
-        if (auto* Handler = W->AsTextInputHandler())
+        if (auto* Handler = W->asTextInputHandler())
         {
-            Handler->HandleTextEvent(Event);
+            Handler->handleTextEvent(Event);
             return;
         }
     }

@@ -4,10 +4,10 @@
 // 命中测试 / Leaf-Content-Panel 三形态.
 // 本方案升级(v2 §3): 状态位由路由层唯一维护 / EVisibility 三态(Collapsed)
 // / 测量缓存(约束+版本) / Z 序索引缓存 / UiId / 悬空防护钩子 /
-// 结构变更通知(OnTreeStructureChanged / OnChildDetached).
+// 结构变更通知(onTreeStructureChanged / onChildDetached).
 // 评审修复: 延迟销毁(DetachedWidget/WidgetDeleter, P0-1)/ 局部重绘分段缓存
-// (PaintSegment, P2-9)/ 通用子遍历(GetChildAt → FindById 与焦点链去 RTTI,
-// P2-6/7)/ 局部坐标命中判定(ContainsLocalPoint, P2-4).
+// (PaintSegment, P2-9)/ 通用子遍历(childAt → findById 与焦点链去 RTTI,
+// P2-6/7)/ 局部坐标命中判定(containsLocalPoint, P2-4).
 
 #pragma once
 
@@ -47,130 +47,132 @@ public:
     Widget& operator=(Widget const&) = delete;
 
     // ---- 身份与树 ----
-    StringId GetId() const noexcept { return Id_; }
-    void SetId(StringId Value) noexcept { Id_ = Value; }
-    Widget* GetParent() noexcept { return ParentSlot_ ? ParentSlot_->GetParent() : nullptr; }
-    Widget const* GetParent() const noexcept { return ParentSlot_ ? ParentSlot_->GetParent() : nullptr; }
-    Slot* GetSlot() noexcept { return ParentSlot_; }
-    Slot const* GetSlot() const noexcept { return ParentSlot_; }
+    StringId id() const noexcept { return Id; }
+    void setId(StringId Value) noexcept { Id = Value; }
+    Widget* parent() noexcept { return ParentSlot ? ParentSlot->parent() : nullptr; }
+    Widget const* parent() const noexcept { return ParentSlot ? ParentSlot->parent() : nullptr; }
+    Slot* slot() noexcept { return ParentSlot; }
+    Slot const* slot() const noexcept { return ParentSlot; }
 
     // ---- 可见性与状态 ----
-    void SetVisibility(EVisibility Value) noexcept;
-    EVisibility GetVisibility() const noexcept { return Visibility_; }
-    bool IsVisible() const noexcept { return Visibility_ == EVisibility::Visible; }
+    void setVisibility(EVisibility Value) noexcept;
+    EVisibility visibility() const noexcept { return Visibility; }
+    bool isVisible() const noexcept { return Visibility == EVisibility::Visible; }
 
-    // 状态位: 路由层/焦点管理器唯一维护(§2.1); 派生控件经 OnStateChanged 响应.
-    EWidgetState GetState() const noexcept { return State_; }
-    bool IsHovered() const noexcept { return HasState(State_, EWidgetState::Hovered); }
-    bool IsPressed() const noexcept { return HasState(State_, EWidgetState::Pressed); }
-    bool IsFocused() const noexcept { return HasState(State_, EWidgetState::Focused); }
-    void SetStateBits(EWidgetState Bits, bool Set);
+    // 状态位: 路由层/焦点管理器唯一维护(§2.1); 派生控件经 onStateChanged 响应.
+    EWidgetState state() const noexcept { return State; }
+    bool isHovered() const noexcept { return hasState(State, EWidgetState::Hovered); }
+    bool isPressed() const noexcept { return hasState(State, EWidgetState::Pressed); }
+    bool isFocused() const noexcept { return hasState(State, EWidgetState::Focused); }
+    void setStateBits(EWidgetState Bits, bool Set);
 
-    void SetEnabled(bool Value) noexcept;
-    bool IsEnabled() const noexcept { return Enabled_; }
+    void setEnabled(bool Value) noexcept;
+    bool isEnabled() const noexcept { return Enabled; }
     // 祖先链生效状态(禁用继承).
-    bool IsEffectivelyEnabled() const noexcept;
+    bool isEffectivelyEnabled() const noexcept;
 
     // ---- 交互 ----
     // 为真时该控件自身可成为命中目标并接收事件; 为假时事件穿透给子控件.
-    void SetAcceptEvents(bool Value) noexcept;
-    bool IsAcceptEvents() const noexcept { return AcceptEvents_; }
-    void SetFocusable(bool Value) noexcept;
-    virtual bool IsFocusable() const noexcept { return Focusable_; }
+    void setAcceptEvents(bool Value) noexcept;
+    bool isAcceptEvents() const noexcept { return AcceptEvents; }
+    void setFocusable(bool Value) noexcept;
+    virtual bool isFocusable() const noexcept { return Focusable; }
 
     // ---- 透明度 / 渲染变换(仅影响渲染与命中, §2.1) ----
-    void SetOpacity(float Value);
-    float GetOpacity() const noexcept { return Opacity_; }
+    void setOpacity(float Value);
+    float opacity() const noexcept { return Opacity; }
     // 为真时不被祖先区域裁剪(只被自身矩形裁剪), 可绘制到父区域之外.
-    void SetEnableOuterRender(bool Value) noexcept;
-    bool IsEnableOuterRender() const noexcept { return EnableOuterRender_; }
-    RenderTransform const& GetRenderTransform() const noexcept { return RenderTransform_; }
-    void SetRenderTransform(RenderTransform Value) noexcept;
+    void setEnableOuterRender(bool Value) noexcept;
+    bool isEnableOuterRender() const noexcept { return EnableOuterRender; }
+    caelum::ui::RenderTransform const& renderTransform() const noexcept { return RenderTransform; }
+    void setRenderTransform(caelum::ui::RenderTransform Value) noexcept;
     // @note 轴心归一化 (0..1), 角度弧度; 由 Slot 排列时同步锚点轴心/旋转.
-    void SetPivot(Vec2f Value) noexcept;
-    Vec2f GetPivot() const noexcept { return RenderTransform_.Pivot; }
-    void SetRotation(float Value);
-    float GetRotation() const noexcept { return RenderTransform_.Rotation; }
+    void setPivot(Vec2f Value) noexcept;
+    Vec2f pivot() const noexcept { return RenderTransform.Pivot; }
+    void setRotation(float Value);
+    float rotation() const noexcept { return RenderTransform.Rotation; }
 
     // ---- 边界与布局参数 ----
-    void SetBounds(Rect Value);
-    Rect GetBounds() const noexcept { return Bounds_; }
-    void SetLayout(Layout const& Value);
-    Layout const& GetLayout() const noexcept;
-    bool HasLayout() const noexcept;
-    void ClearLayout() noexcept;
+    void setBounds(Rect Value);
+    Rect bounds() const noexcept { return Bounds; }
+    void setLayout(Layout const& Value);
+    Layout const& layout() const noexcept;
+    bool hasLayout() const noexcept;
+    void clearLayout() noexcept;
     // @note 仅由 Slot 在挂接/脱离时维护(挂接前的锚点暂存于此).
-    void SetParentSlot(Slot* Parent) noexcept { ParentSlot_ = Parent; }
-    std::optional<Layout> TakePendingAnchor() noexcept;
-    void SetPendingAnchor(std::optional<Layout> Value) noexcept { PendingAnchor_ = std::move(Value); }
-    void ClearPendingAnchor() noexcept { PendingAnchor_.reset(); }
+    void setParentSlot(Slot* Parent) noexcept { ParentSlot = Parent; }
+    std::optional<Layout> takePendingAnchor() noexcept;
+    void setPendingAnchor(std::optional<Layout> Value) noexcept { PendingAnchor = std::move(Value); }
+    void clearPendingAnchor() noexcept { PendingAnchor.reset(); }
 
     // ---- 布局(§3): 两遍模型 + 测量缓存 ----
-    Vec2f Measure(MeasureConstraints Constraints) const final;
-    void Arrange(Rect Bounds) final;
-    // ---- 绘制(§4): 产出数据, 不碰 GPU; 消费 Paint 族失效(参考语义) ----
-    void Paint(PaintContext& Context) const;
-    virtual std::size_t GetChildCount() const noexcept { return 0; }
+    Vec2f measure(MeasureConstraints Constraints) const final;
+    void arrange(Rect Bounds) final;
+    // ---- 绘制(§4): 产出数据, 不碰 GPU; 消费 paint 族失效(参考语义) ----
+    void paint(PaintContext& Context) const;
+    virtual size_t childCount() const noexcept { return 0; }
     // 通用子访问(评审 P2-6/7: 树遍历去 RTTI; 越界返回 nullptr).
-    virtual Widget* GetChildAt(std::size_t Index) noexcept { (void)Index; return nullptr; }
-    virtual Widget const* GetChildAt(std::size_t Index) const noexcept { (void)Index; return nullptr; }
+    virtual Widget* childAt(size_t Index) noexcept { (void)Index; return nullptr; }
+    // 通用挂接(加载器/工具用; 无 RTTI): 容器覆盖; 叶子拒绝(返回 false).
+    virtual bool attachChild(std::unique_ptr<Widget> Child) { (void)Child; return false; }
+    virtual Widget const* childAt(size_t Index) const noexcept { (void)Index; return nullptr; }
 
     // ---- 失效(§3.3) ----
-    void Invalidate(EInvalidationReason Reason) noexcept;
-    EInvalidationReason GetInvalidationReason() const noexcept { return Invalidation_; }
-    bool IsInvalidated(EInvalidationReason Reason = EInvalidationReason::All) const noexcept
+    void invalidate(EInvalidationReason Reason) noexcept;
+    EInvalidationReason invalidationReason() const noexcept { return Invalidation; }
+    bool isinvalidated(EInvalidationReason Reason = EInvalidationReason::All) const noexcept
     {
-        return HasInvalidation(Invalidation_, Reason);
+        return hasInvalidation(Invalidation, Reason);
     }
 
     // ---- 命中测试 ----
     // Point 使用本控件的父坐标系(根控件即窗口逻辑坐标); 返回最深命中的可交互控件.
-    Widget* HitTest(Point Point_);
-    Widget const* HitTest(Point Point_) const;
+    Widget* hitTest(Point Position);
+    Widget const* hitTest(Point Position) const;
     // 把窗口/父坐标系点换算为自身局部坐标(沿祖先链求逆, §4.3).
-    Point LocalizePoint(Point Point_) const noexcept;
+    Point localizePoint(Point Position) const noexcept;
     // 悬空防护(§5.2): parent 链走回根 = 仍挂树.
-    bool IsAttachedTo(Widget const* Root) const noexcept;
+    bool isAttachedTo(Widget const* Root) const noexcept;
 
     // ---- 结构变更通知(悬空防护, §5.2) ----
-    // 子控件销毁/脱离前由 Slot 通知; 沿父链到最顶后回调 OnChildDetached.
-    void NotifyChildDetached(Widget const* Child) noexcept;
+    // 子控件销毁/脱离前由 Slot 通知; 沿父链到最顶后回调 onChildDetached.
+    void notifyChildDetached(Widget const* Child) noexcept;
 
     // ---- 按 id 深度优先查找(热重载/序列化用, 冷路径; 通用遍历, 评审 P2-7) ----
-    Widget* FindById(StringId Id) noexcept;
-    Widget const* FindById(StringId Id) const noexcept;
+    Widget* findById(StringId WidgetId) noexcept;
+    Widget const* findById(StringId WidgetId) const noexcept;
 
     // ---- 输入钩子(目标阶段; EventReply::Handled 停止冒泡, §5.2) ----
-    virtual EventReply OnPointerDown(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnPointerUp(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnPointerClicked(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnPointerMoved(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnPointerEnter(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnPointerLeave(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnPointerWheel(UiPointerEvent const& Event, Point LocalPoint);
-    virtual EventReply OnKeyDown(UiKeyEvent const& Event);
-    virtual EventReply OnKeyUp(UiKeyEvent const& Event);
-    virtual void OnDragStarted(UiDragEvent const&) {}
+    virtual EventReply onPointerDown(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onPointerUp(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onPointerClicked(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onPointerMoved(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onPointerEnter(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onPointerLeave(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onPointerWheel(UiPointerEvent const& Event, Point LocalPoint);
+    virtual EventReply onkeydown(UiKeyEvent const& Event);
+    virtual EventReply onkeyup(UiKeyEvent const& Event);
+    virtual void onDragStarted(UiDragEvent const&) {}
 
     // ---- 焦点 / 文本 / 无障碍 / 手柄 ----
-    virtual void OnFocusGained() {}
-    virtual void OnFocusLost() {}
-    virtual ITextInputHandler* AsTextInputHandler() noexcept { return nullptr; }
-    virtual void Describe(AccessibilityNode&) const {}
-    [[nodiscard]] virtual ECursorShape GetCursorShape() const noexcept { return ECursorShape::Arrow; }
-    [[nodiscard]] virtual bool PaintsFocusRing() const noexcept { return false; }
+    virtual void onFocusGained() {}
+    virtual void onFocusLost() {}
+    virtual ITextInputHandler* asTextInputHandler() noexcept { return nullptr; }
+    virtual void describe(AccessibilityNode&) const {}
+    [[nodiscard]] virtual ECursorShape cursorShape() const noexcept { return ECursorShape::Arrow; }
+    [[nodiscard]] virtual bool paintsFocusRing() const noexcept { return false; }
 
     // 半开区间命中判定(父坐标系下的自身矩形; 面板子遍历的门槛, §5.2).
-    bool ContainsPoint(Point Point_) const noexcept;
+    bool containsPoint(Point Position) const noexcept;
 
     // ---- 延迟销毁队列(评审 P0-1) ----
-    [[nodiscard]] std::shared_ptr<WidgetDestroyQueue> GetDestroyQueue() const noexcept
+    [[nodiscard]] std::shared_ptr<WidgetDestroyQueue> destroyQueue() const noexcept
     {
-        return DestroyQueue_;
+        return DestroyQueue;
     }
-    void SetDestroyQueue(std::shared_ptr<WidgetDestroyQueue> Queue) noexcept
+    void setDestroyQueue(std::shared_ptr<WidgetDestroyQueue> Queue) noexcept
     {
-        DestroyQueue_ = std::move(Queue);
+        DestroyQueue = std::move(Queue);
     }
 
 protected:
@@ -179,79 +181,79 @@ protected:
     friend class Dispatcher;   // 路由层需要命中包含判定与局部判定(§5.2)
     friend class Slot;         // 挂接时下发销毁队列/根指针
 
-    virtual Vec2f OnMeasure(MeasureConstraints Constraints) const;
-    virtual void OnArrange(Rect LocalContent);
-    virtual void OnPaint(PaintContext& Context) const;
-    virtual void PaintChildren(PaintContext&) const {}
-    virtual void ArrangeChildren(Rect) {}
+    virtual Vec2f onMeasure(MeasureConstraints Constraints) const;
+    virtual void onArrange(Rect LocalContent);
+    virtual void onPaint(PaintContext& Context) const;
+    virtual void paintChildren(PaintContext&) const {}
+    virtual void arrangeChildren(Rect) {}
     // 命中测试的孩子遍历(后添加的优先); Point 使用父坐标系.
-    virtual Widget const* HitTestChildren(Point) const { return nullptr; }
+    virtual Widget const* hitTestChildren(Point) const { return nullptr; }
     // 是否裁剪到自身边界(TextWidget 出界渲染时返回 false, §16).
-    [[nodiscard]] virtual bool ShouldClipSelf() const noexcept { return true; }
+    [[nodiscard]] virtual bool shouldClipSelf() const noexcept { return true; }
     // 状态位变化钩子(§9.3 状态过渡与样式伪类的统一驱动点).
-    virtual void OnStateChanged(EWidgetState OldState, EWidgetState NewState);
+    virtual void onStateChanged(EWidgetState OldState, EWidgetState NewState);
     // 失效到达本节点时的钩子(派生类持久化缓存失效信号; 失效位会被帧循环消费).
-    virtual void OnInvalidated(EInvalidationReason Reason) { (void)Reason; }
+    virtual void oninvalidated(EInvalidationReason Reason) { (void)Reason; }
     // 结构变更到达最顶控件(根)时的钩子: UiRoot 覆盖后转发路由层置 TreeDirty.
-    virtual void OnTreeStructureChanged() {}
+    virtual void onTreeStructureChanged() {}
     // 子控件销毁/脱离到达最顶控件(根)时的钩子: UiRoot 覆盖后转发路由层即刻清缓存.
-    virtual void OnChildDetached(Widget const* Child) { (void)Child; }
+    virtual void onChildDetached(Widget const* Child) { (void)Child; }
 
     // 局部坐标命中判定(自身矩形 [0,W)x[0,H); 评审 P2-4: 命中缓存与命中测试共用).
-    [[nodiscard]] bool ContainsLocalPoint(Point Local) const noexcept
+    [[nodiscard]] bool containsLocalPoint(Point Local) const noexcept
     {
-        return Local.X >= 0 && Local.Y >= 0 &&
-               Local.X < Bounds_.W && Local.Y < Bounds_.H;
+        return Local.x() >= 0 && Local.y() >= 0 &&
+               Local.x() < Bounds.W && Local.y() < Bounds.H;
     }
 
 private:
     struct MeasureCacheEntry
     {
         bool Valid{false};
-        std::uint32_t Version{0};
+        uint32_t Version{0};
         MeasureConstraints Key{};
         Vec2f Desired{};
     };
 
-    void ConsumeInvalidation(EInvalidationReason Reason) const noexcept;
+    void consumeInvalidation(EInvalidationReason Reason) const noexcept;
 
 protected:
-    // 结构变更通知(§5.2): 走链到最顶后回调 OnTreeStructureChanged.
-    void NotifyTreeStructureChanged() noexcept;
+    // 结构变更通知(§5.2): 走链到最顶后回调 onTreeStructureChanged.
+    void notifyTreeStructureChanged() noexcept;
 
 private:
 
-    Rect Bounds_{};
-    Slot* ParentSlot_{};
-    std::optional<Layout> PendingAnchor_;
-    EVisibility Visibility_{EVisibility::Visible};
-    EWidgetState State_{EWidgetState::None};
-    bool Enabled_{true};
-    bool AcceptEvents_{false};
-    bool Focusable_{false};
-    bool EnableOuterRender_{false};
-    float Opacity_{1.0f};
-    RenderTransform RenderTransform_{};
-    StringId Id_{};
-    std::uint32_t MeasureVersion_{0};   // 布局相关失效 +1 → 测量缓存作废(§3.1)
-    mutable EInvalidationReason Invalidation_{EInvalidationReason::All};
-    mutable MeasureCacheEntry MeasureCache_{};
-    std::shared_ptr<WidgetDestroyQueue> DestroyQueue_;   // 挂接时从根继承(评审 P0-1)
-    mutable PaintSegment PaintCache_;                    // 局部重绘分段缓存(评审 P2-9)
+    Rect Bounds{};
+    Slot* ParentSlot{};
+    std::optional<Layout> PendingAnchor;
+    EVisibility Visibility{EVisibility::Visible};
+    EWidgetState State{EWidgetState::None};
+    bool Enabled{true};
+    bool AcceptEvents{false};
+    bool Focusable{false};
+    bool EnableOuterRender{false};
+    float Opacity{1.0f};
+    RenderTransform RenderTransform{};
+    StringId Id{};
+    uint32_t measureVersion{0};   // 布局相关失效 +1 → 测量缓存作废(§3.1)
+    mutable EInvalidationReason Invalidation{EInvalidationReason::All};
+    mutable MeasureCacheEntry measureCache{};
+    std::shared_ptr<WidgetDestroyQueue> DestroyQueue;   // 挂接时从根继承(评审 P0-1)
+    mutable PaintSegment PaintCache;                    // 局部重绘分段缓存(评审 P2-9)
 };
 
 // ---- 三形态(§2.1) ----
 class LeafWidget : public Widget
 {
 public:
-    std::size_t GetChildCount() const noexcept final { return 0; }
+    size_t childCount() const noexcept final { return 0; }
 
 protected:
-    void PaintChildren(PaintContext& Context) const final { (void)Context; }
-    void ArrangeChildren(Rect LocalContent) final { (void)LocalContent; }
-    Widget const* HitTestChildren(Point Point_) const final
+    void paintChildren(PaintContext& Context) const final { (void)Context; }
+    void arrangeChildren(Rect LocalContent) final { (void)LocalContent; }
+    Widget const* hitTestChildren(Point Position) const final
     {
-        (void)Point_;
+        (void)Position;
         return nullptr;
     }
 };
@@ -259,108 +261,119 @@ protected:
 class ContentWidget : public Widget
 {
 public:
-    std::size_t GetChildCount() const noexcept final { return ChildSlot_ ? 1 : 0; }
-    Widget* GetChild() noexcept { return ChildSlot_ ? ChildSlot_->GetChild() : nullptr; }
-    Widget const* GetChild() const noexcept { return ChildSlot_ ? ChildSlot_->GetChild() : nullptr; }
-    LeafSlot* GetChildSlot() noexcept { return ChildSlot_.get(); }
-    LeafSlot const* GetChildSlot() const noexcept { return ChildSlot_.get(); }
+    size_t childCount() const noexcept final { return ChildSlot ? 1 : 0; }
+    Widget* child() noexcept { return ChildSlot ? ChildSlot->child() : nullptr; }
+    Widget const* child() const noexcept { return ChildSlot ? ChildSlot->child() : nullptr; }
+    LeafSlot* childSlot() noexcept { return ChildSlot.get(); }
+    LeafSlot const* childSlot() const noexcept { return ChildSlot.get(); }
 
-    Widget* GetChildAt(std::size_t Index) noexcept final { return Index == 0 ? GetChild() : nullptr; }
-    Widget const* GetChildAt(std::size_t Index) const noexcept final { return Index == 0 ? GetChild() : nullptr; }
+    Widget* childAt(size_t Index) noexcept final { return Index == 0 ? child() : nullptr; }
+    Widget const* childAt(size_t Index) const noexcept final { return Index == 0 ? child() : nullptr; }
 
     // 启用 Fill 填充分配(参考语义).
-    LeafSlot& AddSlot(std::unique_ptr<Widget> Child) { return AddSlotImpl(std::move(Child)); }
+    LeafSlot& addSlot(std::unique_ptr<Widget> Child) { return addSlotImpl(std::move(Child)); }
     template<class D>
-    LeafSlot& AddSlot(std::unique_ptr<Widget, D> Child)
+    LeafSlot& addSlot(std::unique_ptr<Widget, D> Child)
     {
-        return AddSlotImpl(std::unique_ptr<Widget>(Child.release()));
+        return addSlotImpl(std::unique_ptr<Widget>(Child.release()));
     }
-    void SetChild(std::unique_ptr<Widget> Child) { SetChildImpl(std::move(Child)); }
+    void setChild(std::unique_ptr<Widget> Child) { setChildImpl(std::move(Child)); }
     template<class D>
-    void SetChild(std::unique_ptr<Widget, D> Child)
+    void setChild(std::unique_ptr<Widget, D> Child)
     {
-        SetChildImpl(std::unique_ptr<Widget>(Child.release()));
+        setChildImpl(std::unique_ptr<Widget>(Child.release()));
     }
-    DetachedWidget TakeChild() noexcept;
+    DetachedWidget takeChild() noexcept;
+
+    bool attachChild(std::unique_ptr<Widget> Child) override {
+        if (!Child) return false;
+        setChild(std::move(Child));
+        return true;
+    }
 
 protected:
-    Vec2f OnMeasure(MeasureConstraints Constraints) const override;
-    void PaintChildren(PaintContext& Context) const final;
-    void ArrangeChildren(Rect LocalContent) final;
-    Widget const* HitTestChildren(Point Point_) const final;
+    Vec2f onMeasure(MeasureConstraints Constraints) const override;
+    void paintChildren(PaintContext& Context) const final;
+    void arrangeChildren(Rect LocalContent) final;
+    Widget const* hitTestChildren(Point Position) const final;
 
 private:
-    LeafSlot& AddSlotImpl(std::unique_ptr<Widget> Child);
-    void SetChildImpl(std::unique_ptr<Widget> Child);
+    LeafSlot& addSlotImpl(std::unique_ptr<Widget> Child);
+    void setChildImpl(std::unique_ptr<Widget> Child);
 
-    std::unique_ptr<LeafSlot> ChildSlot_;
+    std::unique_ptr<LeafSlot> ChildSlot;
 };
 
 class PanelWidget : public Widget
 {
 public:
-    using Widget::GetSlot;
+    using Widget::slot;
 
-    std::size_t GetChildCount() const noexcept final;
-    std::size_t GetSlotCount() const noexcept { return Slots_.size(); }
+    size_t childCount() const noexcept final;
+    size_t slotCount() const noexcept { return Slots.size(); }
 
-    PanelSlot& AddSlot(std::unique_ptr<Widget> Child) { return AddSlotImpl(std::move(Child)); }
+    PanelSlot& addSlot(std::unique_ptr<Widget> Child) { return addSlotImpl(std::move(Child)); }
     template<class D>
-    PanelSlot& AddSlot(std::unique_ptr<Widget, D> Child)
+    PanelSlot& addSlot(std::unique_ptr<Widget, D> Child)
     {
-        return AddSlotImpl(std::unique_ptr<Widget>(Child.release()));
+        return addSlotImpl(std::unique_ptr<Widget>(Child.release()));
     }
-    Widget& AddChild(std::unique_ptr<Widget> Child) { return AddChildImpl(std::move(Child)); }
+    Widget& addChild(std::unique_ptr<Widget> Child) { return addChildImpl(std::move(Child)); }
+    bool attachChild(std::unique_ptr<Widget> Child) override {
+        if (!Child) return false;
+        addChild(std::move(Child));
+        return true;
+    }
     template<class D>
-    Widget& AddChild(std::unique_ptr<Widget, D> Child)
+    Widget& addChild(std::unique_ptr<Widget, D> Child)
     {
-        return AddChildImpl(std::unique_ptr<Widget>(Child.release()));
+        return addChildImpl(std::unique_ptr<Widget>(Child.release()));
     }
 
-    Widget& GetChild(std::size_t Index);
-    Widget const& GetChild(std::size_t Index) const;
-    PanelSlot& GetChildSlot(std::size_t Index);
-    PanelSlot const& GetChildSlot(std::size_t Index) const;
+    Widget& child(size_t Index);
+    Widget const& child(size_t Index) const;
+    PanelSlot& childSlot(size_t Index);
+    PanelSlot const& childSlot(size_t Index) const;
     // 按包含空插槽的索引访问插槽; 子控件索引则跳过空插槽(参考语义).
-    PanelSlot& GetSlot(std::size_t Index);
-    PanelSlot const& GetSlot(std::size_t Index) const;
-    PanelSlot* GetSlotForChild(Widget const& Child) noexcept;
-    PanelSlot const* GetSlotForChild(Widget const& Child) const noexcept;
+    PanelSlot& slot(size_t Index);
+    PanelSlot const& slot(size_t Index) const;
+    PanelSlot* slotForChild(Widget const& Child) noexcept;
+    PanelSlot const* slotForChild(Widget const& Child) const noexcept;
 
-    Widget* GetChildAt(std::size_t Index) noexcept final;
-    Widget const* GetChildAt(std::size_t Index) const noexcept final;
+    Widget* childAt(size_t Index) noexcept final;
+    Widget const* childAt(size_t Index) const noexcept final;
 
-    DetachedWidget TakeChild(std::size_t Index);
-    void RemoveSlot(std::size_t Index);
+    DetachedWidget takeChild(size_t Index);
+    void removeSlot(size_t Index);
     // 清空全部子控件(根析构前调用, 保证回调时路由层仍存活).
-    void ClearChildren();
+    void clearChildren();
 
 protected:
     // 子插槽工厂; CanvasPanel 覆盖为 CanvasSlot, FlexibleBox 覆盖为 FlexibleSlot.
-    virtual std::unique_ptr<PanelSlot> CreateSlot(std::unique_ptr<Widget> Child);
-    Vec2f OnMeasure(MeasureConstraints Constraints) const override;
-    void PaintChildren(PaintContext& Context) const final;
-    void ArrangeChildren(Rect LocalContent) override;
-    Widget const* HitTestChildren(Point Point_) const final;
+    virtual std::unique_ptr<PanelSlot> createSlot(std::unique_ptr<Widget> Child);
+    Vec2f onMeasure(MeasureConstraints Constraints) const override;
+    void paintChildren(PaintContext& Context) const final;
+    void arrangeChildren(Rect LocalContent) override;
+    Widget const* hitTestChildren(Point Position) const final;
     // 子顺序/Z 序失效到达本节点 → Z 序索引缓存重建(§4.4; 失效位会被帧消费,
     // 因此缓存脏标记必须持久化).
-    void OnInvalidated(EInvalidationReason Reason) override
+    void oninvalidated(EInvalidationReason Reason) override
     {
-        if (HasInvalidation(Reason, EInvalidationReason::ChildOrder))
+        if (hasInvalidation(Reason, EInvalidationReason::ChildOrder))
         {
-            ZOrderDirty_ = true;
+            ZOrderDirty = true;
         }
     }
 
 private:
-    PanelSlot& AddSlotImpl(std::unique_ptr<Widget> Child);
-    Widget& AddChildImpl(std::unique_ptr<Widget> Child);
-    std::size_t GetChildSlotIndex(std::size_t Index) const;
-    void EnsureZOrder() const;   // Z 序索引缓存: 仅 ChildOrder 失效时重建(§4.4)
+    PanelSlot& addSlotImpl(std::unique_ptr<Widget> Child);
+    Widget& addChildImpl(std::unique_ptr<Widget> Child);
+    size_t childSlotIndex(size_t Index) const;
+    void ensureZOrder() const;   // Z 序索引缓存: 仅 ChildOrder 失效时重建(§4.4)
 
-    std::vector<std::unique_ptr<PanelSlot>> Slots_;
-    mutable std::vector<std::size_t> ZOrder_;
-    mutable bool ZOrderDirty_{true};
+    std::vector<std::unique_ptr<PanelSlot>> Slots;
+    mutable std::vector<size_t> ZOrder;
+    mutable bool ZOrderDirty{true};
 };
 
 } // namespace caelum::ui

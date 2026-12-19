@@ -50,8 +50,8 @@ public:
      */
     [[nodiscard]] MeshHandle registerMesh(PrimitiveMesh const& Mesh);
 
-    void unregisterMesh(MeshHandle H) noexcept;
-    [[nodiscard]] GpuMesh const* get(MeshHandle H) const noexcept;
+    void unregisterMesh(MeshHandle MeshHandleValue) noexcept;
+    [[nodiscard]] GpuMesh const* get(MeshHandle MeshHandleValue) const noexcept;
 
     /** @brief 设备失效: 清空全部 GPU 网格(CPU 源数据由调用方保留)。 */
     void invalidateDeviceResources() noexcept;

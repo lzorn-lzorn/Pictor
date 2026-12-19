@@ -208,7 +208,7 @@ class RDG;
 /** @brief Pass 执行上下文: 屏障已插入, 回调内直接面对 RHI。 */
 struct PassContext
 {
-    rhi::RCommandList& Cmd;
+    rhi::RCommandList& CommandList;
 
     /** @brief 渲染目标尺寸(渲染 Pass 为附件尺寸; 其余为图默认)。 */
     uint32_t RenderWidth{0};
@@ -390,7 +390,7 @@ public:
      * @brief 执行计划: 分配瞬态资源(别名)→ 按序插屏障 → 跑回调。
      * @param Out 解析出的设备资源(帧末 releaseTransient 后可丢弃)
      */
-    void execute(RdgPlan const& Plan, rhi::RCommandList& Cmd, ExecContext& Out);
+    void execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, ExecContext& Out);
 
     /** @brief 帧末: 全部瞬态子分配交还堆(下一帧复用)。 */
     void releaseTransient() noexcept;

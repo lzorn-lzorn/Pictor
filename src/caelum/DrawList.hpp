@@ -19,7 +19,7 @@ namespace caelum::ui {
 
 struct TextureHandle
 {
-    std::uint64_t Value{};
+    uint64_t Value{};
     friend constexpr bool operator==(TextureHandle const&, TextureHandle const&) noexcept = default;
 };
 
@@ -32,10 +32,10 @@ struct UIVertex
 
 struct UIDrawBatch
 {
-    std::uint32_t FirstIndex{};
-    std::uint32_t IndexCount{};
+    uint32_t FirstIndex{};
+    uint32_t IndexCount{};
     TextureHandle Texture;
-    // 裁剪矩形: **根空间 AABB**(与顶点同空间, 已在 PushClip 时烘焙变换并与
+    // 裁剪矩形: **根空间 AABB**(与顶点同空间, 已在 pushClip 时烘焙变换并与
     // 父裁剪相交; 评审 P2-5); nullopt = 不裁剪.
     std::optional<Rect> Clip;
 };
@@ -43,11 +43,11 @@ struct UIDrawBatch
 struct UIDrawList
 {
     std::vector<UIVertex> Vertices;
-    std::vector<std::uint32_t> Indices;
+    std::vector<uint32_t> Indices;
     std::vector<UIDrawBatch> Batches;
 
     // 清空但保留容量(帧间复用, 稳态零分配 §15.2).
-    void Clear() noexcept
+    void clear() noexcept
     {
         Vertices.clear();
         Indices.clear();
@@ -55,21 +55,21 @@ struct UIDrawList
     }
 
     // 调试合同: 顶点有限性 / 索引成三角形 / 批次连续覆盖(参考实现原样).
-    void Validate() const;
+    void validate() const;
 };
 
 // ---- 纹理协议(RGBA8 直通 alpha; 整张/子矩形更新, §4.5) ----
 struct UITextureData
 {
-    std::uint32_t Width{};
-    std::uint32_t Height{};
-    std::span<std::uint8_t const> Pixels;   // 长度 = Width * Height * 4
+    uint32_t Width{};
+    uint32_t Height{};
+    std::span<uint8_t const> Pixels;   // 长度 = Width * Height * 4
 };
 
 struct UITextureUpdate
 {
-    std::uint32_t X{}, Y{}, Width{}, Height{};
-    std::span<std::uint8_t const> Pixels;   // 长度 = Width * Height * 4
+    uint32_t X{}, Y{}, Width{}, Height{};
+    std::span<uint8_t const> Pixels;   // 长度 = Width * Height * 4
 };
 
 // 帧信息(渲染器 canBeginFrame 消费; LogicalSize 供 DPI 换算, §3.5).
@@ -88,7 +88,7 @@ struct RenderTransform
     Vec2f Translation{0, 0};
     Vec2f Pivot{0, 0};   // 归一化轴心 (0..1)
 
-    [[nodiscard]] bool IsIdentity() const noexcept
+    [[nodiscard]] bool isIdentity() const noexcept
     {
         return Scale == Vec2f{1, 1} && Rotation == 0 && Translation == Vec2f{0, 0};
     }

@@ -22,55 +22,55 @@ public:
     ~UiRoot() override;
 
     // 窗口逻辑尺寸(根边界); 物理像素换算由渲染层按 dpiScale 完成(§3.5).
-    void SetLogicalSize(Size Size);
-    [[nodiscard]] Size GetLogicalSize() const noexcept;
-    void SetDpiScale(float Scale) noexcept;
-    [[nodiscard]] float GetDpiScale() const noexcept { return DpiScale_; }
+    void setLogicalSize(Size LogicalSize);
+    [[nodiscard]] Size logicalsize() const noexcept;
+    void setDpiScale(float Scale) noexcept;
+    [[nodiscard]] float dpiScale() const noexcept { return DpiScale; }
 
     // ---- 渲染器(评审 P3: 绘制期可上传纹理) ----
-    void SetRenderer(IUIRenderer* Renderer) noexcept { Renderer_ = Renderer; }
-    [[nodiscard]] IUIRenderer* GetRenderer() const noexcept { return Renderer_; }
+    void setRenderer(IUIRenderer* Renderer) noexcept { this->Renderer = Renderer; }
+    [[nodiscard]] IUIRenderer* renderer() const noexcept { return Renderer; }
 
     // ---- 引擎注入入口(平台事件翻译后调用, §6.1) ----
-    void ProcessPointerEvent(UiPointerEvent Event);
+    void processPointerEvent(UiPointerEvent Event);
     void ProcessKeyEvent(UiKeyEvent Event);
     void ProcessTextEvent(UiTextEvent Event);
-    void NotifyWindowFocus(bool HasFocus) { Dispatcher_.NotifyWindowFocus(HasFocus); }
+    void notifyWindowFocus(bool HasFocus) { Dispatcher.notifyWindowFocus(HasFocus); }
 
     // 动画/悬停计时推进(§9.4 预留).
-    void Tick(float Dt) { (void)Dt; }
+    void tick(float Dt) { (void)Dt; }
 
     // 失效消费 + 重建绘制列表(§4.4/§6.1 frame).
     // @return true = 列表重建(需重新提交); false = 稳态零重建(复用上一帧).
-    bool Frame();
+    bool frame();
 
     // 清空延迟销毁队列(评审 P0-1; 事件末尾/帧内/析构前调用).
-    void FlushPendingDestroy();
+    void flushPendingDestroy();
 
     // 当前是否处于事件派发中(评审 P0-1, 测试/诊断用).
-    [[nodiscard]] bool IsDispatching() const noexcept;
+    [[nodiscard]] bool isDispatching() const noexcept;
 
-    [[nodiscard]] UIDrawList const& GetDrawList() const noexcept { return DrawList_; }
-    [[nodiscard]] Dispatcher& GetDispatcher() noexcept { return Dispatcher_; }
-    [[nodiscard]] Dispatcher const& GetDispatcher() const noexcept { return Dispatcher_; }
-    [[nodiscard]] FocusManager& GetFocus() noexcept { return Dispatcher_.Focus(); }
-    [[nodiscard]] ModalStack& GetModals() noexcept { return Dispatcher_.Modals(); }
-    [[nodiscard]] std::uint64_t GetFrameId() const noexcept { return FrameId_; }
+    [[nodiscard]] UIDrawList const& drawList() const noexcept { return DrawList; }
+    [[nodiscard]] Dispatcher& dispatcher() noexcept { return Dispatcher; }
+    [[nodiscard]] Dispatcher const& dispatcher() const noexcept { return Dispatcher; }
+    [[nodiscard]] FocusManager& focus() noexcept { return Dispatcher.focus(); }
+    [[nodiscard]] ModalStack& modals() noexcept { return Dispatcher.modals(); }
+    [[nodiscard]] uint64_t frameId() const noexcept { return FrameId; }
 
 protected:
     // 结构变更到达根(§5.2): 转发路由层置 TreeDirty.
-    void OnTreeStructureChanged() override { Dispatcher_.NotifyTreeStructureChanged(); }
+    void onTreeStructureChanged() override { Dispatcher.notifyTreeStructureChanged(); }
     // 子控件销毁/脱离到达根(§5.2): 路由层即刻清缓存.
-    void OnChildDetached(Widget const* Child) override { Dispatcher_.NotifyWidgetDetached(Child); }
+    void onChildDetached(Widget const* Child) override { Dispatcher.notifyWidgetDetached(Child); }
 
 private:
     // 声明顺序即析构顺序的逆序: Dispatcher 最先声明 → 最后析构,
     // 保证 UiRoot 析构清空子树(基类成员后析构)时路由层仍存活(§5.2).
-    Dispatcher Dispatcher_;
-    UIDrawList DrawList_;
-    IUIRenderer* Renderer_{nullptr};
-    float DpiScale_{1.0f};
-    std::uint64_t FrameId_{0};
+    Dispatcher Dispatcher;
+    UIDrawList DrawList;
+    IUIRenderer* Renderer{nullptr};
+    float DpiScale{1.0f};
+    uint64_t FrameId{0};
 };
 
 } // namespace caelum::ui

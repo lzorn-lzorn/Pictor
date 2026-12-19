@@ -708,8 +708,9 @@ void bindTwoWay(Widget& W, PropertyPath P, IMutableObservable<Auto>& Obs); // �
 | 职责 | 归属 |
 |---|---|
 | 系统字体发现/匹配/回退链 | infra::IFontManager(平台层,已有) |
-| 字体文件解析、整形、光栅化、图集 | 文本子系统 [已有:`__ui` FontService,FreeType+HarfBuzz] |
-| 排版(换行/截断/对齐/光标簇) | 文本子系统 TextLayout [已有] |
+| 字体文件解析、整形、光栅化 | infra::platform::FontTextBackend(FreeType+HarfBuzz 低层封装) |
+| 图集页/字形缓存/纹理上传 | caelum FontService(经 IUIRenderer) |
+| 排版(换行/截断/对齐/光标簇) | infra FontTextBackend + caelum TextLayout |
 | 度量消费、绘制文本运行 | UI 内核(度量与光栅解耦:布局只需 advance) |
 
 ### 11.2 能力与边界

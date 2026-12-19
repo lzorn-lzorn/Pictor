@@ -90,14 +90,14 @@ public:
     /** @brief 由模板创建实例(参数取默认值)。 */
     [[nodiscard]] MaterialInstanceHandle createInstance(MaterialTemplateHandle Template);
 
-    [[nodiscard]] MaterialTemplate* get(MaterialTemplateHandle H) noexcept;
-    [[nodiscard]] MaterialTemplate const* get(MaterialTemplateHandle H) const noexcept;
-    [[nodiscard]] MaterialInstance* get(MaterialInstanceHandle H) noexcept;
-    [[nodiscard]] MaterialInstance const* get(MaterialInstanceHandle H) const noexcept;
+    [[nodiscard]] MaterialTemplate* get(MaterialTemplateHandle TemplateHandle) noexcept;
+    [[nodiscard]] MaterialTemplate const* get(MaterialTemplateHandle TemplateHandle) const noexcept;
+    [[nodiscard]] MaterialInstance* get(MaterialInstanceHandle InstanceHandle) noexcept;
+    [[nodiscard]] MaterialInstance const* get(MaterialInstanceHandle InstanceHandle) const noexcept;
 
     // ---- 实例参数写入(按名字 → 模板参数表解析; 成功返回 true) ----
-    bool setFloat(MaterialInstanceHandle H, std::string_view Name, float V);
-    bool setVec4(MaterialInstanceHandle H, std::string_view Name, std::array<float, 4> const& V);
+    bool setFloat(MaterialInstanceHandle InstanceHandle, std::string_view Name, float Value);
+    bool setVec4(MaterialInstanceHandle InstanceHandle, std::string_view Name, std::array<float, 4> const& Value);
 
     /** @brief 清空全部模板/实例(设备失效路径; GPU 缓存见 MaterialBinder)。 */
     void clear() noexcept;
@@ -106,7 +106,7 @@ public:
     [[nodiscard]] size_t instanceCount() const noexcept { return Instances.size(); }
 
 private:
-    [[nodiscard]] uint32_t paramIndex(MaterialInstanceHandle H, std::string_view Name) const;
+    [[nodiscard]] uint32_t paramIndex(MaterialInstanceHandle InstanceHandle, std::string_view Name) const;
 
     infra::HandlePool<MaterialTemplateTag, MaterialTemplate> Templates;
     infra::HandlePool<MaterialInstanceTag, MaterialInstance> Instances;

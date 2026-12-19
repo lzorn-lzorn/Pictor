@@ -2,7 +2,7 @@
 //
 // 职责: 命中/焦点/捕获/模态/悬停链 —— 树内路由, 不进总线(§5.1 分工铁律);
 // 键盘 Tab 导航优先于控件派发, 但焦点链上的文本处理器可声明吃掉 Tab
-// (评审 P1-3 修复: WantsKeyForText 先于导航); 未消费按键经 OnUnhandledKey
+// (评审 P1-3 修复: wantsKeyForText 先于导航); 未消费按键经 OnUnhandledKey
 // 交给动作表(M6); 悬空引用防护: 结构变更置 TreeDirty(事件入口惰性校验)+
 // 销毁即时清缓存; 派发期间经根销毁队列延迟析构(评审 P0-1).
 
@@ -21,7 +21,7 @@
 namespace caelum::ui {
 
 // 模态关闭策略(§5.5).
-enum class EModalDismiss : std::uint8_t
+enum class EModalDismiss : uint8_t
 {
     None,           // 不响应背景点击
     OnBarrierClick, // 背景点击触发屏障回调
@@ -38,24 +38,24 @@ public:
 
     // 旧 onFocusLost → 新 onFocusGained(顺序即 §5.4 语义; 状态位在回调前
     // 已反映新状态, 评审 P3).
-    void RequestFocus(Widget* W);
-    void Clear();
+    void requestFocus(Widget* W);
+    void clear();
     // Scope: 焦点链范围(模态栈顶或根); 返回是否成功移动.
-    bool Advance(Widget* Scope, bool Backward);
+    bool advance(Widget* Scope, bool Backward);
     // 窗口焦点保留/恢复: false 时键盘不派发, 焦点对象保留.
-    void NotifyWindowFocus(bool HasFocus) noexcept { WindowFocused_ = HasFocus; }
-    [[nodiscard]] bool IsWindowFocused() const noexcept { return WindowFocused_; }
+    void notifyWindowFocus(bool HasFocus) noexcept { WindowFocused = HasFocus; }
+    [[nodiscard]] bool isWindowFocused() const noexcept { return WindowFocused; }
     // 悬空防护(§5.2): 断链焦点置空.
-    void Validate(Widget const* Root) noexcept;
+    void validate(Widget const* Root) noexcept;
 
-    [[nodiscard]] Widget* GetFocused() const noexcept { return Focused_; }
+    [[nodiscard]] Widget* focused() const noexcept { return Focused; }
 
 private:
-    void RebuildChain(Widget* Scope);
+    void rebuildChain(Widget* Scope);
 
-    Widget* Focused_{nullptr};
-    bool WindowFocused_{true};
-    std::vector<Widget*> Chain_;   // 复用缓冲: 人速 O(n), 稳态零分配(§5.4)
+    Widget* Focused{nullptr};
+    bool WindowFocused{true};
+    std::vector<Widget*> Chain;   // 复用缓冲: 人速 O(n), 稳态零分配(§5.4)
 };
 
 // 模态路由栈(§5.5): 命中与键盘路由只看栈顶子树; 背景点击被屏障吞掉;
@@ -79,17 +79,17 @@ public:
     void Push(Widget* Root, EModalDismiss Dismiss, Callable&& BarrierClick)
     {
         Delegate<void()> Callback;
-        Callback.Subscribe(std::forward<Callable>(BarrierClick));
+        Callback.subscribe(std::forward<Callable>(BarrierClick));
         Push(Root, Dismiss, std::move(Callback));
     }
     void Pop();
-    [[nodiscard]] Widget* Top() const noexcept;
+    [[nodiscard]] Widget* top() const noexcept;
     // 背景点击(命中栈顶子树之外): 吞掉并触发屏障回调(§5.5).
-    void NotifyBarrierClick();
+    void notifyBarrierClick();
     // 悬空防护(§5.2).
-    void Validate(Widget const* Root) noexcept;
+    void validate(Widget const* Root) noexcept;
 
-    [[nodiscard]] std::vector<Entry> const& Entries() const noexcept { return Stack_; }
+    [[nodiscard]] std::vector<Entry> const& entries() const noexcept { return Stack; }
 
     // 焦点保存/恢复钩子(Dispatcher 接线).
     Delegate<void(Widget**)> OnFocusSave;     // push 时保存当前焦点
@@ -97,7 +97,7 @@ public:
     Delegate<void(Widget*)> OnFocusFirst;     // push 后聚焦栈顶首可聚焦
 
 private:
-    std::vector<Entry> Stack_;
+    std::vector<Entry> Stack;
 };
 
 // 路由状态机(§5.2–5.8).
@@ -107,30 +107,30 @@ public:
     explicit Dispatcher(Widget& Root);
 
     // ---- 引擎注入入口(平台事件翻译后调用) ----
-    void ProcessPointerEvent(UiPointerEvent Event);
+    void processPointerEvent(UiPointerEvent Event);
     void ProcessKeyEvent(UiKeyEvent Event);
     void ProcessTextEvent(UiTextEvent Event);
 
     // ---- 显式指针捕获(§5.3 滑条/拖拽把手) ----
-    void SetPointerCapture(Widget& W);
-    void ReleasePointerCapture(Widget const& W);
+    void setPointerCapture(Widget& W);
+    void releasePointerCapture(Widget const& W);
 
     // ---- 观测接口(§14.2) ----
-    [[nodiscard]] Widget* GetHoverTarget() const noexcept { return Hover_; }
-    [[nodiscard]] Widget* GetCaptureTarget() const noexcept { return Primary_.Capture; }
-    [[nodiscard]] Widget* GetPressedSource() const noexcept { return Primary_.Source; }
-    [[nodiscard]] FocusManager& Focus() noexcept { return Focus_; }
-    [[nodiscard]] FocusManager const& Focus() const noexcept { return Focus_; }
-    [[nodiscard]] ModalStack& Modals() noexcept { return Modals_; }
-    [[nodiscard]] ModalStack const& Modals() const noexcept { return Modals_; }
+    [[nodiscard]] Widget* hoverTarget() const noexcept { return Hover; }
+    [[nodiscard]] Widget* captureTarget() const noexcept { return Primary.Capture; }
+    [[nodiscard]] Widget* pressedSource() const noexcept { return Primary.Source; }
+    [[nodiscard]] FocusManager& focus() noexcept { return Focus; }
+    [[nodiscard]] FocusManager const& focus() const noexcept { return Focus; }
+    [[nodiscard]] ModalStack& modals() noexcept { return Modals; }
+    [[nodiscard]] ModalStack const& modals() const noexcept { return Modals; }
     // 全树命中测试次数(评审 P2-4 缓存命中率的诊断/测试用).
-    [[nodiscard]] std::uint64_t GetFullHitTestCount() const noexcept { return FullHitTestCount_; }
+    [[nodiscard]] uint64_t fullHitTestCount() const noexcept { return FullhitTestCount; }
 
     // ---- 生命周期/防护(§5.2) ----
-    void NotifyTreeStructureChanged() noexcept { TreeDirty_ = true; HitCacheValid_ = false; }
-    void NotifyWidgetDetached(Widget const* W) noexcept;
-    void NotifyWindowFocus(bool HasFocus);
-    void ClearHover();
+    void notifyTreeStructureChanged() noexcept { TreeDirty = true; HitCacheisValid = false; }
+    void notifyWidgetDetached(Widget const* W) noexcept;
+    void notifyWindowFocus(bool HasFocus);
+    void clearHover();
 
     // ---- 扩展点(冷路径) ----
     Delegate<void(ECursorShape)> OnCursorChanged;             // 光标形状变化时通知引擎(§6.3)
@@ -143,42 +143,42 @@ private:
         Widget* Source{nullptr};
         Point DownPos{};
         bool DragStarted{false};
-        std::uint32_t Button{0};
-        std::uint64_t Sequence{0};
+        uint32_t Button{0};
+        uint64_t Sequence{0};
     };
 
     // 焦点与模态栈的接线(ModalStack Delegate 成员指针订阅).
-    void OnModalFocusSave(Widget** Out);
-    void OnModalFocusRestore(Widget* W);
-    void OnModalFocusFirst(Widget* Scope);
+    void onModalFocusSave(Widget** Out);
+    void onModalFocusRestore(Widget* W);
+    void onModalFocusFirst(Widget* Scope);
 
-    void GuardCachedPointers();
-    Widget* HitTest(Point P);
-    void UpdateHover(Widget* NewTarget, UiPointerEvent const& SourceEvent);
-    void UpdateCursor(Widget* HoverTarget);
-    EventReply DispatchPointer(Widget* Target, bool Bubble, UiPointerEvent& Event,
+    void guardCachedPointers();
+    Widget* hitTest(Point P);
+    void updateHover(Widget* NewTarget, UiPointerEvent const& SourceEvent);
+    void updateCursor(Widget* HoverTarget);
+    EventReply dispatchPointer(Widget* Target, bool Bubble, UiPointerEvent& Event,
                                EventReply (Widget::*Fn)(UiPointerEvent const&, Point));
-    EventReply DispatchKey(Widget* Target, UiKeyEvent const& Event);
-    void ClearPress() noexcept { Primary_ = {}; }
+    EventReply dispatchKey(Widget* Target, UiKeyEvent const& Event);
+    void clearPress() noexcept { Primary = {}; }
     // 线程禁锢断言(评审 P3, §15.3).
-    void AssertOwnerThread() const noexcept;
+    void assertOwnerThread() const noexcept;
 
-    Widget& Root_;
-    FocusManager Focus_;
-    ModalStack Modals_;
-    PointerSession Primary_;
-    Widget* Hover_{nullptr};
-    Point LastPointerPos_{};
-    std::uint64_t LastSequence_{0};
-    std::uint64_t LastFrameId_{0};
-    ECursorShape LastCursor_{ECursorShape::Arrow};
-    bool TreeDirty_{false};
+    Widget& Root;
+    FocusManager Focus;
+    ModalStack Modals;
+    PointerSession Primary;
+    Widget* Hover{nullptr};
+    Point LastPointerPos{};
+    uint64_t LastSequence{0};
+    uint64_t LastFrameId{0};
+    ECursorShape LastCursor{ECursorShape::Arrow};
+    bool TreeDirty{false};
     // 命中缓存(§15.1 指针移动: 缓存目标重验, 失败才全树遍历; 评审 P2-4).
-    Widget* HitCache_{nullptr};
-    Point HitCachePos_{};
-    bool HitCacheValid_{false};
-    std::uint64_t FullHitTestCount_{0};
-    std::thread::id OwnerThread_{std::this_thread::get_id()};
+    Widget* HitCache{nullptr};
+    Point HitCachePos{};
+    bool HitCacheisValid{false};
+    uint64_t FullhitTestCount{0};
+    std::thread::id OwnerThread{std::this_thread::get_id()};
 };
 
 } // namespace caelum::ui

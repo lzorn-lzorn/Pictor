@@ -28,12 +28,12 @@
 
 namespace {
 
-void* TrackedAllocate(std::size_t Size)
+void* TrackedAllocate(size_t Size)
 {
     if (caelum::test::g_trackAllocations)
     {
         ++caelum::test::g_allocationCount;
-        caelum::test::g_allocationBytes += static_cast<std::int64_t>(Size);
+        caelum::test::g_allocationBytes += static_cast<int64_t>(Size);
     }
     void* P = std::malloc(Size ? Size : 1);
     if (!P)
@@ -43,16 +43,16 @@ void* TrackedAllocate(std::size_t Size)
     return P;
 }
 
-void* TrackedAlignedAllocate(std::size_t Size, std::size_t Alignment)
+void* TrackedAlignedAllocate(size_t Size, size_t Alignment)
 {
     if (caelum::test::g_trackAllocations)
     {
         ++caelum::test::g_allocationCount;
-        caelum::test::g_allocationBytes += static_cast<std::int64_t>(Size);
+        caelum::test::g_allocationBytes += static_cast<int64_t>(Size);
     }
-    const std::size_t Align = Alignment > alignof(std::max_align_t)
+    const size_t Align = Alignment > alignof(std::max_align_t)
                                   ? Alignment
-                                  : static_cast<std::size_t>(alignof(std::max_align_t));
+                                  : static_cast<size_t>(alignof(std::max_align_t));
 #if defined(_WIN32)
     void* P = _aligned_malloc(Size ? Size : 1, Align);
 #else
@@ -80,24 +80,24 @@ void TrackedAlignedFree(void* P) noexcept
 
 } // namespace
 
-void* operator new(std::size_t Size)
+void* operator new(size_t Size)
 {
     return TrackedAllocate(Size);
 }
 
-void* operator new[](std::size_t Size)
+void* operator new[](size_t Size)
 {
     return TrackedAllocate(Size);
 }
 
-void* operator new(std::size_t Size, std::align_val_t Alignment)
+void* operator new(size_t Size, std::align_val_t Alignment)
 {
-    return TrackedAlignedAllocate(Size, static_cast<std::size_t>(Alignment));
+    return TrackedAlignedAllocate(Size, static_cast<size_t>(Alignment));
 }
 
-void* operator new[](std::size_t Size, std::align_val_t Alignment)
+void* operator new[](size_t Size, std::align_val_t Alignment)
 {
-    return TrackedAlignedAllocate(Size, static_cast<std::size_t>(Alignment));
+    return TrackedAlignedAllocate(Size, static_cast<size_t>(Alignment));
 }
 
 void operator delete(void* P) noexcept
@@ -110,12 +110,12 @@ void operator delete[](void* P) noexcept
     std::free(P);
 }
 
-void operator delete(void* P, std::size_t) noexcept
+void operator delete(void* P, size_t) noexcept
 {
     std::free(P);
 }
 
-void operator delete[](void* P, std::size_t) noexcept
+void operator delete[](void* P, size_t) noexcept
 {
     std::free(P);
 }
@@ -130,12 +130,12 @@ void operator delete[](void* P, std::align_val_t) noexcept
     TrackedAlignedFree(P);
 }
 
-void operator delete(void* P, std::size_t, std::align_val_t) noexcept
+void operator delete(void* P, size_t, std::align_val_t) noexcept
 {
     TrackedAlignedFree(P);
 }
 
-void operator delete[](void* P, std::size_t, std::align_val_t) noexcept
+void operator delete[](void* P, size_t, std::align_val_t) noexcept
 {
     TrackedAlignedFree(P);
 }
@@ -179,7 +179,7 @@ void ReportFailure(char const* File, int Line, char const* Expr)
 int RunAllTests()
 {
     std::printf("=== CaelumTests: %zu test case(s) ===\n", Registry().size());
-    std::size_t Passed = 0;
+    size_t Passed = 0;
     int Failures = 0;
     for (TestCase const& Test : Registry())
     {

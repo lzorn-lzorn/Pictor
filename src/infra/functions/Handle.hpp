@@ -34,9 +34,10 @@ struct Handle
 
     [[nodiscard]] constexpr bool isValid() const noexcept { return Index != HandleInvalidIndex; }
     friend constexpr bool operator==(Handle const&, Handle const&) noexcept = default;
-    friend constexpr bool operator<(Handle const& A, Handle const& B) noexcept
+    friend constexpr bool operator<(Handle const& Left, Handle const& Right) noexcept
     {
-        return A.Index != B.Index ? A.Index < B.Index : A.Epoch < B.Epoch;
+        return Left.Index != Right.Index ? Left.Index < Right.Index
+                                         : Left.Epoch < Right.Epoch;
     }
 };
 
@@ -44,10 +45,10 @@ struct Handle
 template <typename Tag>
 struct HandleHasher
 {
-    [[nodiscard]] size_t operator()(Handle<Tag> H) const noexcept
+    [[nodiscard]] size_t operator()(Handle<Tag> HandleValue) const noexcept
     {
-        uint64_t const V = (static_cast<uint64_t>(H.Index) << 32) | H.Epoch;
-        return static_cast<size_t>(V ^ (V >> 32));
+        uint64_t const Combined = (static_cast<uint64_t>(HandleValue.Index) << 32) | HandleValue.Epoch;
+        return static_cast<size_t>(Combined ^ (Combined >> 32));
     }
 };
 
@@ -59,9 +60,9 @@ namespace std {
 template <typename Tag>
 struct hash<infra::Handle<Tag>>
 {
-    [[nodiscard]] size_t operator()(infra::Handle<Tag> H) const noexcept
+    [[nodiscard]] size_t operator()(infra::Handle<Tag> HandleValue) const noexcept
     {
-        return infra::HandleHasher<Tag>{}(H);
+        return infra::HandleHasher<Tag>{}(HandleValue);
     }
 };
 

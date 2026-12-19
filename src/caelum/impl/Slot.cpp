@@ -14,38 +14,38 @@ namespace caelum::ui {
 
 namespace {
 
-Vec2f GetInsetSize(Padding Insets)
+Vec2f insetsize(Padding Insets)
 {
     const Vec2f Size{Insets.L + Insets.R, Insets.T + Insets.B};
-    ValidateLayoutSize(Size);
+    validateLayoutsize(Size);
     return Size;
 }
 
-Vec2f SubtractInsets(Vec2f Size, Padding Insets)
+Vec2f subtractInsets(Vec2f Size, Padding Insets)
 {
-    const Vec2f Total = GetInsetSize(Insets);
-    return {std::max(0.0f, Size.X - Total.X), std::max(0.0f, Size.Y - Total.Y)};
+    const Vec2f Total = insetsize(Insets);
+    return {std::max(0.0f, Size.x() - Total.x()), std::max(0.0f, Size.y() - Total.y())};
 }
 
 // 挂接时向整个子树下发销毁队列(评审 P0-1): 离线构建的子树(先于祖先入树)
 // 在整体挂载时补齐队列, 否则其延迟析构通道为空.
 void PropagateDestroyQueue(Widget& W, std::shared_ptr<WidgetDestroyQueue> const& Queue)
 {
-    if (W.GetDestroyQueue() == Queue)
+    if (W.destroyQueue() == Queue)
     {
         return;
     }
-    W.SetDestroyQueue(Queue);
-    for (std::size_t I = 0, N = W.GetChildCount(); I < N; ++I)
+    W.setDestroyQueue(Queue);
+    for (size_t I = 0, N = W.childCount(); I < N; ++I)
     {
-        if (Widget* Child = W.GetChildAt(I))
+        if (Widget* Child = W.childAt(I))
         {
             PropagateDestroyQueue(*Child, Queue);
         }
     }
 }
 
-void ValidateAlignment(EAlignment Value)
+void validateAlignment(EAlignment Value)
 {
     switch (Value)
     {
@@ -55,10 +55,10 @@ void ValidateAlignment(EAlignment Value)
     case EAlignment::Fill:
         return;
     }
-    ThrowInvalidArgument("Unknown alignment");
+    throwInvalidArgument("Unknown alignment");
 }
 
-float AlignPosition(float Start, float Available, float Size, EAlignment Value)
+float alignPosition(float Start, float Available, float Size, EAlignment Value)
 {
     if (Value == EAlignment::Center)
     {
@@ -74,7 +74,7 @@ float AlignPosition(float Start, float Available, float Size, EAlignment Value)
 // 无约束的松约束(插槽测量给满父内容尺寸).
 MeasureConstraints Loose(Vec2f Available)
 {
-    return {0, Available.X, 0, Available.Y};
+    return {0, Available.x(), 0, Available.y()};
 }
 
 } // namespace
@@ -84,31 +84,31 @@ Slot::Slot(Widget& Parent, std::unique_ptr<Widget> Child)
 {
     if (!this->Child)
     {
-        ThrowInvalidArgument("Cannot attach a null widget");
+        throwInvalidArgument("Cannot attach a null widget");
     }
-    if (this->Child->GetSlot())
+    if (this->Child->slot())
     {
-        ThrowInvalidArgument("Widget is already attached");
+        throwInvalidArgument("Widget is already attached");
     }
     // 即使祖先控件的所有权由调用者持有, 也拒绝形成循环关系.
     for (Widget const* Ancestor = &Parent; Ancestor;)
     {
         if (Ancestor == this->Child.get())
         {
-            ThrowInvalidArgument("Widget attachment would create a cycle");
+            throwInvalidArgument("Widget attachment would create a cycle");
         }
-        Slot const* AncestorSlot = Ancestor->GetSlot();
-        Ancestor = AncestorSlot ? AncestorSlot->GetParent() : nullptr;
+        Slot const* AncestorSlot = Ancestor->slot();
+        Ancestor = AncestorSlot ? AncestorSlot->parent() : nullptr;
     }
     // 从树顶继承销毁队列并下发整棵子树(评审 P0-1: 派发中脱离的子树延迟
     // 析构; 离线构建的子树在整体挂载时补齐).
     Widget* Top = &Parent;
-    while (Top->GetParent())
+    while (Top->parent())
     {
-        Top = Top->GetParent();
+        Top = Top->parent();
     }
-    PropagateDestroyQueue(*this->Child, Top->GetDestroyQueue());
-    this->Child->SetParentSlot(this);
+    PropagateDestroyQueue(*this->Child, Top->destroyQueue());
+    this->Child->setParentSlot(this);
     // 挂接前设置的锚点布局由 PanelSlot 构造器迁移(评审 P2-6:
     // 原基类构造器经 dynamic_cast 的迁移分支在构造期恒为 null, 属死代码).
 }
@@ -120,12 +120,12 @@ Slot::~Slot()
         // 先通知根(悬空防护: 销毁中的控件即刻清缓存, §5.2), 再解除挂接.
         if (Parent)
         {
-            Parent->NotifyChildDetached(Child.get());
+            Parent->notifyChildDetached(Child.get());
         }
-        Child->SetParentSlot(nullptr);
-        Child->ClearPendingAnchor();
+        Child->setParentSlot(nullptr);
+        Child->clearPendingAnchor();
         // 派发中 → 转入延迟销毁队列; 否则随本插槽析构(评审 P0-1).
-        if (auto const& Queue = Child->GetDestroyQueue(); Queue && Queue->IsDispatching())
+        if (auto const& Queue = Child->destroyQueue(); Queue && Queue->isDispatching())
         {
             try
             {
@@ -140,135 +140,135 @@ Slot::~Slot()
     }
 }
 
-DetachedWidget Slot::TakeChild() noexcept
+DetachedWidget Slot::takeChild() noexcept
 {
     if (!Child)
     {
         return DetachedWidget{};
     }
     // 先通知(评审 P0-1 修复): 即时清路由层缓存 —— 原实现只在 ~Slot 通知,
-    // 而 TakeChild 先移出子控件使 ~Slot 的通知被绕过, 悬空指针只能靠下一次
+    // 而 takeChild 先移出子控件使 ~Slot 的通知被绕过, 悬空指针只能靠下一次
     // 事件的惰性校验兜底, 晚于延迟销毁冲刷 → 悬垂.
     if (Parent)
     {
-        Parent->NotifyChildDetached(Child.get());
+        Parent->notifyChildDetached(Child.get());
     }
     // 捕获销毁队列(评审 P0-1): 删除器在派发中把对象转入延迟销毁队列.
-    std::shared_ptr<WidgetDestroyQueue> Queue = Child->GetDestroyQueue();
-    Child->SetParentSlot(nullptr);
-    Child->ClearPendingAnchor();
+    std::shared_ptr<WidgetDestroyQueue> Queue = Child->destroyQueue();
+    Child->setParentSlot(nullptr);
+    Child->clearPendingAnchor();
     return DetachedWidget{Child.release(), WidgetDeleter{std::move(Queue)}};
 }
 
 PanelSlot::PanelSlot(Widget& Parent, std::unique_ptr<Widget> Child)
     : Slot(Parent, std::move(Child))
 {
-    if (auto Pending = GetChild()->TakePendingAnchor())
+    if (auto Pending = child()->takePendingAnchor())
     {
         Anchor = std::move(*Pending);
         HasAnchor = true;
     }
 }
 
-void PanelSlot::SetLayout(Layout const& Value)
+void PanelSlot::setLayout(Layout const& Value)
 {
-    Value.Validate();
+    Value.validate();
     Anchor = Value;
     HasAnchor = true;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-void PanelSlot::ClearLayout() noexcept
+void PanelSlot::clearLayout() noexcept
 {
     Anchor = Layout{};
     HasAnchor = false;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-void PanelSlot::SetAutoSize(bool Value) noexcept
+void PanelSlot::setAutoSize(bool Value) noexcept
 {
-    EnableAutoSize = Value;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    EnableAutosize = Value;
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-Vec2f PanelSlot::Measure(MeasureConstraints Constraints) const
+Vec2f PanelSlot::measure(MeasureConstraints Constraints) const
 {
-    ValidateConstraints(Constraints);
-    Widget const* ChildWidget = GetChild();
+    validateConstraints(Constraints);
+    Widget const* ChildWidget = child();
     if (!ChildWidget)
     {
         return {};
     }
-    Vec2f Desired = ChildWidget->Measure(Constraints);
-    Vec2f Position = ChildWidget->GetBounds().Position();
+    Vec2f Desired = ChildWidget->measure(Constraints);
+    Vec2f Position = ChildWidget->bounds().position();
     if (HasAnchor)
     {
         // 拉伸时请求固有尺寸加边距, 而非可用锚点跨度, 避免期望尺寸依赖分配区域.
-        if (Anchor.Anchor.Min.X != Anchor.Anchor.Max.X)
+        if (Anchor.Anchor.Min.x() != Anchor.Anchor.Max.x())
         {
-            Desired.X += Anchor.StartMargin.X + Anchor.EndMargin.X;
-            Position.X = 0;
+            Desired.x() += Anchor.StartMargin.x() + Anchor.EndMargin.x();
+            Position.x() = 0;
         }
         else
         {
-            Desired.X = EnableAutoSize ? Desired.X : Anchor.Size.X;
-            Position.X = Anchor.Position.X;
+            Desired.x() = EnableAutosize ? Desired.x() : Anchor.Size.x();
+            Position.x() = Anchor.Position.x();
         }
-        if (Anchor.Anchor.Min.Y != Anchor.Anchor.Max.Y)
+        if (Anchor.Anchor.Min.y() != Anchor.Anchor.Max.y())
         {
-            Desired.Y += Anchor.StartMargin.Y + Anchor.EndMargin.Y;
-            Position.Y = 0;
+            Desired.y() += Anchor.StartMargin.y() + Anchor.EndMargin.y();
+            Position.y() = 0;
         }
         else
         {
-            Desired.Y = EnableAutoSize ? Desired.Y : Anchor.Size.Y;
-            Position.Y = Anchor.Position.Y;
+            Desired.y() = EnableAutosize ? Desired.y() : Anchor.Size.y();
+            Position.y() = Anchor.Position.y();
         }
     }
-    if (!std::isfinite(Desired.X) || !std::isfinite(Desired.Y))
+    if (!std::isfinite(Desired.x()) || !std::isfinite(Desired.y()))
     {
-        ThrowInvalidArgument("Slot desired size overflow");
+        throwInvalidArgument("Slot desired Size overflow");
     }
-    const Vec2f Result{std::max(0.0f, Desired.X) + std::max(0.0f, Position.X),
-                       std::max(0.0f, Desired.Y) + std::max(0.0f, Position.Y)};
-    ValidateLayoutSize(Result);
+    const Vec2f Result{std::max(0.0f, Desired.x()) + std::max(0.0f, Position.x()),
+                       std::max(0.0f, Desired.y()) + std::max(0.0f, Position.y())};
+    validateLayoutsize(Result);
     return Result;
 }
 
-void PanelSlot::Arrange(Rect ParentContent)
+void PanelSlot::arrange(Rect ParentContent)
 {
-    ValidateLayoutBounds(ParentContent);
-    Widget* ChildWidget = GetChild();
+    validateLayoutBounds(ParentContent);
+    Widget* ChildWidget = child();
     if (!ChildWidget)
     {
         return;
     }
-    Rect Allocation = ChildWidget->GetBounds();
+    Rect Allocation = ChildWidget->bounds();
     if (HasAnchor)
     {
         Layout Rules = Anchor;
-        if (EnableAutoSize)
+        if (EnableAutosize)
         {
             // 期望尺寸只影响固定轴; 拉伸轴保留边距.
-            Rules.Size = ChildWidget->Measure(Loose(ParentContent.SizeOf()));
+            Rules.Size = ChildWidget->measure(Loose(ParentContent.sizeOf()));
         }
-        Allocation = Rules.CalculateBounds(ParentContent);
+        Allocation = Rules.calculateBounds(ParentContent);
         // 同步轴心与旋转到孩子, 供绘制与命中测试使用.
-        ChildWidget->SetPivot(Anchor.Pivot);
-        ChildWidget->SetRotation(Anchor.Rotation);
+        ChildWidget->setPivot(Anchor.Pivot);
+        ChildWidget->setRotation(Anchor.Rotation);
     }
     else
     {
         // 无锚点: 渲染变换归控件自身(§2.1 渲染变换只影响渲染与命中,
         // 布局不得覆写), 仅自动尺寸时更新分配.
-        if (EnableAutoSize)
+        if (EnableAutosize)
         {
-            const Vec2f Desired = ChildWidget->Measure(Loose(ParentContent.SizeOf()));
-            Allocation.W = Desired.X;
-            Allocation.H = Desired.Y;
+            const Vec2f Desired = ChildWidget->measure(Loose(ParentContent.sizeOf()));
+            Allocation.W = Desired.x();
+            Allocation.H = Desired.y();
         }
     }
-    ChildWidget->Arrange(Allocation);
+    ChildWidget->arrange(Allocation);
 }
 
 LeafSlot::LeafSlot(Widget& Parent, std::unique_ptr<Widget> Child)
@@ -276,85 +276,88 @@ LeafSlot::LeafSlot(Widget& Parent, std::unique_ptr<Widget> Child)
 {
 }
 
-void LeafSlot::SetPadding(Padding Value)
+void LeafSlot::setPadding(Padding Value)
 {
-    ValidateLayoutSize({Value.L, Value.T});
-    ValidateLayoutSize({Value.R, Value.B});
-    GetInsetSize(Value);
+    validateLayoutsize({Value.L, Value.T});
+    validateLayoutsize({Value.R, Value.B});
+    insetsize(Value);
     Insets = Value;
     LayoutEnabled = true;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-void LeafSlot::SetHorizontalAlignment(EAlignment Value)
+void LeafSlot::setHorizontalAlignment(EAlignment Value)
 {
-    ValidateAlignment(Value);
+    validateAlignment(Value);
     Horizontal = Value;
     LayoutEnabled = true;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-void LeafSlot::SetVerticalAlignment(EAlignment Value)
+void LeafSlot::setVerticalAlignment(EAlignment Value)
 {
-    ValidateAlignment(Value);
+    validateAlignment(Value);
     Vertical = Value;
     LayoutEnabled = true;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-void LeafSlot::SetLayoutEnabled(bool Value) noexcept
+void LeafSlot::setLayoutEnabled(bool Value) noexcept
 {
     LayoutEnabled = Value;
-    GetParent()->Invalidate(EInvalidationReason::IVisual);
+    parent()->invalidate(EInvalidationReason::IVisual);
 }
 
-Vec2f LeafSlot::Measure(MeasureConstraints Constraints) const
+Vec2f LeafSlot::measure(MeasureConstraints Constraints) const
 {
-    ValidateConstraints(Constraints);
-    Widget const* ChildWidget = GetChild();
+    validateConstraints(Constraints);
+    Widget const* ChildWidget = child();
     if (!ChildWidget)
     {
         return {};
     }
     if (!LayoutEnabled)
     {
-        return PanelSlot::Measure(Constraints);
+        return PanelSlot::measure(Constraints);
     }
-    const Vec2f InnerSize = SubtractInsets({Constraints.MaxW, Constraints.MaxH}, Insets);
+    const Vec2f Innersize = subtractInsets({Constraints.MaxW, Constraints.MaxH}, Insets);
     const Vec2f Desired =
-        HasLayout() ? PanelSlot::Measure(Loose(InnerSize)) : ChildWidget->Measure(Loose(InnerSize));
-    const Vec2f Result = Desired + GetInsetSize(Insets);
-    ValidateLayoutSize(Result);
+        hasLayout() ? PanelSlot::measure(Loose(Innersize)) : ChildWidget->measure(Loose(Innersize));
+    const Vec2f Result = Desired + insetsize(Insets);
+    validateLayoutsize(Result);
     return Result;
 }
 
-void LeafSlot::Arrange(Rect ParentContent)
+void LeafSlot::arrange(Rect ParentContent)
 {
-    ValidateLayoutBounds(ParentContent);
-    Widget* ChildWidget = GetChild();
+    validateLayoutBounds(ParentContent);
+    Widget* ChildWidget = child();
     if (!ChildWidget)
     {
         return;
     }
     if (!LayoutEnabled)
     {
-        PanelSlot::Arrange(ParentContent);
+        // 单子内容语义: 未配置布局时子控件填满父内容区(ContentWidget 约定);
+        // 旧实现委托 PanelSlot::arrange, 其无锚点且非自动尺寸时保持 0×0,
+        // 导致 Panel/Button 内未配置布局的子控件塌成零尺寸.
+        ChildWidget->arrange(ParentContent);
         return;
     }
-    const Vec2f InnerSize = SubtractInsets(ParentContent.SizeOf(), Insets);
-    const Rect Inner{ParentContent.X + Insets.L, ParentContent.Y + Insets.T, InnerSize.X, InnerSize.Y};
-    ValidateLayoutBounds(Inner);
-    if (HasLayout())
+    const Vec2f Innersize = subtractInsets(ParentContent.sizeOf(), Insets);
+    const Rect Inner{ParentContent.X + Insets.L, ParentContent.Y + Insets.T, Innersize.x(), Innersize.y()};
+    validateLayoutBounds(Inner);
+    if (hasLayout())
     {
-        PanelSlot::Arrange(Inner);
+        PanelSlot::arrange(Inner);
         return;
     }
-    const Vec2f Desired = ChildWidget->Measure(Loose(InnerSize));
-    const float Width = Horizontal == EAlignment::Fill ? Inner.W : std::min(Inner.W, Desired.X);
-    const float Height = Vertical == EAlignment::Fill ? Inner.H : std::min(Inner.H, Desired.Y);
+    const Vec2f Desired = ChildWidget->measure(Loose(Innersize));
+    const float Width = Horizontal == EAlignment::Fill ? Inner.W : std::min(Inner.W, Desired.x());
+    const float Height = Vertical == EAlignment::Fill ? Inner.H : std::min(Inner.H, Desired.y());
     // 渲染变换归控件自身(§2.1), 不在此覆写.
-    ChildWidget->Arrange({AlignPosition(Inner.X, Inner.W, Width, Horizontal),
-                          AlignPosition(Inner.Y, Inner.H, Height, Vertical), Width, Height});
+    ChildWidget->arrange({alignPosition(Inner.X, Inner.W, Width, Horizontal),
+                          alignPosition(Inner.Y, Inner.H, Height, Vertical), Width, Height});
 }
 
 FlexibleSlot::FlexibleSlot(Widget& Parent, std::unique_ptr<Widget> Child)
