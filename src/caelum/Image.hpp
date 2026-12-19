@@ -3,6 +3,7 @@
 // 命名依据 devnote; 像素缓冲长度 = Width * Height * 4(RGBA8 直通 alpha).
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/Math.hpp>
 
@@ -12,7 +13,7 @@
 
 namespace caelum::ui {
 
-class Image {
+class PICTOR_CORE_API Image {
 public:
     Image() = default;
     Image(uint32_t Width, uint32_t Height);

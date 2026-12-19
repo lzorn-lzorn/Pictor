@@ -8,6 +8,7 @@
 // 挂接时把根销毁队列下发给子树; asPanelSlot 替换 dynamic_cast(P2-6).
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/Layout.hpp>
 
@@ -59,7 +60,7 @@ private:
     std::unique_ptr<Widget> Child;
 };
 
-class PanelSlot : public Slot
+class PICTOR_CORE_API PanelSlot : public Slot
 {
 public:
     PanelSlot(Widget& Parent, std::unique_ptr<Widget> Child);

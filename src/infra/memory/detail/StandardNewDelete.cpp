@@ -19,6 +19,7 @@
 //
 
 #include <infra/memory/MemoryAllocator.hpp>
+#include <infra/common/Export.hpp>
 
 #include <cstdlib>
 #include <new>
@@ -31,87 +32,87 @@ inline constexpr size_t DefaultNewAlignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
 
 // ---------------- 普通 ----------------
 
-void *operator new(const std::size_t Count) {
+PICTOR_ALLOC_API void *operator new(const std::size_t Count) {
     return AllocatorFacade::allocate(Count == 0 ? 1 : Count, DefaultNewAlignment);
 }
 
-void *operator new[](const std::size_t Count) {
+PICTOR_ALLOC_API void *operator new[](const std::size_t Count) {
     return ::operator new(Count);
 }
 
-void operator delete(void *Ptr) noexcept {
+PICTOR_ALLOC_API void operator delete(void *Ptr) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-void operator delete[](void *Ptr) noexcept {
+PICTOR_ALLOC_API void operator delete[](void *Ptr) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-void operator delete(void *Ptr, std::size_t Size) noexcept {
+PICTOR_ALLOC_API void operator delete(void *Ptr, std::size_t Size) noexcept {
     AllocatorFacade::deallocate(Ptr, Size == 0 ? 1 : Size, DefaultNewAlignment);
 }
 
-void operator delete[](void *Ptr, std::size_t Size) noexcept {
+PICTOR_ALLOC_API void operator delete[](void *Ptr, std::size_t Size) noexcept {
     ::operator delete(Ptr, Size);
 }
 
 // ---------------- nothrow ----------------
 
-void *operator new(const std::size_t Count, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void *operator new(const std::size_t Count, const std::nothrow_t &) noexcept {
     return AllocatorFacade::allocateNoThrow(Count == 0 ? 1 : Count, DefaultNewAlignment);
 }
 
-void *operator new[](const std::size_t Count, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void *operator new[](const std::size_t Count, const std::nothrow_t &) noexcept {
     return ::operator new(Count, std::nothrow);
 }
 
-void operator delete(void *Ptr, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void operator delete(void *Ptr, const std::nothrow_t &) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-void operator delete[](void *Ptr, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void operator delete[](void *Ptr, const std::nothrow_t &) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
 // ---------------- 对齐 (C++17) ----------------
 
-void *operator new(std::size_t Count, std::align_val_t Alignment) {
+PICTOR_ALLOC_API void *operator new(std::size_t Count, std::align_val_t Alignment) {
     return AllocatorFacade::allocate(Count == 0 ? 1 : Count, static_cast<size_t>(Alignment));
 }
 
-void *operator new[](std::size_t Count, std::align_val_t Alignment) {
+PICTOR_ALLOC_API void *operator new[](std::size_t Count, std::align_val_t Alignment) {
     return ::operator new(Count, Alignment);
 }
 
-void operator delete(void *Ptr, std::align_val_t) noexcept {
+PICTOR_ALLOC_API void operator delete(void *Ptr, std::align_val_t) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-void operator delete[](void *Ptr, std::align_val_t) noexcept {
+PICTOR_ALLOC_API void operator delete[](void *Ptr, std::align_val_t) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-void operator delete(void *Ptr, std::size_t Size, std::align_val_t Alignment) noexcept {
+PICTOR_ALLOC_API void operator delete(void *Ptr, std::size_t Size, std::align_val_t Alignment) noexcept {
     AllocatorFacade::deallocate(Ptr, Size == 0 ? 1 : Size, static_cast<size_t>(Alignment));
 }
 
-void operator delete[](void *Ptr, std::size_t Size, std::align_val_t Alignment) noexcept {
+PICTOR_ALLOC_API void operator delete[](void *Ptr, std::size_t Size, std::align_val_t Alignment) noexcept {
     ::operator delete(Ptr, Size, Alignment);
 }
 
-void *operator new(std::size_t Count, std::align_val_t Alignment, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void *operator new(std::size_t Count, std::align_val_t Alignment, const std::nothrow_t &) noexcept {
     return AllocatorFacade::allocateNoThrow(Count == 0 ? 1 : Count, static_cast<size_t>(Alignment));
 }
 
-void *operator new[](std::size_t Count, std::align_val_t Alignment, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void *operator new[](std::size_t Count, std::align_val_t Alignment, const std::nothrow_t &) noexcept {
     return ::operator new(Count, Alignment, std::nothrow);
 }
 
-void operator delete(void *Ptr, std::align_val_t, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void operator delete(void *Ptr, std::align_val_t, const std::nothrow_t &) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 
-void operator delete[](void *Ptr, std::align_val_t, const std::nothrow_t &) noexcept {
+PICTOR_ALLOC_API void operator delete[](void *Ptr, std::align_val_t, const std::nothrow_t &) noexcept {
     AllocatorFacade::deallocateUnknown(Ptr);
 }
 

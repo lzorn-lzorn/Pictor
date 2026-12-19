@@ -36,7 +36,11 @@ target_compile_features(InfraMath INTERFACE cxx_std_23)
 if(PICTOR_SIMD)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
         if(MSVC)
-            target_compile_options(InfraMath INTERFACE /arch:AVX2)
+            # /arch:AVX2 是 cl.exe 的 C++ 代码生成选项; 用 COMPILE_LANGUAGE 收窄到
+            # CXX, 避免经 InfraContainers → InfraTask 泄漏给 ASM_MASM 汇编器
+            # (ml64 不认该选项, 报 A4018)。
+            target_compile_options(InfraMath INTERFACE
+                $<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
         elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(InfraMath INTERFACE -mavx2 -mfma)
         endif()

@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 // ============================================================================
 // RenderService.hpp — 渲染服务门面(实时路径)
 // ============================================================================
@@ -36,7 +37,7 @@ enum class EFrameStatus : uint8_t
     DeviceLost          // 设备丢失, 需要整体重建
 };
 
-class RenderService
+class PICTOR_CORE_API RenderService
 {
 public:
     static RenderService& self() noexcept;

@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 // ============================================================================
 // RenderBackend.hpp — 设备侧渲染后端(设备缓存集)
 // ============================================================================
@@ -29,7 +30,7 @@ namespace material { class MaterialLibrary; class MaterialBinder; }
 namespace scene { class MeshRegistry; }
 namespace ui { class UIRenderer; }
 
-class RenderBackend
+class PICTOR_CORE_API RenderBackend
 {
 public:
     explicit RenderBackend(rhi::RDevice& Device, uint32_t FrameSlots = 2);

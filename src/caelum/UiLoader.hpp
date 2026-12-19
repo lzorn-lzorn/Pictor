@@ -8,6 +8,7 @@
 //   ⑤ 深度/节点数上限; 错误带完整路径(root.children[0].slot.anchors)。
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/UiFieldTable.hpp>
 
@@ -29,7 +30,7 @@ struct UiLoadResult {
     std::vector<std::string> Warnings;  // 未知键/未知类型/降级记录
 };
 
-class UiLoader {
+class PICTOR_CORE_API UiLoader {
 public:
     UiLoader() = delete;
 

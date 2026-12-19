@@ -8,6 +8,7 @@
 //   * 渲染器实现 IUIRenderer 后经 PaintContext 传递给控件绘制期上传纹理.
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/Dispatcher.hpp>
 #include <caelum/DrawList.hpp>
@@ -18,7 +19,7 @@
 
 namespace caelum::ui {
 
-class UiRoot : public CanvasPanel   // CanvasPanel 定义于 widgets/CanvasPanel.hpp
+class PICTOR_CORE_API UiRoot : public CanvasPanel   // CanvasPanel 定义于 widgets/CanvasPanel.hpp
 {
 public:
     UiRoot();

@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 // ============================================================================
 // DebugDraw.hpp — 调试几何(线段列表)
 // ============================================================================
@@ -20,7 +21,7 @@ struct DebugLine
     infra::LinearColor4D Color{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
-class DebugDrawList
+class PICTOR_CORE_API DebugDrawList
 {
 public:
     void clear() noexcept { Lines.clear(); }

@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -88,7 +89,7 @@ struct LogOptions {
     bool IsVerbose{false};
 };
 
-struct Message {
+struct PICTOR_CORE_API Message {
     [[nodiscard]]
     static Message make(
         std::uint64_t               Id,
@@ -142,7 +143,7 @@ private:
     [[nodiscard]] static std::string_view shortFileName(std::string_view Path) noexcept;
 };
 
-class Logger {
+class PICTOR_CORE_API Logger {
 public:
     enum class ERunMode : std::uint8_t {
         BackgroundThread,

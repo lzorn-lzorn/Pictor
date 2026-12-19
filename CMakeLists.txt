@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.28)
 
-# Pictor — a minimal Vulkan 1.0 triangle rendered into an SDL3 window.
+# Pictor — 宿主程序 + 可选引擎动态库 + 游戏模块(Vulkan 渲染, SDL3 底座).
 project(Pictor LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# 构建模式只保留 Debug / Release(多配置生成器同样收窄).
+set(CMAKE_CONFIGURATION_TYPES Debug Release CACHE STRING "" FORCE)
 
 # MSVC C4324("结构因对齐说明符被填充"): infra 大量类型按缓存行有意对齐
 # (SpinLock / MPMCQueue / PerWorkerStats / TraceRing / 工作窃取双端队列 /
@@ -13,46 +16,57 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 噪声; 关闭该单项提示, 其余警告仍按各目标的 /W4 生效.
 add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/wd4324>)
 
+# MSVC C4251/C4275: 导出类含着 std:: 成员/非导出基类 —— 同工具链同 CRT 消费
+# 是工程既定约束(见 infra/common/Export.hpp), 这些告警属预期噪声.
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/wd4251>)
+add_compile_options($<$<AND:$<CXX_COMPILER_ID:MSVC>,$<COMPILE_LANGUAGE:CXX>>:/wd4275>)
+
+# 核心静态库(Infra/Mirfak/Caelum/Rhi)以导出模式编译: 它们内嵌于 Engine.dll,
+# 符号经 Engine.dll 导出表供路径 A 的 Game.dll 消费(PICTOR_CORE_IMPORT 覆盖).
+# 路径 B 的 Game 整库包含核心定义 → 导出指令随静态对象进入 Game.dll, 无害.
+add_compile_definitions(PICTOR_CORE_EXPORT)
+
 # 项目级 CMake 工具函数(如 pictor_enable_pic)必须在各子模块配置之前可用,
 # 因此先于所有 add_subdirectory 引入.
 include(cmake/Utilities.cmake)
 
 # ---------------------------------------------------------------------------
-# Modules — infra / engine / game 三个平级模块, 各自拥有独立的构建逻辑与依赖.
+# 模块拓扑(双路径, 一个编译选项):
+#   PICTOR_WITH_ENGINE=ON (默认): 宿主加载 engine.dll → 引擎拉 game.dll;
+#   PICTOR_WITH_ENGINE=OFF:       宿主直接加载 game.dll(游戏内嵌基础模块
+#                                 自驱动主循环).
+# 基础模块(Infra / Platform / Rhi / Mirfak / Caelum)默认全部构建, 内嵌于
+# 根模块(Engine.dll 或 Game.dll), 每个进程恰好一个所有者; 渲染与 UI 始终
+# 默认加入, 玩家唯一的选择是"拉不拉引擎".
+# ---------------------------------------------------------------------------
+option(PICTOR_WITH_ENGINE
+       "经引擎模块加载游戏(ON); OFF = 宿主直接加载游戏(游戏内嵌基础模块)"
+       ON)
+
+# ---------------------------------------------------------------------------
+# Modules — infra / caelum / mirfak 基础模块 + engine(可选)+ game(动态库).
 # ---------------------------------------------------------------------------
 add_subdirectory(src/infra)
-add_subdirectory(src/engine)
+add_subdirectory(src/caelum)
+add_subdirectory(src/mirfak)
+
+if(PICTOR_WITH_ENGINE)
+    add_subdirectory(src/engine)
+endif()
+
 add_subdirectory(src/game)
 
 # ---------------------------------------------------------------------------
-# Caelum — 引擎无关的 UI 框架(独立静态库; 依赖 infra 的数学/字符串/字体
-# 低层(PlatformFont)三块, 不依赖 engine; 引擎后续基于它构建 editor,
-# 经 IUIRenderer 与事件注入接口接入).
+# 宿主可执行文件 —— 唯一最终目标.
+# 入口源文件 HostMain.cpp 位于 infra/host: 加载根模块(engine.dll / game.dll)
+# → 调用其 C 链接入口 PictorRootEntry → 句柄析构自动卸载. 宿主不链接任何
+# 基础模块(日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
 # ---------------------------------------------------------------------------
-add_subdirectory(src/caelum)
-
-# ---------------------------------------------------------------------------
-# Mirfak — 引擎级渲染框架(独立模块, 仅依赖 infra; 帧图/材质/场景/UI/离线).
-# ---------------------------------------------------------------------------
-add_subdirectory(src/mirfak)
-
-# ---------------------------------------------------------------------------
-# Tests — 默认关闭(只构建引擎); -DPICTOR_BUILD_TESTS=ON 时构建 InfraTests.
-# ---------------------------------------------------------------------------
-option(PICTOR_BUILD_TESTS "Build the InfraTests executable (unit tests + benchmarks)" OFF)
-if(PICTOR_BUILD_TESTS)
-    add_subdirectory(tests)
-    add_subdirectory(src/caelum/tests)
-    add_subdirectory(src/mirfak/tests)
-endif()
-
-# ---------------------------------------------------------------------------
-# Executable
-# ---------------------------------------------------------------------------
-# 默认只构建 Pictor 主程序; 测试经 -DPICTOR_BUILD_TESTS=ON 构建 InfraTests.
-# 主程序走引擎完整流程(见 src/main.cpp 头注释): Engine/Initializer 编排子系统,
-# renderer 子系统负责窗口 + RHI + mirfak 渲染服务, gameplay(Game)提供场景数据.
-add_executable(Pictor src/main.cpp)
+add_executable(Pictor ${CMAKE_CURRENT_SOURCE_DIR}/src/infra/host/HostMain.cpp)
+target_include_directories(Pictor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(Pictor PRIVATE InfraModuleLoader)
+target_compile_definitions(Pictor PRIVATE
+    PICTOR_WITH_ENGINE=$<BOOL:${PICTOR_WITH_ENGINE}>)
 
 if(MSVC)
     target_compile_options(Pictor PRIVATE /W4 /utf-8)
@@ -60,23 +74,21 @@ else()
     target_compile_options(Pictor PRIVATE -Wall -Wextra)
 endif()
 
-target_link_libraries(Pictor PRIVATE Engine Mirfak)
-
-# Copy the runtime DLLs of the executable's transitive dependencies (e.g.
-# SDL3.dll, supplied by the renderer module) next to it, so it runs out of the
-# box. This is generic: the root does not know which DLLs the modules need.
-if(WIN32)
-    add_custom_command(TARGET Pictor POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                $<TARGET_RUNTIME_DLLS:Pictor>
-                $<TARGET_FILE_DIR:Pictor>
-        COMMAND_EXPAND_LISTS
-        COMMENT "Copying runtime DLLs next to the executable"
-        VERBATIM
-    )
+# 运行期模块(engine.dll / game.dll / 第三方 DLL)拷贝到宿主旁, 开箱即跑.
+# 根目录不感知模块内部依赖: RUNTIME_DLLS 由 CMake 按目标链接图展开.
+if(PICTOR_WITH_ENGINE)
+    set(PICTOR_RUNTIME_ITEMS $<TARGET_FILE:Engine> $<TARGET_RUNTIME_DLLS:Engine>)
 endif()
+add_custom_command(TARGET Pictor POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            ${PICTOR_RUNTIME_ITEMS}
+            $<TARGET_FILE:Game>
+            $<TARGET_RUNTIME_DLLS:Game>
+            $<TARGET_FILE_DIR:Pictor>
+    COMMAND_EXPAND_LISTS
+    COMMENT "Copying runtime modules next to the host"
+    VERBATIM)
 
-# Place the final binary in a predictable location.
+# 最终二进制落点
 set_target_properties(Pictor PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-)
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

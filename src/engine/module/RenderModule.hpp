@@ -4,17 +4,17 @@
 // ============================================================================
 //
 // 生命周期角色:
-//   * registerSubsystems: 注册 RendererSubsystem(窗口 + RHI + 渲染服务),
-//     所有权转移给引擎; 子系统完成初始化后即"渲染服务就绪";
-//   * tick: 事件轮询(退出请求经值通道带出)→ 采集帧输入快照 → 交换链重建.
+//   * registerSubsystems: 注册 RendererSubsystem(mirfak 渲染服务), 所有权
+//     转移给引擎; 窗口/事件/RHI 已由 InfraDriver 就绪;
+//   * tick: 帧输入采集(底座事件泵)→ 退出请求经值通道带出 → 交换链重建.
 //     本模块是帧驱动链的第一环 —— ui / game 依赖本模块的帧输入与交换链状态
 //     (经注册表 find("renderer") 跨模块接线).
 
 #include <expected>
 
+#include <infra/driver/InfraDriver.hpp>
 #include <infra/task/TaskError.hpp>
 
-#include <engine/Engine.hpp>
 #include <engine/module/ISubModule.hpp>
 
 namespace pictor {
@@ -24,7 +24,7 @@ class RendererSubsystem;
 // 渲染子模块
 class RenderModule final : public ISubModule {
 public:
-    explicit RenderModule(EngineConfig const& InConfig);
+    explicit RenderModule(infra::InfraDriver& InDriver);
 
     std::string_view name() const noexcept override { return "renderer"; }
 
@@ -41,7 +41,7 @@ public:
     void onShutdown() noexcept override {}
 
 private:
-    EngineConfig Config;
+    infra::InfraDriver& Driver;
     RendererSubsystem* Subsystem = nullptr;   // 所有权在引擎注册表; 此处仅访问
 };
 

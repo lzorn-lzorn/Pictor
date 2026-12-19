@@ -6,6 +6,7 @@
 // 绘制出自身边界(与 ImageWidget 语义一致).
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/FontService.hpp>
 #include <caelum/TextLayoutEngine.hpp>
@@ -17,7 +18,7 @@
 
 namespace caelum::ui {
 
-class TextWidget : public LeafWidget
+class PICTOR_CORE_API TextWidget : public LeafWidget
 {
 public:
     TextWidget();

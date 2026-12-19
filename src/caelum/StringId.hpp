@@ -8,6 +8,7 @@
 // 需要独立作用域的表(序列化/资产)使用 InternTable 实例.
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <cstdint>
 #include <functional>
@@ -20,7 +21,7 @@ namespace caelum {
 
 class InternTable;
 
-class StringId
+class PICTOR_CORE_API StringId
 {
 public:
     constexpr StringId() noexcept = default;
@@ -71,10 +72,10 @@ private:
 };
 
 // 进程级驻留(控件 id/事件引用/调试; 主线程专用).
-StringId intern(std::string_view Text);
+PICTOR_CORE_API StringId intern(std::string_view Text);
 
 // 调试/错误报告用: 解析进程级句柄.
-std::string_view resolve(StringId Id) noexcept;
+PICTOR_CORE_API std::string_view resolve(StringId Id) noexcept;
 
 } // namespace caelum
 

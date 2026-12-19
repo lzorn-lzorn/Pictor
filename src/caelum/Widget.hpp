@@ -10,6 +10,7 @@
 // P2-6/7)/ 局部坐标命中判定(containsLocalPoint, P2-4).
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/Accessibility.hpp>
 #include <caelum/DrawList.hpp>
@@ -39,7 +40,7 @@ struct WidgetDeleter
     void operator()(Widget* W) const noexcept;
 };
 
-class Widget : public IVisual
+class PICTOR_CORE_API Widget : public IVisual
 {
 public:
     ~Widget() override;

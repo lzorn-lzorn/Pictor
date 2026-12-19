@@ -4,11 +4,13 @@
 
 #include <engine/module/ModuleManager.hpp>
 
-#include <engine/initializer/Initializer.hpp>
-
+#include <infra/host/ModuleLoader.hpp>
 #include <infra/logger/Logger.hpp>
 
+#include <engine/initializer/Initializer.hpp>
+
 #include <string>
+#include <utility>
 
 DECLARE_LOG_CATEGORY(LogEngine, "#7E57C2");
 DECLARE_LOG_CATEGORY(LogModule, "#8D6E63");
@@ -29,6 +31,11 @@ namespace {
     return "Unknown";
 }
 
+// 内置模块的统一析构(注册时以本函数为删除器, 与动态模块的工厂析构并存)
+void destroyStaticModule(ISubModule* Module) {
+    delete Module;
+}
+
 } // namespace
 
 ModuleManager::ModuleManager(Initializer& InInitializer)
@@ -40,9 +47,59 @@ ModuleManager::~ModuleManager() {
 }
 
 void ModuleManager::registerModule(std::unique_ptr<ISubModule> Module) {
-    Modules.push_back(std::move(Module));
+    Modules.emplace_back(Module.release(), &destroyStaticModule);
     States.push_back(ESubModuleState::Loaded);
-    LOG_INFO(LogModule, "已注册模块 '{}'", Modules.back()->name());
+    LOG_INFO(LogModule, "已注册内置模块 '{}'", Modules.back()->name());
+}
+
+std::expected<void, infra::TaskError>
+ModuleManager::loadModuleFromLibrary(std::filesystem::path const& Path, bool const Optional) {
+    auto Loaded = infra::ModuleHandle::load(Path);
+    if (!Loaded) {
+        if (Optional) {
+            LOG_WARNING(LogModule, "可选模块加载失败, 降级启动: {}", Loaded.error().Message);
+            return {};
+        }
+        return std::unexpected(Loaded.error());
+    }
+
+    auto Create = infra::loadModuleSymbol<CreateSubModuleFn>(*Loaded, PictorCreateSubModuleSymbol);
+    if (!Create) {
+        if (Optional) {
+            LOG_WARNING(LogModule, "可选模块缺失工厂符号, 降级启动: {}", Create.error().Message);
+            return {};
+        }
+        return std::unexpected(Create.error());
+    }
+
+    auto Destroy = infra::loadModuleSymbol<DestroySubModuleFn>(*Loaded, PictorDestroySubModuleSymbol);
+    if (!Destroy) {
+        if (Optional) {
+            LOG_WARNING(LogModule, "可选模块缺失析构符号, 降级启动: {}", Destroy.error().Message);
+            return {};
+        }
+        return std::unexpected(Destroy.error());
+    }
+
+    ISubModule* Instance = (*Create)();
+    if (!Instance) {
+        return std::unexpected(infra::makeScopeFailedError(
+            "模块工厂返回空实例: " + Path.string()));
+    }
+
+    // 版本握手: 破坏性变更必须递增 PictorSubModuleApiVersion, 不匹配拒绝加载
+    if (Instance->apiVersion() != PictorSubModuleApiVersion) {
+        (*Destroy)(Instance);
+        return std::unexpected(infra::makeGraphBuildError(
+            "模块 API 版本不匹配(期望 " + std::to_string(PictorSubModuleApiVersion) +
+            ", 实际 " + std::to_string(Instance->apiVersion()) + "): " + Path.string()));
+    }
+
+    Modules.emplace_back(Instance, *Destroy);
+    DynamicHandles.push_back(std::move(*Loaded));
+    States.push_back(ESubModuleState::Loaded);
+    LOG_INFO(LogModule, "已加载模块 '{}' ({})", Instance->name(), Path.string());
+    return {};
 }
 
 bool ModuleManager::hasModule(std::string_view const Name) const noexcept {
@@ -121,7 +178,7 @@ std::expected<void, infra::TaskError> ModuleManager::initialize() {
     }
 
     IsInitialized = true;
-    LOG_INFO(LogEngine, "全部模块就绪(renderer/ui/game 经 ISubModule 生命周期驱动)");
+    LOG_INFO(LogEngine, "全部模块就绪(renderer/ui 内置, game 动态加载)");
     return {};
 }
 
@@ -161,7 +218,7 @@ void ModuleManager::shutdown() noexcept {
     // 子系统逆拓扑关闭(幂等; gameplay 先于 renderer)
     Init.shutdownSubsystems();
 
-    // ⑧ 模块级释放(模块级逆序)
+    // ⑧ 模块级释放(模块级逆序; 实例与库句柄随管理器析构)
     for (size_t Index = Modules.size(); Index-- > 0;) {
         if (States[Index] == ESubModuleState::PreShutdown) {
             LOG_INFO(LogModule, "关闭模块 '{}'(状态 {})", Modules[Index]->name(),

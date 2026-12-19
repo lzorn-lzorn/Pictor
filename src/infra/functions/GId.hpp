@@ -10,12 +10,14 @@
 #include <string_view>
 #include <string>
 
+#include <infra/common/Export.hpp>
+
 namespace infra{
 inline std::atomic<uint64_t> GNextHandleId = { 0 };
 
 // GId: 128 位全局唯一标识符, 参考 UE FGuid 设计.
 // 布局: A/B/C/D 四个 uint32, 与 Windows GUID 的 Data1 / Data2 / Data3 / Data4 一一对应.
-struct GId
+struct PICTOR_CORE_API GId
 {
     uint32_t A{0};
     uint32_t B{0};

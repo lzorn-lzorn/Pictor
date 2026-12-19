@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 // ============================================================================
 // MeshRegistry.hpp — GPU 网格注册表(资产上传)
 // ============================================================================
@@ -34,7 +35,7 @@ struct GpuMesh
     infra::AABB Bounds{};
 };
 
-class MeshRegistry
+class PICTOR_CORE_API MeshRegistry
 {
 public:
     explicit MeshRegistry(rhi::RDevice& Device);

@@ -4,6 +4,7 @@
 // 尺寸, 不做 GPU 上传(由渲染端负责)。线程契约: 冷路径, 任意线程可读。
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <cstdint>
 #include <expected>
@@ -21,7 +22,7 @@ struct ImageFile {
 };
 
 // 从文件解码(失败返回错误消息; 成功保证 Pixels 尺寸匹配).
-[[nodiscard]] std::expected<ImageFile, std::string> loadFromFile(std::string_view Path);
+[[nodiscard]] PICTOR_CORE_API std::expected<ImageFile, std::string> loadFromFile(std::string_view Path);
 
 // 从内存解码(格式自识别).
 [[nodiscard]] std::expected<ImageFile, std::string> loadFromMemory(std::span<uint8_t const> Bytes);

@@ -12,13 +12,16 @@
 //   shutdown():   ⑦ onPreShutdown(模块级逆序)→ [Initializer] 子系统逆拓扑关闭
 //                 → ⑧ onShutdown(模块级逆序), 幂等可重入.
 //
-// 失败语义: initialize() 任一节点失败 → 内部回滚(复用 shutdown() 路径,
-// 按状态只回滚已过 ④ 的模块)+ 原错误带出. 回滚/关闭幂等: 同一模块的
-// ⑦⑧ 只执行一次(状态机保证).
+// 模块来源分两种: registerModule(引擎内置, 进程内构造)与
+// loadModuleFromLibrary(动态库: dlopen/LoadLibrary + C 链接工厂
+// PictorCreateSubModule/PictorDestroySubModule + apiVersion 握手; 同工具链
+// C++ ABI, 见 ISubModule.hpp). 动态库句柄存续到全部模块销毁之后
+// (声明顺序保证: Handles 先于 Modules 析构).
 
 #include <chrono>
 #include <cstddef>
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -27,6 +30,10 @@
 #include <infra/task/TaskError.hpp>
 
 #include <engine/module/ISubModule.hpp>
+
+namespace infra {
+class ModuleHandle;
+}
 
 namespace pictor {
 
@@ -42,12 +49,21 @@ public:
     ModuleManager& operator=(ModuleManager const&) = delete;
 
     /**
-     * @brief 注册静态模块(引擎内置: renderer / ui / game)
+     * @brief 注册内置模块(引擎进程内构造)
      * @param Module 模块实例, 所有权转移给管理器
      * @note 注册顺序即 tick 顺序与关闭逆序; 模块级硬依赖必须在注册时点
      *       之前出现(TODO: 插件目录的拓扑加载)
      */
     void registerModule(std::unique_ptr<ISubModule> Module);
+
+    /**
+     * @brief 从动态库加载模块并注册(顺序同 registerModule)
+     * @param Path 动态库路径
+     * @param Optional 可选模块: 加载失败只告警不报错(降级启动)
+     * @return 加载/握手失败时错误带出(Optional 时静默降级)
+     */
+    std::expected<void, infra::TaskError>
+    loadModuleFromLibrary(std::filesystem::path const& Path, bool Optional);
 
     /**
      * @brief ②~⑤ 生命周期初始化(失败时内部回滚并原样带出错误)
@@ -69,7 +85,9 @@ private:
     [[nodiscard]] bool hasModule(std::string_view Name) const noexcept;
 
     Initializer& Init;
-    std::vector<std::unique_ptr<ISubModule>> Modules;
+    // 动态库句柄先于模块实例析构(成员逆序销毁): 卸载时工厂析构已完成
+    std::vector<infra::ModuleHandle> DynamicHandles;
+    std::vector<std::unique_ptr<ISubModule, DestroySubModuleFn>> Modules;
     std::vector<ESubModuleState> States;
     std::optional<std::chrono::steady_clock::time_point> LastTick;   // dt 计算
     bool IsInitialized = false;

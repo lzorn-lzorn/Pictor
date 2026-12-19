@@ -1,13 +1,11 @@
 //
-// Initializer.cpp — 引擎初始化器实现(引导 + 子系统依赖图)
+// Initializer.cpp — 引擎初始化器实现(子系统依赖图)
 //
 
 #include <engine/initializer/Initializer.hpp>
 
 #include <infra/logger/Logger.hpp>
-#include <infra/memory/MemoryAllocator.hpp>
 
-#include <cstdio>
 #include <memory>
 
 DECLARE_LOG_CATEGORY(LogEngine, "#7E57C2");
@@ -48,38 +46,16 @@ Initializer::~Initializer() {
     shutdown();
 }
 
-bool Initializer::PreInitialize(EngineConfig const& InConfig) {
+void Initializer::bootstrap(EngineConfig const& InConfig, infra::InfraDriver& InDriver) {
     Config = InConfig;
-
-    // 底层系统: 内存分配器 —— 必须在首次分配前配置
-    infra::AllocatorFacade::configure(infra::AllocatorConfig{});
-    // TODO: 从 EngineConfig 解析分配器参数(分片数 / 页保留 / 观测器绑定).
-
-    // LOG 系统: 分级日志(程序控制台 + 文件 sink), 后台线程批量落盘.
-    //    必须先于一切子系统输出; 启动失败则引导失败(引擎无处报告错误).
-    runtime::Logger::Config LogConfig = runtime::Logger::DefaultConfig;
-    LogConfig.FilePath = "pictor.log";
-    LogConfig.MinimumLevel = runtime::levels::Trace;
-    if (!runtime::Logger::self().start(LogConfig)) {
-        std::fprintf(stderr, "[pictor] 日志系统启动失败\n");
-        return false;
-    }
-
-    // 任务线程池(之后 Task / TaskScope / Graph 才可用)
-    TaskPool = std::make_unique<infra::WorkerPool>(infra::WorkerPoolConfig{
-        .WorkerCount              = Config.WorkerCount,   // 0 = 硬件并发
-        .EnablePrewarmThreadCache = true,
-        .SpinCount                = 64,
-    });
-
-    Context.TaskPool = TaskPool.get();
-    LOG_INFO(LogEngine, "底层系统就绪(内存分配器 / 日志 / 任务线程池)");
-    return true;
+    Driver = &InDriver;
+    Context.TaskPool = &InDriver.getTaskPool();
+    LOG_INFO(LogEngine, "引擎层就绪(底座由 InfraDriver 提供: 内存/日志/任务池/窗口/RHI)");
 }
 
 std::expected<void, infra::TaskError> Initializer::runSubsystems() {
-    if (!TaskPool) {
-        return std::unexpected(infra::makeScopeFailedError("必须先调用 PreInitialize"));
+    if (!Driver) {
+        return std::unexpected(infra::makeScopeFailedError("必须先调用 bootstrap"));
     }
     if (IsInitialized) {
         return std::unexpected(infra::makeScopeFailedError("引擎已初始化"));
@@ -139,7 +115,7 @@ std::expected<void, infra::TaskError> Initializer::buildAndRun(std::chrono::mill
     ShutdownOrder.assign(Topo.rbegin(), Topo.rend());
 
     Run.emplace(InitGraph);
-    infra::GraphRunResult Result = Run->doRunSync(*TaskPool, /*Stop=*/{}, Timeout);
+    infra::GraphRunResult Result = Run->doRunSync(Driver->getTaskPool(), /*Stop=*/{}, Timeout);
     if (!Result.Succeeded) {
         return std::unexpected(Result.Failures.empty()
             ? infra::makeScopeFailedError("引擎初始化失败")
@@ -165,14 +141,13 @@ void Initializer::shutdownSubsystems() noexcept {
 }
 
 void Initializer::shutdown() noexcept {
-    shutdownSubsystems();
-    if (TaskPool) {
-        TaskPool->requestStop();
-        TaskPool.reset();
+    if (ShutdownDone) {
+        return;   // 引擎显式 shutdown 与 ~Initializer 兜底会各调用一次, 去重
     }
-    // LOG 系统最后停止(其余子系统日志均已落盘); 停止前输出关闭记录.
+    ShutdownDone = true;
+    shutdownSubsystems();
+    // 任务池 / 日志归 InfraDriver 所有, 由其逆序关闭 —— 引擎层不越权.
     LOG_INFO(LogEngine, "引擎已关闭");
-    runtime::Logger::self().stop();
 }
 
 } // namespace pictor

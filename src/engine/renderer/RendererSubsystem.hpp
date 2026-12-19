@@ -3,34 +3,46 @@
 // RendererSubsystem.hpp — 渲染子系统实现(RenderModule 的载荷)
 // ============================================================================
 //
-// 职责: SDL3 窗口 + RHI 系统(后端/设备/交换链/帧槽位 + RhiThread)+
-// mirfak 渲染服务(RDG/材质/场景/UI)的启动与逆拓扑关闭。原内嵌于
-// Initializer.cpp, 随模块化重构迁出 —— 现在由 RenderModule 注册进引擎,
-// ui / game 模块经注册表 find("renderer") 获得本子系统指针做跨模块接线。
+// 重构后职责: 窗口 / 事件 / RHI 由 InfraDriver 提供(见
+// infra/driver/InfraDriver.hpp, 引擎启动前即已就绪), 本子系统只负责:
+//   * mirfak 渲染服务(RDG/材质/场景/UI)的启动与逆拓扑关闭;
+//   * 把底座的帧输入快照(infra::FrameInputState)翻译为引擎帧输入
+//     (MouseState), ui / game 模块同帧只读, 保证边沿一致可见.
 //
-// 帧输入快照约定: Renderer::takeMouseState 会消费按压/释放边沿, 因此只能
-// 每帧调用一次 —— 由 RenderModule::tick 采集到 frameMouse(), ui / game
-// 模块同帧只读快照, 保证边沿对两个消费者一致可见。
+// 帧输入快照约定: RenderModule::tick 每帧采集一次(消费底座边沿), ui/game
+// 同帧只读快照, 边沿对两个消费者一致可见.
 
+#include <cstdint>
 #include <expected>
-#include <memory>
 
+#include <infra/driver/InfraDriver.hpp>
 #include <infra/task/TaskError.hpp>
 
-#include <engine/Engine.hpp>
 #include <engine/initializer/EngineSubsystem.hpp>
-#include <engine/renderer/Renderer.h>
+
+namespace pictor::render {
+
+/** @brief 一帧的指针(鼠标)输入快照; 坐标为窗口本地逻辑点。 */
+struct MouseState {
+    float X{0};
+    float Y{0};
+    bool  Pressed{false};   // 本帧左键按下(边沿; 采集后清除)
+    bool  Released{false};  // 本帧左键释放(边沿; 采集后清除)
+    bool  Held{false};      // 左键按住(拖拽)
+};
+
+} // namespace pictor::render
 
 namespace pictor {
 
-// 渲染子系统: SDL 窗口 + RHI 系统 + mirfak 渲染服务.
+// 渲染子系统: mirfak 渲染服务 + 帧输入翻译(窗口/RHI 由底座提供).
 class RendererSubsystem final : public IEngineSubsystem {
 public:
-    explicit RendererSubsystem(EngineConfig const& InConfig);
+    explicit RendererSubsystem(infra::InfraDriver& InDriver);
 
     std::string_view name() const noexcept override { return "renderer"; }
 
-    // SDL 窗口 + Vulkan 实例/设备/交换链必须在主线程创建
+    // 渲染服务创建/销毁必须在主线程(与窗口/RHI 同线程)
     infra::ENamedThread affinity() const noexcept override { return infra::ENamedThread::Main; }
 
     void declare(DependencyBuilder& Deps) override;
@@ -39,13 +51,10 @@ public:
 
     void onShutdown() noexcept override;
 
-    // 窗口与事件轮询(RenderModule 的 tick 与 ui/game 的输入来源)
-    [[nodiscard]] render::Renderer& renderer() noexcept { return *Renderer; }
-
     /**
      * @brief 采集本帧输入快照(RenderModule::tick 每帧调用一次; 消费边沿)
      */
-    void captureFrameInput() noexcept { FrameMouse = Renderer->takeMouseState(); }
+    void captureFrameInput(infra::FrameInputState const& Input) noexcept;
 
     /**
      * @brief 本帧输入快照(同帧只读; 见文件头约定)
@@ -53,8 +62,7 @@ public:
     [[nodiscard]] render::MouseState const& frameMouse() const noexcept { return FrameMouse; }
 
 private:
-    EngineConfig Config;
-    std::unique_ptr<render::Renderer> Renderer;
+    infra::InfraDriver& Driver;
     render::MouseState FrameMouse;
 };
 

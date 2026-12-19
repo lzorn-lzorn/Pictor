@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 // ============================================================================
 // Scene.hpp — 场景描述(组件模型)
 // ============================================================================
@@ -154,7 +155,7 @@ struct Scene
 };
 
 /** @brief 帧交换包: 游戏线程填充, 渲染线程消费(move 语义)。 */
-struct SceneSubmission
+struct PICTOR_CORE_API SceneSubmission
 {
     std::vector<MeshComponent> Meshes;
     std::vector<LightComponent> Lights;

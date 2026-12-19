@@ -4,6 +4,7 @@
 // Layout: 锚点布局 —— 归一化锚点 + 轴心 + 偏移 + 旋转, 16 种预设(§3.2a).
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/UiTypes.hpp>
 
@@ -48,7 +49,7 @@ public:
 };
 
 // 锚点布局: 基于归一化锚点/轴心/偏移/旋转的布局模型(§3.2a).
-struct Layout : public ILayout
+struct PICTOR_CORE_API Layout : public ILayout
 {
     Anchors Anchor;
     Vec2f Pivot;

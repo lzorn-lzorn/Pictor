@@ -5,6 +5,7 @@
 // CanvasPanel: 子控件按各自锚点/偏移/对齐/尺寸独立放置(§3.2c)。
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/Widget.hpp>
 
@@ -12,7 +13,7 @@ namespace caelum::ui {
 
 class CanvasPanel;
 
-class CanvasSlot : public PanelSlot
+class PICTOR_CORE_API CanvasSlot : public PanelSlot
 {
 public:
     CanvasSlot(Widget& Parent, std::unique_ptr<Widget> Child);
@@ -43,7 +44,7 @@ private:
     int ZOrder{};
 };
 
-class CanvasPanel : public PanelWidget
+class PICTOR_CORE_API CanvasPanel : public PanelWidget
 {
 public:
     // 把子控件加入画布并返回其专用 CanvasSlot, 便于随后配置锚点/偏移/尺寸/Z 序.

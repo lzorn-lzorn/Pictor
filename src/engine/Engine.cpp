@@ -4,8 +4,9 @@
 
 #include <engine/Engine.hpp>
 
+#include <infra/driver/InfraDriver.hpp>
+
 #include <engine/initializer/Initializer.hpp>
-#include <engine/module/GameModule.hpp>
 #include <engine/module/ModuleManager.hpp>
 #include <engine/module/RenderModule.hpp>
 #include <engine/module/UiModule.hpp>
@@ -22,22 +23,29 @@ Engine& Engine::self() noexcept {
 
 Engine::~Engine() = default;
 
-std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Config) {
+std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Config,
+                                                         infra::InfraDriver& Driver) {
+    DriverPtr = &Driver;
+
     InitializerPtr = std::make_unique<Initializer>();
-    if (!InitializerPtr->PreInitialize(Config)) {
-        InitializerPtr.reset();
-        return std::unexpected(infra::makeScopeFailedError("引擎引导(PreInitialize)失败"));
-    }
+    InitializerPtr->bootstrap(Config, Driver);
 
     // 模块管理器 + 内置模块: 注册顺序 = tick 顺序 = 关闭逆序
-    //   renderer(事件/交换链/帧输入)→ ui(caelum 框架)→ game(场景与帧逻辑)
+    //   renderer(mirfak 渲染服务)→ ui(caelum 框架)→ game(动态加载)
     ModuleManagerPtr = std::make_unique<ModuleManager>(*InitializerPtr);
-    ModuleManagerPtr->registerModule(std::make_unique<RenderModule>(Config));
+    ModuleManagerPtr->registerModule(std::make_unique<RenderModule>(Driver));
     ModuleManagerPtr->registerModule(std::make_unique<UiModule>());
-    ModuleManagerPtr->registerModule(std::make_unique<GameModule>());
+
+    // 游戏模块: 运行时从动态库加载(换游戏 = 换文件/改配置, 不重链引擎)
+    if (auto Result = ModuleManagerPtr->loadModuleFromLibrary(Config.GameModule,
+                                                              /*Optional=*/false);
+        !Result) {
+        shutdown();   // 回滚(幂等)
+        return Result;
+    }
 
     if (auto Result = ModuleManagerPtr->initialize(); !Result) {
-        shutdown();   // 回滚(幂等): 模块 ⑦⑧ → 子系统逆拓扑 → 池/日志收尾
+        shutdown();   // 回滚(幂等): 模块 ⑦⑧ → 子系统逆拓扑
         return Result;
     }
     return {};
@@ -75,16 +83,17 @@ std::expected<int, infra::TaskError> Engine::loop() noexcept {
 void Engine::shutdown() noexcept {
     if (ModuleManagerPtr) {
         ModuleManagerPtr->shutdown();   // 模块 ⑦⑧ + 子系统逆拓扑(幂等)
-        ModuleManagerPtr.reset();       // 模块实例在此析构
+        ModuleManagerPtr.reset();       // 模块实例析构 → 动态库句柄随管理器中释放
     }
     if (InitializerPtr) {
-        InitializerPtr->shutdown();     // 子系统对象析构 + 池停止 + LOG 落盘
+        InitializerPtr->shutdown();     // 子系统对象析构(任务池/日志归底座)
         InitializerPtr.reset();
     }
+    DriverPtr = nullptr;
 }
 
 infra::WorkerPool& Engine::getTaskPool() noexcept {
-    return InitializerPtr->getTaskPool();
+    return DriverPtr->getTaskPool();
 }
 
 } // namespace pictor

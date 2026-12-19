@@ -61,3 +61,8 @@ target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFu
 add_subdirectory(platform)
 add_subdirectory(image)
 add_subdirectory(rhi)
+
+# host — 宿主基础设施(动态库加载封装 + main 入口); driver — 底层启动框架
+# (依赖 platform/rhi 目标, 必须后置添加).
+add_subdirectory(host)
+add_subdirectory(driver)

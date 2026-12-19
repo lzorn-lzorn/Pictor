@@ -9,6 +9,7 @@
 //     信号量时的复用违规).
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <infra/rhi/Rhi.hpp>
 
@@ -107,7 +108,7 @@ private:
 };
 
 // RHI 系统单例
-class RhiSystem {
+class PICTOR_CORE_API RhiSystem {
 public:
     static RhiSystem &self();
 

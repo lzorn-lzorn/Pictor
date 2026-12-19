@@ -5,6 +5,7 @@
 // (变更才重传, 稳态零上传)。
 
 #pragma once
+#include <infra/common/Export.hpp>
 
 #include <caelum/Image.hpp>
 #include <caelum/Widget.hpp>
@@ -20,7 +21,7 @@ enum class EImageFillMode : uint8_t {
     Center,    // 居中, 按原始尺寸不缩放
 };
 
-class ImageWidget : public LeafWidget {
+class PICTOR_CORE_API ImageWidget : public LeafWidget {
 public:
     ImageWidget() = default;
     explicit ImageWidget(std::shared_ptr<Image> Source);

@@ -3,12 +3,15 @@
 // Engine.hpp — 引擎外壳(单例)与启动配置
 // ============================================================================
 //
-// Engine 负责组合 Initializer(引导 + 子系统图)与 ModuleManager(子模块生命
-// 周期), 并暴露 启动 / 帧 / 关闭 三个入口:
-//   * initialize: PreInitialize 引导底层系统 → 注册内置模块(renderer/ui/game)
+// Engine 负责组合 Initializer(子系统图)与 ModuleManager(子模块生命周期),
+// 并暴露 启动 / 帧 / 关闭 三个入口:
+//   * initialize: 注册内置模块(renderer/ui)→ 按配置动态加载游戏模块
 //     → 经 ModuleManager 驱动 ISubModule 生命周期节点 ②~⑤;
 //   * tick/loop: 主循环经 ModuleManager 逐模块 tick(帧级信号走值通道);
-//   * shutdown: 模块级逆序关闭 → 子系统逆拓扑关闭 → 池/日志收尾(幂等).
+//   * shutdown: 模块级逆序关闭 → 子系统逆拓扑关闭(幂等).
+//
+// 底层底座(内存/日志/任务池/窗口/RHI)由 infra::InfraDriver 在引擎之前启动,
+// 引擎经引用消费 —— 引擎层只负责"对游戏的理解"(模块体系/子系统图/渲染/UI).
 
 #include <cstddef>
 #include <expected>
@@ -18,18 +21,19 @@
 #include <infra/task/TaskError.hpp>
 #include <infra/task/WorkerPool.hpp>
 
+namespace infra {
+class InfraDriver;
+}
+
 namespace pictor {
 
 class Initializer;
 class ModuleManager;
 
-// 引擎启动配置(命令行 / ini 解析结果)
+// 引擎启动配置(引擎层选项; 窗口/任务池等底层选项在 infra::DriverConfig)
 struct EngineConfig final {
-    std::string Title = "Pictor";
-    int         WindowWidth = 1280;
-    int         WindowHeight = 720;
-    size_t      WorkerCount = 0;   // 0 = 硬件并发数
-    // TODO: 日志级别 / 资源根目录 / 音频设备 / 渲染校验层开关 ...
+    std::string GameModule = "game.dll";   // 引擎运行时加载的游戏模块路径
+    // TODO: 模块清单路径 / 日志级别透传 ...
 };
 
 // 引擎运行期共享上下文(注入到各子系统)
@@ -46,8 +50,9 @@ public:
     Engine(Engine const&) = delete;
     Engine& operator=(Engine const&) = delete;
 
-    // 完整启动: PreInitialize(引导) → 内置模块注册 → 模块生命周期 ②~⑤
-    std::expected<void, infra::TaskError> initialize(EngineConfig const& Config);
+    // 完整启动: 内置模块注册 → 游戏模块动态加载 → 模块生命周期 ②~⑤
+    std::expected<void, infra::TaskError> initialize(EngineConfig const& Config,
+                                                     infra::InfraDriver& Driver);
 
     // 主循环单帧: 经模块管理器逐模块 tick; 继续运行返回空值; 停止/失败经
     // 值通道携带原因(QuitRequested = 正常停止). 冷路径异常向上抛出, 由
@@ -59,9 +64,10 @@ public:
     // 因此本函数 noexcept.
     std::expected<int, infra::TaskError> loop() noexcept;
 
-    // 关闭: 模块级逆序(⑦⑧)→ 子系统逆拓扑 → 池/日志收尾(幂等)
+    // 关闭: 模块级逆序(⑦⑧)→ 子系统逆拓扑(幂等); 底座归 InfraDriver 关闭
     void shutdown() noexcept;
 
+    // 底座任务池(InfraDriver 所有, 引擎经此共享)
     [[nodiscard]] infra::WorkerPool& getTaskPool() noexcept;
 
 private:
@@ -70,6 +76,7 @@ private:
 
     std::unique_ptr<Initializer> InitializerPtr;
     std::unique_ptr<ModuleManager> ModuleManagerPtr;
+    infra::InfraDriver* DriverPtr = nullptr;   // 底层底座(窗口/RHI/任务池)
 };
 
 } // namespace pictor

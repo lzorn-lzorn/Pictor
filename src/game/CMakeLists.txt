@@ -1,20 +1,37 @@
-# Game — 游戏模块(与 infra / engine 平级)
+# Game — 游戏模块(动态库), 按编译选项二选一形态:
 #
-# Game 由引擎初始化末段拉起(Initializer 的 GameplaySubsystem, Stage::Gameplay,
-# 硬依赖 renderer —— RHI 系统与 RhiThread 先于 Game 就绪); 三角形渲染资源与
-# 逐帧录制都在 Game 内, 引擎主循环经 Game::tick 驱动.
-add_library(Game STATIC
+#   PICTOR_WITH_ENGINE=ON (默认): 引擎拉游戏 —— 实现 ISubModule
+#     (module/GameModule.*; GameModuleEntry.cpp 导出 C 链接工厂), 链接
+#     Engine 导入库, 经注册表消费渲染/UI 服务; 基础模块由 Engine.dll
+#     内嵌(单所有者), 游戏不重复链接;
+#
+#   PICTOR_WITH_ENGINE=OFF: 宿主直接拉游戏 —— shell/RootEntry.cpp 导出
+#     PictorRootEntry, 内嵌基础模块(Infra/Mirfak/Caelum)自驱动主循环.
+
+add_library(Game MODULE
     Game.cpp
 )
 
-# 暴露 src/ 作为 include 根, 使 <engine/...> / <infra/...> / <game/...> 前缀可用.
 target_include_directories(Game PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_compile_features(Game PUBLIC cxx_std_23)
 
-# 各自链接各自的: Rhi 经 PUBLIC 传播 <infra/rhi/...> 与内嵌 SPIR-V 头
-# (<triangle_*_spv.h>) 以及 Infra; 渲染走 mirfak(RDG/材质/场景/UI);
-# 日志宏使用 InfraLogger.
-target_link_libraries(Game PUBLIC Rhi InfraLogger Mirfak InfraImage)
+if(PICTOR_WITH_ENGINE)
+    target_sources(Game PRIVATE
+        module/GameModule.cpp
+        module/GameModuleEntry.cpp
+    )
+    # 路径 A: 消费方只链接 Engine 导入库; 核心 API 以导入模式声明(dllimport),
+    # 符号由 Engine.dll 导出(PICTOR_CORE_EXPORT 全局定义在此被 IMPORT 覆盖).
+    target_compile_definitions(Game PRIVATE PICTOR_CORE_IMPORT)
+    target_link_libraries(Game PUBLIC Engine EngineUsage)
+else()
+    target_sources(Game PRIVATE
+        shell/RootEntry.cpp
+    )
+    target_link_libraries(Game PUBLIC
+        Infra InfraDriver InfraModuleLoader InfraLogger Mirfak Caelum InfraImage)
+endif()
+
+target_compile_features(Game PUBLIC cxx_std_23)
 
 if(MSVC)
     target_compile_options(Game PRIVATE /W4 /utf-8)

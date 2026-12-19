@@ -1,4 +1,5 @@
 #pragma once
+#include <infra/common/Export.hpp>
 // ============================================================================
 // Immediate.hpp — 立即模式 UI(ImGui 风格, 无控件树)
 // ============================================================================
@@ -18,7 +19,7 @@
 
 namespace pictor::mirfak::ui {
 
-class ImmediateContext
+class PICTOR_CORE_API ImmediateContext
 {
 public:
     /** @brief 注入的输入状态(逻辑坐标, Y 向下)。 */
