@@ -19,13 +19,13 @@
 #include <string_view>
 #include <vector>
 
-#include <mirfak/core/Handle.hpp>
+#include <infra/functions/Handle.hpp>
 #include <mirfak/scene/DebugDraw.hpp>
 
 namespace pictor::mirfak::scene {
 
 struct MeshTag {};
-using MeshHandle = Handle<MeshTag>;
+using MeshHandle = infra::Handle<MeshTag>;
 
 // ============================================================================
 // 资产与组件

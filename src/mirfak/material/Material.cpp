@@ -167,11 +167,11 @@ uint32_t MaterialLibrary::paramIndex(MaterialInstanceHandle H, std::string_view 
 {
     MaterialInstance const* Inst = Instances.get(H);
     if (!Inst) {
-        return HandleInvalidIndex;
+        return infra::HandleInvalidIndex;
     }
     MaterialTemplate const* Tmpl = Templates.get(Inst->Template);
     if (!Tmpl) {
-        return HandleInvalidIndex;
+        return infra::HandleInvalidIndex;
     }
     // 模板参数表(Desc.Params)线性查找; 表即实例 Values 的索引空间。
     for (uint32_t I = 0; I < Tmpl->Desc.Params.size(); ++I) {
@@ -179,13 +179,13 @@ uint32_t MaterialLibrary::paramIndex(MaterialInstanceHandle H, std::string_view 
             return I;
         }
     }
-    return HandleInvalidIndex;
+    return infra::HandleInvalidIndex;
 }
 
 bool MaterialLibrary::setFloat(MaterialInstanceHandle H, std::string_view Name, float V)
 {
     uint32_t const Index = paramIndex(H, Name);
-    if (Index == HandleInvalidIndex) {
+    if (Index == infra::HandleInvalidIndex) {
         return false;
     }
     MaterialInstance* Inst = Instances.get(H);
@@ -207,7 +207,7 @@ bool MaterialLibrary::setVec4(MaterialInstanceHandle H, std::string_view Name,
                               std::array<float, 4> const& V)
 {
     uint32_t const Index = paramIndex(H, Name);
-    if (Index == HandleInvalidIndex) {
+    if (Index == infra::HandleInvalidIndex) {
         return false;
     }
     MaterialInstance* Inst = Instances.get(H);

@@ -14,25 +14,25 @@
 //
 //   LoadModule ── dlopen/LoadLibrary + 工厂 createSubModule()
 //      │
-//      ├─ ① 版本握手   module.apiVersion() == PictorSubModuleApiVersion
-//      ├─ ② 依赖声明   declareDependencies(ModuleDependencyBuilder&)
-//      ├─ ③ 子系统注册 registerSubsystems(ISubsystemRegistry&) —— 所有权转移
-//      ├─ ④ onInitialize()     模块级初始化(先于其子系统进入图执行)
+//      ├─ 1. 版本握手   module.apiVersion() == PictorSubModuleApiVersion
+//      ├─ 2. 依赖声明   declareDependencies(ModuleDependencyBuilder&)
+//      ├─ 3. 子系统注册 registerSubsystems(ISubsystemRegistry&) —— 所有权转移
+//      ├─ 4. onInitialize()     模块级初始化(先于其子系统进入图执行)
 //      │
 //   [引擎] 构建跨模块统一依赖图 → 子系统 onInitialize 并行执行(复用 Initializer)
 //      │
-//      ├─ ⑤ onPostInitialize() 全部子系统 FullyReady 后的全局就绪点(跨模块接线)
-//      ├─ ⑥ tick(dt)           主循环每帧(引擎保证主线程独占调用)
+//      ├─ 5. onPostInitialize() 全部子系统 FullyReady 后的全局就绪点(跨模块接线)
+//      ├─ 6. tick(dt)           主循环每帧(引擎保证主线程独占调用)
 //      │
 //   Shutdown 阶段(模块级逆序):
-//      ├─ ⑦ onPreShutdown()    全局关闭前广播(停止产生新工作 / 排空在途任务)
+//      ├─ 7. onPreShutdown()    全局关闭前广播(停止产生新工作 / 排空在途任务)
 //      ├─ [引擎] 子系统图逆拓扑 onShutdown(跨模块交错: gameplay 先于 renderer)
-//      ├─ ⑧ onShutdown()       模块级释放(幂等, noexcept)
+//      ├─ 8. onShutdown()       模块级释放(幂等, noexcept)
 //      └─ UnloadModule ── destroySubModule() + 卸载动态库
 //
-// 失败语义: ①~⑤ 业务失败走 std::expected<TaskError> 值通道, 引擎按已就绪
-// 的逆序回滚; ⑥ 经同一值通道带出帧级信号 —— QuitRequested 表示正常退出
-// (Engine::loop 将其转为退出码 0), 其余为故障; ⑦⑧ 为 noexcept —— 关闭路径
+// 失败语义: 1~5 业务失败走 std::expected<TaskError> 值通道, 引擎按已就绪
+// 的逆序回滚; 6 经同一值通道带出帧级信号 —— QuitRequested 表示正常退出
+// (Engine::loop 将其转为退出码 0), 其余为故障; 7.8. 为 noexcept —— 关闭路径
 // 不允许失败, 释放逻辑必须幂等(回滚可能重复调用).
 //
 // ABI 约定(跨 DLL 边界):
@@ -138,39 +138,39 @@ public:
     /**
      * @brief 模块名(全局唯一; 与依赖声明 / 日志 / 配置键一致)
      */
-    virtual std::string_view name() const noexcept = 0;
+    [[nodiscard]] virtual std::string_view name() const noexcept = 0;
 
     /**
      * @brief 模块对引擎 API 的版本要求(默认编译期常量, 与引擎握手)
      */
-    virtual uint32_t apiVersion() const noexcept { return PictorSubModuleApiVersion; }
+    [[nodiscard]] virtual uint32_t apiVersion() const noexcept { return PictorSubModuleApiVersion; }
 
     /**
      * @brief 模块自身版本(语义化; 供日志与兼容性判断)
      */
-    virtual SubModuleVersion moduleVersion() const noexcept { return {}; }
+    [[nodiscard]] virtual SubModuleVersion moduleVersion() const noexcept { return {}; }
 
     // —— 生命周期节点(引擎驱动, 顺序与顶部图一致) ——
 
     /**
-     * @brief ② 声明模块级依赖(加载顺序 / 级联失败); 默认无依赖
+     * @brief 声明模块级依赖(加载顺序 / 级联失败); 默认无依赖
      */
     virtual void declareDependencies(ModuleDependencyBuilder& /*Deps*/) {}
 
     /**
-     * @brief ③ 注册自有子系统(所有权转移给引擎); 默认无子系统
+     * @brief 注册自有子系统(所有权转移给引擎); 默认无子系统
      * @note 注册期不允许启动线程 / 分配 GPU 资产 —— 那些属于 onInitialize
      */
     virtual void registerSubsystems(ISubsystemRegistry& /*Registry*/) {}
 
     /**
-     * @brief ④ 模块级初始化(先于其子系统进入依赖图执行)
+     * @brief 模块级初始化(先于其子系统进入依赖图执行)
      * @return 业务失败走值通道; 引擎回滚已就绪部分并标记 Failed
      */
     virtual std::expected<void, infra::TaskError> onInitialize() = 0;
 
     /**
-     * @brief ⑤ 全局就绪点: 全部模块的全部子系统完成初始化后调用,
+     * @brief 全局就绪点: 全部模块的全部子系统完成初始化后调用,
      *        经 Registry 完成跨模块接线
      * @param Registry 已就绪的子系统注册表(查找其它模块的子系统)
      * @return 失败走值通道; 引擎进入全局关闭流程
@@ -181,7 +181,7 @@ public:
     }
 
     /**
-     * @brief ⑥ 主循环每帧(引擎保证主线程独占调用)
+     * @brief 主循环每帧(引擎保证主线程独占调用)
      * @param DeltaSeconds 距上一帧的秒数
      * @return 帧级信号经值通道带出: QuitRequested = 正常退出; 其余为故障,
      *         由引擎立即停止循环并进入关闭流程
@@ -192,7 +192,7 @@ public:
     }
 
     /**
-     * @brief ⑦ 全局关闭前广播(模块级逆序): 停止产生新工作 / 排空在途任务
+     * @brief 全局关闭前广播(模块级逆序): 停止产生新工作 / 排空在途任务
      * @note noexcept —— 关闭路径不允许失败; 必须幂等
      */
     virtual void onPreShutdown() noexcept {}

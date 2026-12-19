@@ -15,7 +15,8 @@
 #include <memory>
 #include <vector>
 
-#include <mirfak/core/Handle.hpp>
+#include <infra/functions/Handle.hpp>
+#include <infra/functions/HandlePool.hpp>
 #include <mirfak/core/UploadManager.hpp>
 #include <mirfak/scene/Primitives.hpp>
 #include <mirfak/scene/Scene.hpp>
@@ -56,7 +57,7 @@ public:
     void invalidateDeviceResources() noexcept;
 
 private:
-    HandlePool<MeshTag, GpuMesh> Meshes;
+    infra::HandlePool<MeshTag, GpuMesh> Meshes;
     rhi::RDevice* Device{nullptr};
 };
 

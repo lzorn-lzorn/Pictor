@@ -77,12 +77,12 @@ class IEngineSubsystem {
 public:
     virtual ~IEngineSubsystem() = default;
 
-    virtual std::string_view name() const noexcept = 0;
+    [[nodiscard]] virtual std::string_view name() const noexcept = 0;
 
     // 执行优先级(默认 Normal; 关键子系统可重载为 High/Critical)
-    virtual infra::EPriority priority() const noexcept { return infra::EPriority::Normal; }
+    [[nodiscard]] virtual infra::EPriority priority() const noexcept { return infra::EPriority::Normal; }
     // 执行亲和(默认 Any; 需要主线程的子系统重载为 Main)
-    virtual infra::ENamedThread affinity() const noexcept { return infra::ENamedThread::Any; }
+    [[nodiscard]] virtual infra::ENamedThread affinity() const noexcept { return infra::ENamedThread::Any; }
 
     // 注册期声明依赖(构建 DAG 用); 默认无依赖
     virtual void declare(DependencyBuilder& /*Deps*/) {}

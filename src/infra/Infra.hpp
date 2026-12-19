@@ -40,6 +40,8 @@
 #include <infra/functions/Tag.hpp>
 #include <infra/functions/GId.hpp>
 #include <infra/functions/Delegate.hpp>
+#include <infra/functions/Handle.hpp>
+#include <infra/functions/HandlePool.hpp>
 #include <infra/functions/FileWriter.hpp>
 
 // ============================ memory: 内存 =================================

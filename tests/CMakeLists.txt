@@ -29,6 +29,7 @@ add_executable(InfraTests
     InfraUmbrellaTests.cpp
     containers/LinkedHashTableTests.cpp
     containers/IntrusiveRBTreeTests.cpp
+    functions/HandlePoolTests.cpp
     functions/OptionalTests.cpp
     memory/SpanLifetimeTests.cpp
     memory/CacheCountTests.cpp

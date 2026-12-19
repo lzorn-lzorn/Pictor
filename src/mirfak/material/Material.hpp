@@ -21,7 +21,8 @@
 #include <string_view>
 #include <vector>
 
-#include <mirfak/core/Handle.hpp>
+#include <infra/functions/Handle.hpp>
+#include <infra/functions/HandlePool.hpp>
 #include <mirfak/shaders/ShaderManifest.hpp>
 
 namespace pictor::mirfak::material {
@@ -38,8 +39,8 @@ enum class EMaterialDomain : uint8_t
 
 struct MaterialTemplateTag {};
 struct MaterialInstanceTag {};
-using MaterialTemplateHandle = Handle<MaterialTemplateTag>;
-using MaterialInstanceHandle = Handle<MaterialInstanceTag>;
+using MaterialTemplateHandle = infra::Handle<MaterialTemplateTag>;
+using MaterialInstanceHandle = infra::Handle<MaterialInstanceTag>;
 
 /** @brief 模板参数默认值(向量化的值槽; 标量取 x)。 */
 struct ParamDefault
@@ -107,8 +108,8 @@ public:
 private:
     [[nodiscard]] uint32_t paramIndex(MaterialInstanceHandle H, std::string_view Name) const;
 
-    HandlePool<MaterialTemplateTag, MaterialTemplate> Templates;
-    HandlePool<MaterialInstanceTag, MaterialInstance> Instances;
+    infra::HandlePool<MaterialTemplateTag, MaterialTemplate> Templates;
+    infra::HandlePool<MaterialInstanceTag, MaterialInstance> Instances;
 };
 
 /** @brief 按类型打包对齐与大小(清单顺序即布局; 与 MaterialLibrary 共用)。 */

@@ -13,7 +13,8 @@
 
 #include "TestFramework.h"
 
-#include <mirfak/core/Handle.hpp>
+#include <infra/functions/Handle.hpp>
+#include <infra/functions/HandlePool.hpp>
 #include <mirfak/material/Material.hpp>
 #include <mirfak/shaders/ShaderManifest.hpp>
 
@@ -236,40 +237,3 @@ PICTOR_TEST_CASE(Material_ParamPackingMatchesManifest)
     PICTOR_CHECK(findBuiltinManifest("not_a_shader") == nullptr);
 }
 
-// ---- 6. HandlePool: 生命周期 / 槽位复用世代 / 旧句柄失效 ----
-PICTOR_TEST_CASE(Material_HandlePoolLifecycle)
-{
-    HandlePool<int, int> Pool;
-
-    Handle<int> H1 = Pool.create(42);
-    PICTOR_CHECK(H1.isValid());
-    PICTOR_CHECK(Pool.isAlive(H1));
-    PICTOR_CHECK(Pool.get(H1) != nullptr);
-    PICTOR_CHECK_EQ(*Pool.get(H1), 42);
-    PICTOR_CHECK_EQ(Pool.size(), 1u);
-
-    // destroy 后立即失效
-    Pool.destroy(H1);
-    PICTOR_CHECK(!Pool.isAlive(H1));
-    PICTOR_CHECK(Pool.get(H1) == nullptr);
-    PICTOR_CHECK_EQ(Pool.size(), 0u);
-
-    // 槽位复用: Epoch 递增, 旧句柄失效, 新句柄可用
-    Handle<int> H2 = Pool.create(7);
-    PICTOR_CHECK_EQ(H2.Index, H1.Index);
-    PICTOR_CHECK_GT(H2.Epoch, H1.Epoch);
-    PICTOR_CHECK(Pool.isAlive(H2));
-    PICTOR_CHECK(!Pool.isAlive(H1));
-    PICTOR_CHECK_EQ(*Pool.get(H2), 7);
-
-    // 对已失效句柄重复 destroy 无副作用(不影响存活句柄)
-    Pool.destroy(H1);
-    PICTOR_CHECK(Pool.isAlive(H2));
-    PICTOR_CHECK_EQ(*Pool.get(H2), 7);
-    PICTOR_CHECK_EQ(Pool.size(), 1u);
-
-    // clear: 全部失效且世代推进
-    Pool.clear();
-    PICTOR_CHECK(!Pool.isAlive(H2));
-    PICTOR_CHECK_EQ(Pool.size(), 0u);
-}

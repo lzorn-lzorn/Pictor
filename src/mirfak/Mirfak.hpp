@@ -15,7 +15,8 @@
 //
 // 依赖契约: mirfak 仅依赖 infra(Infra / Rhi / GenericPlatform)。
 
-#include <mirfak/core/Handle.hpp>
+#include <infra/functions/Handle.hpp>
+#include <infra/functions/HandlePool.hpp>
 #include <mirfak/core/RenderSettings.hpp>
 #include <mirfak/core/UploadManager.hpp>
 #include <mirfak/core/RenderBackend.hpp>

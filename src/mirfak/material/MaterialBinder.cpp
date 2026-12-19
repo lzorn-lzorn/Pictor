@@ -75,7 +75,7 @@ struct MaterialBinder::Impl
 {
     // 布局缓存: 模板句柄 → 设备绑定布局(设备失效时整体清空)。
     std::unordered_map<MaterialTemplateHandle, std::shared_ptr<rhi::RBindGroupLayout>,
-                       HandleHasher<MaterialTemplateTag>>
+                       infra::HandleHasher<MaterialTemplateTag>>
         Layouts;
     // 世代计数器: 设备失效时递增; 实例 BindGeneration 与它不符 → 重建 GPU 缓存。
     uint64_t Generation{1};

@@ -12,7 +12,7 @@
 
 #include <memory>
 
-#include <mirfak/core/Handle.hpp>
+#include <infra/functions/Handle.hpp>
 #include <mirfak/material/Material.hpp>
 
 namespace pictor::mirfak::material {
