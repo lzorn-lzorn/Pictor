@@ -1,4 +1,6 @@
 #pragma once
+
+#include <infra/common/Export.hpp>
 // ============================================================================
 // Asset.hpp — 全引擎统一资产容器(infra/asset 模块)
 // ============================================================================
@@ -60,7 +62,7 @@
 
 namespace infra::asset {
 
-class Asset {
+class PICTOR_CORE_API Asset {
 private:
     /** @brief 共享实现: 元数据 + 负载字节 + 解码缓存。 */
     struct Impl {

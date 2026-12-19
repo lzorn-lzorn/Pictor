@@ -1,4 +1,6 @@
 #pragma once
+
+#include <infra/common/Export.hpp>
 // ============================================================================
 // Url.hpp — 全引擎通用资源定位器(infra/asset 模块)
 // ============================================================================
@@ -41,7 +43,7 @@ enum class EUrlScheme : uint8_t {
     Unknown,   // 其他 scheme 原文保留(自定义协议扩展)
 };
 
-class Url {
+class PICTOR_CORE_API Url {
 public:
     Url() = default;
 

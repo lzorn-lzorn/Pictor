@@ -124,10 +124,12 @@ std::string_view assetTypeName(EAssetType Type) noexcept
     case EAssetType::Material: return "material"sv;
     case EAssetType::Camera:   return "camera"sv;
     case EAssetType::Image:    return "image"sv;
+    case EAssetType::Texture:  return "texture"sv;
     case EAssetType::UiDesc:   return "ui"sv;
     case EAssetType::Font:     return "font"sv;
     case EAssetType::Audio:    return "audio"sv;
     case EAssetType::Shader:   return "shader"sv;
+    case EAssetType::Script:   return "script"sv;
     default:                   return "custom"sv;
     }
 }
@@ -146,15 +148,26 @@ EAssetType Asset::inferTypeFromUrl(Url const& InUrl) noexcept
     std::string const Ext = lowerAscii(Path.substr(Dot + 1));
 
     // 表驱动(扩展名 → 类别); 之后可改为注册表式允许模块追加。
+    // 注意: 这只是"直载兜底"的类别标签; 源格式导入(翻译)由 ImportService 的
+    // 翻译器决定类别, 二者可以不同(如 .obj 直载 = Mesh 标签, 导入 = Mesh/Scene)。
     struct Entry {
         std::string_view Ext;
         EAssetType Type;
     };
     static constexpr Entry Table[] = {
         {"scene",    EAssetType::Scene},
-        {"obj",      EAssetType::Object},
+        {"obj",      EAssetType::Mesh},
+        {"gltf",     EAssetType::Mesh},
+        {"glb",      EAssetType::Mesh},
+        {"fbx",      EAssetType::Mesh},
+        {"stl",      EAssetType::Mesh},
+        {"ply",      EAssetType::Mesh},
+        {"dae",      EAssetType::Mesh},
+        {"abc",      EAssetType::Mesh},
+        {"usd",      EAssetType::Mesh},
+        {"usdz",     EAssetType::Mesh},
+        {"vox",      EAssetType::Mesh},
         {"light",    EAssetType::Light},
-        {"mesh",     EAssetType::Mesh},
         {"mat",      EAssetType::Material},
         {"material", EAssetType::Material},
         {"png",      EAssetType::Image},
@@ -165,6 +178,11 @@ EAssetType Asset::inferTypeFromUrl(Url const& InUrl) noexcept
         {"webp",     EAssetType::Image},
         {"tga",      EAssetType::Image},
         {"hdr",      EAssetType::Image},
+        {"avif",     EAssetType::Image},
+        {"dds",      EAssetType::Texture},
+        {"ktx",      EAssetType::Texture},
+        {"ktx2",     EAssetType::Texture},
+        {"astc",     EAssetType::Texture},
         {"uid",      EAssetType::UiDesc},
         {"ui",       EAssetType::UiDesc},
         {"ttf",      EAssetType::Font},

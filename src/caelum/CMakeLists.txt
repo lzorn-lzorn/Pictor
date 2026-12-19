@@ -24,6 +24,7 @@ add_library(Caelum STATIC
     impl/FontService.cpp
     impl/UiWidgetRegistry.cpp
     impl/UiLoader.cpp
+    impl/AssetBinding.cpp
     impl/DrawList.cpp
     impl/PaintContext.cpp
     impl/WidgetGeometry.cpp
@@ -41,7 +42,9 @@ add_library(Caelum STATIC
 
 # 对外头以 <caelum/...> 前缀包含: 对外 include 根为本目录的上一级.
 target_include_directories(Caelum PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(Caelum PUBLIC InfraMath InfraString PlatformFont)
+# 资产集成(UiDesc codec/翻译器)经 InfraAssetApi(头文件接口); JSON 解析经
+# InfraSerde. 资产对象文件仍由 Infra 伞形库聚合(见 infra/asset/CMakeLists).
+target_link_libraries(Caelum PUBLIC InfraMath InfraString PlatformFont InfraAssetApi InfraSerde)
 target_compile_features(Caelum PUBLIC cxx_std_23)
 
 add_library(caelum::Caelum ALIAS Caelum)

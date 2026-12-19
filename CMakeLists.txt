@@ -56,6 +56,17 @@ endif()
 
 add_subdirectory(src/game)
 
+if(PICTOR_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# 测试 — 独立开关(缺省关闭): 测试目标 EXCLUDE_FROM_ALL, 不进入默认构建;
+# 开启后以 cmake --build build --target AssetTests 构建, ctest -R AssetTests 运行.
+# ---------------------------------------------------------------------------
+option(PICTOR_BUILD_TESTS "构建测试目标(AssetTests, EXCLUDE_FROM_ALL)" OFF)
+
 # ---------------------------------------------------------------------------
 # 宿主可执行文件 —— 唯一最终目标.
 # 入口源文件 HostMain.cpp 位于 infra/host: 加载根模块(engine.dll / game.dll)

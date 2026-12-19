@@ -1,4 +1,6 @@
 #pragma once
+
+#include <infra/common/Export.hpp>
 // ============================================================================
 // AssetManager.hpp — 资产 IO 层: 把 Url 变成字节, 驱动 Asset 状态机
 // ============================================================================
@@ -41,7 +43,7 @@
 namespace infra::asset {
 
 /** @brief 字节源: 按 Url scheme 分派; 一个 Provider 对其权威的 scheme 负责。 */
-class IAssetProvider {
+class PICTOR_CORE_API IAssetProvider {
 public:
     virtual ~IAssetProvider() = default;
 
@@ -52,7 +54,7 @@ public:
 };
 
 /** @brief 本地文件 Provider(file:// 与裸路径)。 */
-class FileProvider final : public IAssetProvider {
+class PICTOR_CORE_API FileProvider final : public IAssetProvider {
 public:
     [[nodiscard]] bool isAuthorityFor(Url const& InUrl) const noexcept override
     {
@@ -63,7 +65,7 @@ public:
 };
 
 /** @brief 同步资产管理器: 加载 + 运行时注册表(Url/GId 双索引)。 */
-class AssetManager {
+class PICTOR_CORE_API AssetManager {
 public:
     AssetManager() = default;
     AssetManager(AssetManager const&) = delete;
@@ -83,6 +85,12 @@ public:
 
     /** @brief 按持久身份查已加载资产。 */
     [[nodiscard]] Asset const* findById(GId const& Id) const noexcept;
+
+    /**
+     * @brief 把已导入(或自构造)的资产登记进运行时注册表(Url/GId 双索引)。
+     * @note 同 Url 已存在时返回既有身份(资产身份稳定: 先到先得), 不覆盖。
+     */
+    Asset registerAsset(Asset InAsset);
 
     [[nodiscard]] size_t size() const noexcept { return Pool_.size(); }
 

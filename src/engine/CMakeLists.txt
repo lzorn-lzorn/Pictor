@@ -16,6 +16,7 @@
 #   * Game(游戏模块)由 ModuleManager 运行时加载(不再链接进本目标).
 
 add_subdirectory(ui)
+add_subdirectory(asset)
 
 add_library(Engine SHARED
     Engine.cpp
@@ -44,11 +45,11 @@ set_target_properties(Engine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 # 注意: WHOLE_ARCHIVE 只用于不与其它归档内容重叠的库(Infra 伞形库/InfraLogger
 # 内含 OBJECT 库对象副本, 整库并入会 LNK2005 重复定义, 不在此列)。
 target_link_libraries(Engine PRIVATE
-    Rhi GenericPlatform EngineUi
+    Rhi GenericPlatform EngineUi EngineAsset
     MirfakCore MirfakRDG MirfakShaders MirfakMaterial MirfakRender MirfakOffline
     InfraDriver InfraModuleLoader Infra)
 
-foreach(_dep IN ITEMS Caelum InfraImage MirfakScene MirfakUI InfraLogger)
+foreach(_dep IN ITEMS Caelum InfraImage MirfakScene MirfakUI InfraLogger EngineAsset)
     target_link_libraries(Engine PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,${_dep}>)
 endforeach()
 target_compile_features(Engine PUBLIC cxx_std_23)

@@ -1,10 +1,11 @@
-# MirfakScene — 场景组件 / 几何体 / 调试绘制 / GPU 网格注册表
+# MirfakScene — 场景组件 / 几何体 / 调试绘制 / GPU 网格注册表 / 资产 IR 桥接
 add_library(MirfakScene STATIC
     Scene.cpp
     Primitives.cpp
     DebugDraw.cpp
     MeshRegistry.cpp
     RenderScene.cpp
+    AssetBridge.cpp
 )
 add_library(mirfak::MirfakScene ALIAS MirfakScene)
 target_include_directories(MirfakScene PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)

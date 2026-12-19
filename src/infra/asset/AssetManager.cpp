@@ -90,4 +90,19 @@ Asset const* AssetManager::findById(GId const& Id) const noexcept
     return It == ById_.end() ? nullptr : Pool_.get(It->second);
 }
 
+Asset AssetManager::registerAsset(Asset InAsset)
+{
+    // 身份稳定: 同 Url 已登记则返回既有资产(调用方继续持有旧身份)。
+    if (auto It = ByUrl_.find(InAsset.url().hash()); It != ByUrl_.end()) {
+        if (Asset const* Existing = Pool_.get(It->second)) {
+            return *Existing;
+        }
+        ByUrl_.erase(It);
+    }
+    SlotHandle const Slot = Pool_.create(InAsset);
+    ByUrl_.emplace(InAsset.url().hash(), Slot);
+    ById_.emplace(InAsset.id(), Slot);
+    return InAsset;
+}
+
 } // namespace infra::asset

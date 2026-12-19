@@ -1,14 +1,20 @@
 // ============================================================================
-// AssetCodec.cpp — 解码器注册表实现 + 内置 Font codec
+// AssetCodec.cpp — 解码器注册表实现 + 内置 codec(Font/Mesh/Scene)
 // ============================================================================
 //
-// 注册表是函数局部静态单例: 首次访问时注册内置 Font codec, 之后只读;
-// 无静态初始化顺序问题。Font 解码 = FontFile.hpp 的格式识别 + 结构校验,
-// 编码 = 原样回吐字体文件字节(封装层不做字体再编码)。
+// 注册表是函数局部静态单例: 首次访问时注册内置 codec, 之后只读; 无静态
+// 初始化顺序问题。内置 codec 的负载类型全部属于 infra 本身:
+//   Font — 原始字体字节 → FontFile(格式识别 + 结构校验, 见 FontFile.hpp)
+//   Mesh — PMS1 MeshData 二进制 ↔ MeshData(见 mesh/MeshData.hpp)
+//   Scene— PSC1 SceneData 二进制 ↔ SceneData(见 scene/SceneData.hpp)
+// 业务模块的 codec(Image/Texture/UiDesc…)由各模块经 registerCodec 显式注册,
+// 见 infra/image/AssetBinding.hpp 与 caelum/AssetBinding.hpp。
 
 #include <infra/asset/AssetCodec.hpp>
 
 #include <infra/asset/FontFile.hpp>
+#include <infra/asset/mesh/MeshData.hpp>
+#include <infra/asset/scene/SceneData.hpp>
 
 #include <utility>
 
@@ -47,6 +53,52 @@ public:
     }
 };
 
+/** @brief 内置 Mesh 解码器: 负载 = PMS1 二进制 → MeshData。 */
+class MeshAssetCodec final : public IAssetCodec {
+public:
+    std::expected<infra::Any, std::string> decode(Asset const& InAsset) override
+    {
+        auto Mesh = MeshData::deserialize(InAsset.bytes());
+        if (!Mesh) {
+            return std::unexpected(std::move(Mesh.error()));
+        }
+        return infra::Any(std::in_place_type_t<MeshData>(), std::move(*Mesh));
+    }
+
+    std::expected<std::vector<std::byte>, std::string>
+    encode(infra::Any const& Native) override
+    {
+        MeshData const* Mesh = Native.castPtr<MeshData>();
+        if (!Mesh) {
+            return std::unexpected("mesh encode: native object is not a MeshData");
+        }
+        return Mesh->serialize();
+    }
+};
+
+/** @brief 内置 Scene 解码器: 负载 = PSC1 二进制 → SceneData。 */
+class SceneAssetCodec final : public IAssetCodec {
+public:
+    std::expected<infra::Any, std::string> decode(Asset const& InAsset) override
+    {
+        auto Scene = SceneData::deserialize(InAsset.bytes());
+        if (!Scene) {
+            return std::unexpected(std::move(Scene.error()));
+        }
+        return infra::Any(std::in_place_type_t<SceneData>(), std::move(*Scene));
+    }
+
+    std::expected<std::vector<std::byte>, std::string>
+    encode(infra::Any const& Native) override
+    {
+        SceneData const* Scene = Native.castPtr<SceneData>();
+        if (!Scene) {
+            return std::unexpected("scene encode: native object is not a SceneData");
+        }
+        return Scene->serialize();
+    }
+};
+
 } // namespace
 
 AssetCodecRegistry& AssetCodecRegistry::instance() noexcept
@@ -54,6 +106,8 @@ AssetCodecRegistry& AssetCodecRegistry::instance() noexcept
     static AssetCodecRegistry Registry;   // 私有默认构造: 成员函数可访问
     static bool const BuiltinRegistered = [&] {
         Registry.registerCodec(EAssetType::Font, std::make_unique<FontAssetCodec>());
+        Registry.registerCodec(EAssetType::Mesh, std::make_unique<MeshAssetCodec>());
+        Registry.registerCodec(EAssetType::Scene, std::make_unique<SceneAssetCodec>());
         return true;
     }();
     (void)BuiltinRegistered;

@@ -78,12 +78,19 @@ bool GId::parse(std::string_view Text, GId &OutGuid) {
         return false;
     }
 
-    // 允许两种形态: 36 字符(8-4-4-4-12, 连字符位于 8/13/18/23)与 32 字符
-    // (无连字符). 其余长度/布局直接拒绝.
+    // 允许三种形态:
+    //   * 32 字符带连字符(toString 输出: 8-4-4-4-8, 连字符位于 8/13/18/23);
+    //   * 36 字符带连字符(外部完整 GUID: 8-4-4-4-12, 尾部 4 位十六进制仅校验
+    //     不存储, 对应 Data4[4..7]);
+    //   * 32 字符无连字符(紧凑 8-8-8-8 形态).
+    // 其余长度/布局直接拒绝。
     bool Canonical = false;
-    if (Body.size() == 36) {
+    if (Body.size() == 32 || Body.size() == 36) {
         Canonical = Body[8] == '-' && Body[13] == '-' && Body[18] == '-' && Body[23] == '-';
-    } else if (Body.size() != 32) {
+        if (!Canonical && Body.size() != 32) {
+            return false;   // 36 字符必须带标准连字符布局
+        }
+    } else {
         return false;
     }
 
@@ -107,15 +114,22 @@ bool GId::parse(std::string_view Text, GId &OutGuid) {
 
     GId Parsed;
     if (Canonical) {
-        // A[0,8) B[9,13) C[14,18) T0[19,23) T1[24,32) T2[33,36)
+        // 公共段: A[0,8) B[9,13) C[14,18) T0[19,23); 末段 8 字符 [24,32)
+        // 为 toString 布局(高 4 位 hex 恒 0, 低 4 位 = D 低 16 位);
+        // 36 字符形态额外带 T2[32,36)(Data4[4..7], 仅校验不存储).
         const auto PA = ParseHex(Body.substr(0, 8));
         const auto PB = ParseHex(Body.substr(9, 4));
         const auto PC = ParseHex(Body.substr(14, 4));
         const auto T0 = ParseHex(Body.substr(19, 4));
         const auto T1 = ParseHex(Body.substr(24, 8));
-        const auto T2 = ParseHex(Body.substr(33, 4));   // Data4[4..7]: 仅校验, 不存储
-        if (!PA || !PB || !PC || !T0 || !T1 || !T2) {
+        if (!PA || !PB || !PC || !T0 || !T1) {
             return false;
+        }
+        if (Body.size() == 36) {
+            const auto T2 = ParseHex(Body.substr(32, 4));   // 仅校验
+            if (!T2) {
+                return false;
+            }
         }
         Parsed.A = *PA;
         Parsed.B = *PB;

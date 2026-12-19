@@ -20,6 +20,7 @@
 //
 // [线程契约] 冷路径, 任意线程可读(纯函数 + 值返回)。
 
+#include <infra/common/Export.hpp>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -50,7 +51,7 @@ struct FontFile {
  * @brief 从内存做字体格式识别 + 结构校验(失败返回诊断信息)。
  * @note 成功的 FontFile::Bytes 与入参逐字节一致(无变换、无拷贝裁剪之外的处理)。
  */
-[[nodiscard]] std::expected<FontFile, std::string>
+[[nodiscard]] PICTOR_CORE_API std::expected<FontFile, std::string>
 loadFontFromMemory(std::span<uint8_t const> Bytes) noexcept;
 
 /** @brief 格式名的诊断文本("ttf"/"otf"/"ttc"/"woff"/"woff2"/"unknown")。 */

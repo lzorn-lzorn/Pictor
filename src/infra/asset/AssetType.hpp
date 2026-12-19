@@ -10,6 +10,7 @@
 // EAssetState 是生命周期状态(状态机见 Asset.hpp)。
 // EAssetFlags 是 PAS1 封装头的标志位(二进制格式见 Asset.hpp)。
 
+#include <infra/common/Export.hpp>
 #include <cstdint>
 #include <string_view>
 
@@ -17,17 +18,19 @@ namespace infra::asset {
 
 enum class EAssetType : uint32_t {
     Unknown = 0,   // 未指定/无法推断: 退化为纯字节容器
-    Scene,         // 场景描述(mirfak::scene::Scene 组件集合)
+    Scene,         // 场景描述(负载 = PSC1 SceneData 二进制, 或场景序列化文本)
     Object,        // 场景对象模板 / prefab
     Light,         // 光源描述
-    Mesh,          // 网格几何
+    Mesh,          // 网格几何(负载 = PMS1 MeshData 二进制)
     Material,      // 材质
     Camera,        // 相机
     Image,         // 图片(负载 = PNG/JPEG 等原始编码字节, 解码走 infra::image)
-    UiDesc,        // UI 描述(caelum widget 树)
+    Texture,       // 纹理(v1 解码与 Image 相同: RGBA8; mip/压缩为后续管线步骤)
+    UiDesc,        // UI 描述(caelum widget 树; 负载 = "pictor.ui/1" JSON 文本)
     Font,          // 字体(负载 = TTF/OTF/TTC/WOFF/WOFF2 原始字节, 见 FontFile.hpp)
     Audio,         // 音频
     Shader,        // 着色器
+    Script,        // 脚本源码(类型空间保留; 导入方案见 intermediate/asset-pipeline)
     CustomBase = 0x8000'0000,   // 自定义类别起点(此后值域开放)
 };
 
@@ -48,6 +51,6 @@ enum EAssetFlags : uint16_t {
 };
 
 /** @brief 类别名的诊断文本(日志/错误消息用; 未知取值返回 "unknown")。 */
-[[nodiscard]] std::string_view assetTypeName(EAssetType Type) noexcept;
+[[nodiscard]] PICTOR_CORE_API std::string_view assetTypeName(EAssetType Type) noexcept;
 
 } // namespace infra::asset

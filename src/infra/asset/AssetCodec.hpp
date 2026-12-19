@@ -1,4 +1,6 @@
 #pragma once
+
+#include <infra/common/Export.hpp>
 // ============================================================================
 // AssetCodec.hpp — 资产解码器注册表(infra/asset 模块)
 // ============================================================================
@@ -38,7 +40,7 @@
 
 namespace infra::asset {
 
-class IAssetCodec {
+class PICTOR_CORE_API IAssetCodec {
 public:
     virtual ~IAssetCodec() = default;
 
@@ -50,7 +52,7 @@ public:
     encode(infra::Any const& Native) = 0;
 };
 
-class AssetCodecRegistry {
+class PICTOR_CORE_API AssetCodecRegistry {
 public:
     /** @brief 单例; 首次调用时注册内置 codec(Font)。 */
     static AssetCodecRegistry& instance() noexcept;
