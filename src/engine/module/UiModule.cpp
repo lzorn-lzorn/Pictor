@@ -124,10 +124,17 @@ void setupDefaultFonts(caelum::ui::FontService& Fonts)
     //    字体为空, 文本控件降级为近似度量(headless 不崩溃).
     if (Fonts.defaultFont().Value == 0)
     {
+#if defined(_WIN32)
+        for (char const* Path : { "C:/Windows/Fonts/msyh.ttc",
+                                  "C:/Windows/Fonts/simhei.ttf",
+                                  "C:/Windows/Fonts/simsun.ttc",
+                                  "C:/Windows/Fonts/segoeui.ttf" })
+#else
         for (char const* Path : { "/System/Library/Fonts/STHeiti Light.ttc",
                                   "/System/Library/Fonts/Hiragino Sans GB.ttc",
                                   "/System/Library/Fonts/PingFang.ttc",
                                   "/System/Library/Fonts/Helvetica.ttc" })
+#endif
         {
             caelum::ui::FontHandle const Handle = LoadOrSkip(Path);
             if (Handle.Value)

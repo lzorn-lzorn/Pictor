@@ -72,7 +72,7 @@ void* TrackedAlignedAllocate(size_t Size, size_t Alignment)
 void TrackedAlignedFree(void* P) noexcept
 {
 #if defined(_WIN32)
-    TrackedAlignedFree(P);
+    _aligned_free(P);
 #else
     std::free(P);
 #endif

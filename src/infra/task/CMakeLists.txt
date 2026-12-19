@@ -19,6 +19,39 @@ add_library(InfraTask OBJECT
 )
 
 if(MSVC)
+    # ml64 解析兜底: 正常流程(MSVC + vcvars / CLion)下 CMake 会从 PATH 把
+    # CMAKE_ASM_MASM_COMPILER 解析为绝对路径; 但 clang-cl 工具链或未加载
+    # vcvars 的环境里它只是裸名 "ml64", 构建期 CreateProcess 直接失败。
+    # 这里提前解析: PATH 找不到时用 vswhere 定位 VS 安装目录里的 ml64.exe;
+    # 已解析为绝对路径的情况(MSVC 主流程)完全不受影响。
+    if(NOT CMAKE_ASM_MASM_COMPILER OR NOT IS_ABSOLUTE "${CMAKE_ASM_MASM_COMPILER}")
+        find_program(_PICTOR_ML64 NAMES ml64 ml64.exe)
+        if(_PICTOR_ML64)
+            set(CMAKE_ASM_MASM_COMPILER "${_PICTOR_ML64}" CACHE FILEPATH "MASM assembler" FORCE)
+        elseif(WIN32)
+            find_program(_PICTOR_VSWHERE NAMES vswhere
+                HINTS "$ENV{ProgramFiles\(x86\)}/Microsoft Visual Studio/Installer"
+                      "$ENV{ProgramFiles}/Microsoft Visual Studio/Installer")
+            if(_PICTOR_VSWHERE)
+                execute_process(COMMAND "${_PICTOR_VSWHERE}" -latest -property installationPath
+                    OUTPUT_VARIABLE _PICTOR_VS_ROOT
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET)
+                if(_PICTOR_VS_ROOT)
+                    file(GLOB _PICTOR_ML64_CANDIDATES "${_PICTOR_VS_ROOT}/VC/Tools/MSVC/*/bin/Hostx64/x64/ml64.exe")
+                    if(_PICTOR_ML64_CANDIDATES)
+                        list(GET _PICTOR_ML64_CANDIDATES 0 _PICTOR_ML64)
+                        set(CMAKE_ASM_MASM_COMPILER "${_PICTOR_ML64}" CACHE FILEPATH "MASM assembler" FORCE)
+                    endif()
+                endif()
+            endif()
+        endif()
+        if(NOT CMAKE_ASM_MASM_COMPILER OR NOT IS_ABSOLUTE "${CMAKE_ASM_MASM_COMPILER}")
+            message(FATAL_ERROR
+                "InfraTask: 找不到 MASM 汇编器 ml64.exe。请在 \"Developer Command Prompt\" "
+                "(vcvars64) 中重新配置, 或通过 -DCMAKE_ASM_MASM_COMPILER=<path-to-ml64.exe> 指定。")
+        endif()
+    endif()
     enable_language(ASM_MASM)
     set(BOOST_CONTEXT_MASM_SOURCES
         vendor/context/src/asm/make_x86_64_ms_pe_masm.asm

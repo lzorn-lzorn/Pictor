@@ -13,10 +13,20 @@
 #include <infra/serde/SerdeJsonEngine.hpp>
 
 #include <cmath>
+#include <filesystem>
 #include <string>
 
 namespace caelum::test {
 namespace {
+
+// 游戏资产路径: 以本 TU 源路径(__FILE__)为锚推导仓库内资产位置, 与检出
+// 目录/平台无关(此前硬编码 macOS 绝对路径, Windows/CI 检出必失败).
+[[nodiscard]] std::string gameUiAssetPath()
+{
+    std::filesystem::path const Source(__FILE__);   // src/caelum/tests/UiLoaderTests.cpp
+    return (Source.parent_path() / ".." / ".." / "game" / "ui" / "MainMenu.ui.json")
+        .lexically_normal().string();
+}
 
 // 最大格式模板(与对外 JSON 模板同构; 覆盖全部控件/字段/插槽).
 constexpr std::string_view MaximalUiJson = R"({
@@ -236,7 +246,7 @@ CAELUM_TEST(ImageWidgetMeasuresAndPaints)
 // 绝对路径(测试随仓库运行, 顺带守护 JSON 资产与 schema 同步).
 CAELUM_TEST(GameUiAssetLoadsCleanly)
 {
-    auto Loaded = UiLoader::loadFile("/Users/lzorn/Code/Cpp/Pictor/src/game/ui/MainMenu.ui.json");
+    auto Loaded = UiLoader::loadFile(gameUiAssetPath());
     CAELUM_CHECK(Loaded.has_value());
     if (!Loaded) {
         return;
@@ -256,7 +266,7 @@ CAELUM_TEST(GameUiAssetLoadsCleanly)
 // 裁剪退化零面积 → 全部片元被 discard). 见 UiLoader.cpp buildNode 注释.
 CAELUM_TEST(LoaderAppliesSlotFieldsAfterAttach)
 {
-    auto Loaded = UiLoader::loadFile("/Users/lzorn/Code/Cpp/Pictor/src/game/ui/MainMenu.ui.json");
+    auto Loaded = UiLoader::loadFile(gameUiAssetPath());
     CAELUM_CHECK(Loaded.has_value());
     if (!Loaded) {
         return;
@@ -303,7 +313,7 @@ CAELUM_TEST(LoaderAppliesSlotFieldsAfterAttach)
 // 旧行为: 带子级的控件(按钮 + 文本子)从第 2 帧起自身绘制(背景)从缓存重发射中消失.
 CAELUM_TEST(CachedPaintSurvivesChildRepaint)
 {
-    auto Loaded = UiLoader::loadFile("/Users/lzorn/Code/Cpp/Pictor/src/game/ui/MainMenu.ui.json");
+    auto Loaded = UiLoader::loadFile(gameUiAssetPath());
     CAELUM_CHECK(Loaded.has_value());
     if (!Loaded) {
         return;

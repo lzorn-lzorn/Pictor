@@ -51,11 +51,14 @@ add_library(PlatformFont STATIC
 )
 
 # 系统字体提供者: 字体发现与窗口后端解耦, 按平台选择实现
-#   Apple   — CoreText(纯 C API, 无窗口依赖, headless 可用)
-#   其余    — Null 占位(能力 false; DirectWrite/fontconfig 提供者待补)
+#   Apple     — CoreText(纯 C API, 无窗口依赖, headless 可用)
+#   Windows   — 注册表枚举(无 DirectWrite 依赖; %WINDIR%\Fonts 路径解析)
+#   其余      — Null 占位(能力 false; fontconfig 提供者待补)
 if(APPLE)
     target_sources(PlatformFont PRIVATE font/CoreTextFontProvider.cpp)
     target_link_libraries(PlatformFont PUBLIC "-framework CoreText" "-framework CoreFoundation")
+elseif(WIN32)
+    target_sources(PlatformFont PRIVATE font/WindowsFontProvider.cpp)
 endif()
 
 target_include_directories(PlatformFont PUBLIC . ../..)

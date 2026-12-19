@@ -83,22 +83,18 @@ void VulkanTransientHeap::releaseSuballocation(DeviceSizeType Offset, DeviceSize
     Range R{ Offset, Offset + Size };
     auto It = std::lower_bound(FreeRanges.begin(), FreeRanges.end(), R,
                                [](const Range &A, const Range &B) { return A.Begin < B.Begin; });
-    It = FreeRanges.insert(It, R);
-    if (It != FreeRanges.begin()) {
-        auto Prev = It - 1;
-        if (Prev->End == It->Begin) {
-            It->Begin = Prev->Begin;
-            FreeRanges.erase(Prev);
-            It = std::lower_bound(FreeRanges.begin(), FreeRanges.end(), *It,
-                                  [](const Range &A, const Range &B) { return A.Begin < B.Begin; });
-        }
+    // 与 VulkanMemoryBlock::free 同一缺陷: erase 后解引用失效迭代器.
+    // 用下标追踪位置, 每次修改后重新定位.
+    size_t Index = static_cast<size_t>(It - FreeRanges.begin());
+    FreeRanges.insert(FreeRanges.begin() + static_cast<std::ptrdiff_t>(Index), R);
+    if (Index > 0 && FreeRanges[Index - 1].End == FreeRanges[Index].Begin) {
+        FreeRanges[Index].Begin = FreeRanges[Index - 1].Begin;
+        FreeRanges.erase(FreeRanges.begin() + static_cast<std::ptrdiff_t>(Index - 1));
+        --Index;
     }
-    if (It + 1 != FreeRanges.end()) {
-        auto Next = It + 1;
-        if (It->End == Next->Begin) {
-            It->End = Next->End;
-            FreeRanges.erase(Next);
-        }
+    if (Index + 1 < FreeRanges.size() && FreeRanges[Index].End == FreeRanges[Index + 1].Begin) {
+        FreeRanges[Index].End = FreeRanges[Index + 1].End;
+        FreeRanges.erase(FreeRanges.begin() + static_cast<std::ptrdiff_t>(Index + 1));
     }
 }
 

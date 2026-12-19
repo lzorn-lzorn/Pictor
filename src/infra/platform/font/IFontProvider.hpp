@@ -3,8 +3,9 @@
 // 字体发现与窗口后端解耦: 窗口后端(SDL3 / 未来的 Win32 / Cocoa)只负责
 // "宿主"一个 NativeFontProvider 并把字体原语委托给它. 各平台实现:
 //   * CoreTextFontProvider   — macOS/iOS(CoreText, 纯 C API)
+//   * WindowsFontProvider    — Windows(注册表枚举 + 家族匹配/回退链)
 //   * NullFontProvider       — 无字体能力平台的占位(枚举为空、全不支持)
-//   * (待实现) DirectWriteFontProvider / FontconfigFontProvider
+//   * (待实现) FontconfigFontProvider
 //
 // 本头为内部契约(后端作者使用), 引擎业务代码只面对 IFontManager.
 
@@ -57,7 +58,8 @@ public:
 };
 
 /**
- * @brief 创建当前平台的字体提供者(Apple=CoreText, 其余=Null 占位).
+ * @brief 创建当前平台的字体提供者(Apple=CoreText, Windows=注册表枚举,
+ *        其余=Null 占位).
  * @return 提供者实例; 由窗口后端持有并委托.
  */
 [[nodiscard]] std::unique_ptr<IFontProvider> createNativeFontProvider();

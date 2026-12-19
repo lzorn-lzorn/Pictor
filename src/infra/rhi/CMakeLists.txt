@@ -12,19 +12,29 @@
 include(FetchContent)
 
 # ---------------------------------------------------------------------------
-# Vulkan — headers (vulkan.h / vulkan.hpp / vulkan_raii.hpp), pinned tag.
+# Vulkan — headers (vulkan.h / vulkan.hpp / vulkan_raii.hpp).
 #
-# No Vulkan SDK is required: vk::raii loads the runtime loader (vulkan-1.dll,
-# shipped by the GPU driver) dynamically, so we only need the headers here.
+# 解析顺序:
+#   1. 系统已安装 Vulkan SDK(VULKAN_SDK 环境变量 / find_package)时直接复用
+#      其头文件 —— 离线可配置, 免联网拉取;
+#   2. 否则 FetchContent 拉取 KhronosGroup/Vulkan-Headers(锁定 tag, 首次
+#      配置需联网, 之后缓存).
+#
+# 无需 SDK 亦可构建: vk::raii 动态加载运行时 loader(vulkan-1.dll, 随显卡
+# 驱动分发), 构建期只需头文件.
 # ---------------------------------------------------------------------------
-set(VULKAN_HEADERS_TAG "vulkan-sdk-1.4.350.0")
+find_package(Vulkan QUIET)
 
-FetchContent_Declare(Vulkan-Headers
-    GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
-    GIT_TAG        ${VULKAN_HEADERS_TAG}
-    GIT_SHALLOW    TRUE
-)
-FetchContent_MakeAvailable(Vulkan-Headers)
+if(NOT TARGET Vulkan::Headers)
+    set(VULKAN_HEADERS_TAG "vulkan-sdk-1.4.350.0")
+
+    FetchContent_Declare(Vulkan-Headers
+        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+        GIT_TAG        ${VULKAN_HEADERS_TAG}
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(Vulkan-Headers)
+endif()
 
 # ---------------------------------------------------------------------------
 # DXC (DirectX Shader Compiler) — compiles HLSL to SPIR-V.
@@ -33,7 +43,8 @@ FetchContent_MakeAvailable(Vulkan-Headers)
 #   1. -DDXC_EXECUTABLE=/path/to/dxc (explicit override).
 #   2. On non-Windows hosts a native `dxc` already on PATH (e.g. installed via
 #      Homebrew); the Windows .exe below cannot run under macOS/Linux.
-#   3. On Windows a pinned prebuilt package (dxc.exe + dxcompiler.dll) is
+#   3. Installed Vulkan SDK (VULKAN_SDK/Bin/dxc) — offline, no download.
+#   4. On Windows a pinned prebuilt package (dxc.exe + dxcompiler.dll) is
 #      downloaded and extracted once at configure time; the hash pins the exact
 #      artifact.
 # ---------------------------------------------------------------------------
@@ -47,7 +58,15 @@ if(NOT DXC_EXECUTABLE AND NOT WIN32)
             "(`brew install directx-shader-compiler`) or pass "
             "-DDXC_EXECUTABLE=/path/to/dxc.")
     endif()
-    set(DXC_EXECUTABLE "${_PICTOR_DXC}")
+    # 写入缓存供上层模块(mirfak 经 MirfakShaders.cmake)复用: 普通 set 只在本
+    # 目录作用域生效, 缓存为空会让 mirfak 在 Windows 上误判为"未提供 DXC"。
+    set(DXC_EXECUTABLE "${_PICTOR_DXC}" CACHE FILEPATH "Path to dxc (empty = auto-detect/download)" FORCE)
+endif()
+
+# 已安装 Vulkan SDK → 复用其 DXC(离线可配置, 免 30MB 下载; 版本以 SDK 为准)
+if(NOT DXC_EXECUTABLE AND DEFINED ENV{VULKAN_SDK} AND EXISTS "$ENV{VULKAN_SDK}/Bin/dxc${CMAKE_EXECUTABLE_SUFFIX}")
+    set(DXC_EXECUTABLE "$ENV{VULKAN_SDK}/Bin/dxc${CMAKE_EXECUTABLE_SUFFIX}"
+        CACHE FILEPATH "Path to dxc (empty = auto-detect/download)" FORCE)
 endif()
 
 if(NOT DXC_EXECUTABLE)
@@ -82,6 +101,11 @@ if(NOT DXC_EXECUTABLE)
         endif()
         list(GET DXC_EXE_CANDIDATES 0 DXC_EXECUTABLE)
     endif()
+
+    # 解析结果写入 CMake 缓存: mirfak 的着色器配置(src/mirfak/shaders)在兄弟
+    # 目录作用域读取 DXC_EXECUTABLE, 普通变量不会跨 add_subdirectory 传播,
+    # 不写缓存会导致 Windows 上重复解析失败(见 cmake/MirfakShaders.cmake)。
+    set(DXC_EXECUTABLE "${DXC_EXECUTABLE}" CACHE FILEPATH "Path to dxc (empty = auto-detect/download)" FORCE)
 endif()
 
 # ---------------------------------------------------------------------------

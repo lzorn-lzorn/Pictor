@@ -360,6 +360,13 @@ std::optional<RhiSystem::FrameSlot> RhiSystem::beginFrame() {
         return std::nullopt;   // 列表尚未归还(防御; 保持槽位原状, 下轮重试)
     }
 
+    // ②b 上一帧完成后把命令列表复位回 Initial: 提交完成后的缓冲处于未定义
+    //    状态, 直接 vkBeginCommandBuffer 违反 VUID-vkBeginCommandBuffer-
+    //    commandBuffer-00049(校验层报错; 驱动行为未定义 —— 曾导致槽位首次
+    //    复用帧(第 3 帧)静默崩溃/挂起, 无任何异常可捕获). reset() 经
+    //    Pool.reset()(vkResetCommandPool, 每列表独立池)把缓冲复位.
+    Slot.List->reset();
+
     // ③ 请求 RhiThread 执行 acquire(与 present 同线程, 满足 MoltenVK 的
     //    交换链线程亲和约束; 主线程只等待结果, 不直接触碰交换链)
     SubmitThread.enqueueAcquire(Index, Slot.ImageAvailable);

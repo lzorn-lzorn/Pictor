@@ -13,6 +13,9 @@
 #include <caelum/DrawList.hpp>
 #include <caelum/CanvasPanel.hpp>
 
+#include <memory>
+#include <vector>
+
 namespace caelum::ui {
 
 class UiRoot : public CanvasPanel   // CanvasPanel 定义于 widgets/CanvasPanel.hpp
@@ -68,6 +71,10 @@ private:
     // 保证 UiRoot 析构清空子树(基类成员后析构)时路由层仍存活(§5.2).
     Dispatcher Dispatcher;
     UIDrawList DrawList;
+    // 延迟销毁换出缓冲(§15.1 零分配): 跨事件复用以避免每次 flush 构造
+    // vector —— MSVC Debug STL 的 vector 构造即分配 16B 迭代器代理,
+    // 每指针事件一分配会打破"稳态零分配"硬指标.
+    std::vector<std::unique_ptr<Widget>> DestroyBatch;
     IUIRenderer* Renderer{nullptr};
     float DpiScale{1.0f};
     uint64_t FrameId{0};

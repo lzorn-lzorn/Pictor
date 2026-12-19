@@ -72,8 +72,8 @@ public:
         // 刘海/系统栏避让区, 桌面端等价于窗口区域(折算出的 insets 为零).
         Capabilities.SafeAreaInsets = true;
         // 字体发现与窗口后端解耦: 能力由平台字体提供者决定
-        // (macOS=CoreText; 其余平台暂为 Null 占位, 待 DirectWrite/fontconfig
-        // 提供者落地后补齐).
+        // (macOS=CoreText; Windows=注册表枚举; 其余平台为 Null 占位,
+        // 待 fontconfig 提供者落地后补齐).
         FontProvider = createNativeFontProvider();
         FontProviderCapabilities const FontCaps = FontProvider->capabilities();
         Capabilities.FontEnumeration   = FontCaps.Enumeration;

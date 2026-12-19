@@ -18,9 +18,11 @@
 //
 // 时间戳(v1 简化): 可选 RQueryPool(Count = 2 × MaxFramesInFlight, 每槽位
 // 帧首/帧尾各写一次)。槽位 fence 退休保证上一轮同槽位结果已就绪, 下一轮
-// 录制前 tryGetResults(Wait=false), 失败保持旧值; 设备不支持(池创建失败 /
-// TimestampValidBits=0)时 lastGpuFrameTimeNs 恒 nullopt。性能里程碑将升级
-// 为 copyQueryResults 到缓冲的异步读回。
+// 录制前 tryGetResults(Wait=false), 失败保持旧值; 槽位首轮跳过读回(查询
+// 未初始化, 直接 getResults 违反 VUID-vkGetQueryPoolResults-None-09401),
+// 只复位并写入。设备不支持(池创建失败 / TimestampValidBits=0)时
+// lastGpuFrameTimeNs 恒 nullopt。性能里程碑将升级为 copyQueryResults
+// 到缓冲的异步读回。
 //
 // 注意 submitFrame 语义: 列表所有权随槽位流转, 录制完即提交; 不要持留 CommandList
 // 引用 —— 本实现所有命令列表使用均在 submitFrame 之前完成。
@@ -60,6 +62,9 @@ struct RenderService::Impl
     bool                             TimestampsSupported{false};
     double                           TimestampPeriodNs{0.0};   // 每 tick 纳秒数
     std::optional<double>            LastGpuFrameTimeNs;
+    // 位 i: 槽位 i 已录制过至少一轮时间戳 —— 首轮 getResults 会读到
+    // 未初始化的查询(VUID-vkGetQueryPoolResults-None-09401), 须跳过.
+    uint64_t                         TimestampInitializedMask{0};
 };
 
 RenderService::RenderService()
@@ -211,14 +216,19 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
         // ---- 时间戳(可选; v1 简化路径) ----
         uint32_t const QueryBase = Slot->Index * 2;   // 每槽位帧首/帧尾两个索引
         if (Impl->TimestampsSupported && Impl->TimestampPool) {
-            // 同槽位上一轮(经 fence 保证已完成的帧)的结果异步读取。
-            std::array<uint64_t, 2> Values{};
-            if (Impl->TimestampPool->getResults(QueryBase, 2, Values, false)) {
-                double const Elapsed = static_cast<double>(Values[1] - Values[0]) * Impl->TimestampPeriodNs;
-                Impl->LastGpuFrameTimeNs = Elapsed;
+            // 槽位首轮跳过读回(查询从未写入, getResults 违反 Vulkan 校验),
+            // 只复位并写入; 之后每轮经 fence 保证上一轮同槽位结果已就绪.
+            if (Impl->TimestampInitializedMask & (uint64_t{1} << Slot->Index)) {
+                // 同槽位上一轮(经 fence 保证已完成的帧)的结果异步读取。
+                std::array<uint64_t, 2> Values{};
+                if (Impl->TimestampPool->getResults(QueryBase, 2, Values, false)) {
+                    double const Elapsed = static_cast<double>(Values[1] - Values[0]) * Impl->TimestampPeriodNs;
+                    Impl->LastGpuFrameTimeNs = Elapsed;
+                }
             }
             CommandList->resetQueries(Impl->TimestampPool, QueryBase, 2);
             CommandList->writeTimestamp(Impl->TimestampPool, QueryBase);   // 帧首
+            Impl->TimestampInitializedMask |= (uint64_t{1} << Slot->Index);
         }
 
         Impl->Executor->execute(Plan, *CommandList, Ctx);

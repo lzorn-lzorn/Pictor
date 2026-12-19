@@ -42,8 +42,14 @@ bool Near(float L, float R)
             return Match.Font.SourcePath;
         }
     }
+#if defined(_WIN32)
+    for (char const* Path : { "C:/Windows/Fonts/segoeui.ttf",
+                              "C:/Windows/Fonts/arial.ttf",
+                              "C:/Windows/Fonts/msyh.ttc" })
+#else
     for (char const* Path : { "/System/Library/Fonts/Helvetica.ttc",
                               "/System/Library/Fonts/STHeiti Light.ttc" })
+#endif
     {
         if (std::filesystem::exists(Path))
         {

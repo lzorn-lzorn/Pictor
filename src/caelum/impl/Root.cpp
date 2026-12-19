@@ -27,6 +27,15 @@ UiRoot::~UiRoot()
 
 void UiRoot::setLogicalSize(Size LogicalSize)
 {
+    // 尺寸未变不重复排版: setBounds 会无条件 invalidate(IVisual), 而引擎
+    // 每帧都会以交换链尺寸调用本函数 —— 不早退会导致每帧全树重排,
+    // 重排路径下裁剪/分段缓存失效(其 clip 塌缩), 画面只剩部分元素.
+    Rect const Current = bounds();
+    if (Current.X == 0.0f && Current.Y == 0.0f &&
+        Current.W == LogicalSize.x() && Current.H == LogicalSize.y())
+    {
+        return;
+    }
     setBounds({0, 0, LogicalSize.x(), LogicalSize.y()});
 }
 
@@ -70,9 +79,10 @@ void UiRoot::flushPendingDestroy()
     if (auto const& Queue = destroyQueue())
     {
         // 换出批次后析构: 析构链不触碰正在派发的状态(此时已不在派发中).
-        std::vector<std::unique_ptr<Widget>> Batch;
-        Batch.swap(Queue->Pending);
-        Batch.clear();
+        // 缓冲为成员复用(§15.1): 每事件构造局部 vector 在 Debug STL 下
+        // 会分配迭代器代理, 打破指针移动零分配指标.
+        DestroyBatch.swap(Queue->Pending);
+        DestroyBatch.clear();
     }
 }
 

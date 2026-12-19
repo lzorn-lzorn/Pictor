@@ -90,9 +90,11 @@ std::optional<DeviceSizeType> VulkanMemoryBlock::trySuballocate(DeviceSizeType R
     } else if (R.End == End) {
         R.End = BestOffset;
     } else {
-        // 分裂
-        FreeRanges.insert(FreeRanges.begin() + static_cast<std::ptrdiff_t>(BestIndex), { R.Begin, BestOffset });
-        FreeRanges[BestIndex + 1] = { End, R.End };
+        // 分裂: 先保存旧区间(insert 可能重分配, R 引用随即失效).
+        const Range Tail{ End, R.End };
+        const DeviceSizeType OldBegin = R.Begin;
+        FreeRanges.insert(FreeRanges.begin() + static_cast<std::ptrdiff_t>(BestIndex), { OldBegin, BestOffset });
+        FreeRanges[BestIndex + 1] = Tail;
     }
     return BestOffset;
 }
@@ -106,23 +108,21 @@ void VulkanMemoryBlock::free(DeviceSizeType Offset, DeviceSizeType Size) {
     // 插入保持有序
     auto It = std::lower_bound(FreeRanges.begin(), FreeRanges.end(), R,
                                [](const Range &A, const Range &B) { return A.Begin < B.Begin; });
-    It = FreeRanges.insert(It, R);
-    // 与前驱/后继合并
-    if (It != FreeRanges.begin()) {
-        auto Prev = It - 1;
-        if (Prev->End == It->Begin) {
-            It->Begin = Prev->Begin;
-            FreeRanges.erase(Prev);
-            It = std::lower_bound(FreeRanges.begin(), FreeRanges.end(), *It,
-                                  [](const Range &A, const Range &B) { return A.Begin < B.Begin; });
-        }
+    // 用下标而非迭代器追踪插入位置: erase/insert 会使迭代器失效, 原实现
+    // erase(Prev) 后用 *It 解引用失效迭代器(MSVC Debug 断言 invalidated
+    // vector iterator), 且在合并时越界. 下标在每次修改后重新换算.
+    size_t Index = static_cast<size_t>(It - FreeRanges.begin());
+    FreeRanges.insert(FreeRanges.begin() + static_cast<std::ptrdiff_t>(Index), R);
+    // 与前驱合并
+    if (Index > 0 && FreeRanges[Index - 1].End == FreeRanges[Index].Begin) {
+        FreeRanges[Index].Begin = FreeRanges[Index - 1].Begin;
+        FreeRanges.erase(FreeRanges.begin() + static_cast<std::ptrdiff_t>(Index - 1));
+        --Index;
     }
-    if (It + 1 != FreeRanges.end()) {
-        auto Next = It + 1;
-        if (It->End == Next->Begin) {
-            It->End = Next->End;
-            FreeRanges.erase(Next);
-        }
+    // 与后继合并
+    if (Index + 1 < FreeRanges.size() && FreeRanges[Index].End == FreeRanges[Index + 1].Begin) {
+        FreeRanges[Index].End = FreeRanges[Index + 1].End;
+        FreeRanges.erase(FreeRanges.begin() + static_cast<std::ptrdiff_t>(Index + 1));
     }
 }
 
