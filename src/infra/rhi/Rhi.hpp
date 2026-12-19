@@ -2151,6 +2151,8 @@ class IRHI {
 public:
     virtual ~IRHI() = default;
 
+    // 窗口模式传原生句柄(HWND/X11/Wayland/ANativeWindow); 传 nullptr 为
+    // headless(离线渲染): 后端跳过表面创建, 设备不可创建交换链.
     virtual void               initialize(const void* NativeWindowHandle) = 0; // HWND/X11/Wayland/ANativeWindow
     [[nodiscard]] virtual bool isInitialized() const noexcept = 0;
 

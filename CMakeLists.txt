@@ -31,22 +31,26 @@ add_subdirectory(src/game)
 add_subdirectory(src/caelum)
 
 # ---------------------------------------------------------------------------
+# Mirfak — 引擎级渲染框架(独立模块, 仅依赖 infra; 帧图/材质/场景/UI/离线).
+# ---------------------------------------------------------------------------
+add_subdirectory(src/mirfak)
+
+# ---------------------------------------------------------------------------
 # Tests — 默认关闭(只构建引擎); -DPICTOR_BUILD_TESTS=ON 时构建 InfraTests.
 # ---------------------------------------------------------------------------
 option(PICTOR_BUILD_TESTS "Build the InfraTests executable (unit tests + benchmarks)" OFF)
 if(PICTOR_BUILD_TESTS)
     add_subdirectory(tests)
     add_subdirectory(src/caelum/tests)
+    add_subdirectory(src/mirfak/tests)
 endif()
 
 # ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
 # 默认只构建 Pictor 主程序; 测试经 -DPICTOR_BUILD_TESTS=ON 构建 InfraTests.
-# 初始化流程: main 仅调用 Engine::initialize / loop / shutdown; Initializer 在
-# 初始化中依次配置底层系统(内存分配器 / LOG 系统 / 任务线程池)→ 图驱动子系统
-# (renderer: 窗口 + RHI 系统与 RhiThread; gameplay: Game 资源与帧逻辑), 事件
-# 循环由 Engine::loop 驱动, 三角形渲染在 Game::tick 中录制提交.
+# 主程序走引擎完整流程(见 src/main.cpp 头注释): Engine/Initializer 编排子系统,
+# renderer 子系统负责窗口 + RHI + mirfak 渲染服务, gameplay(Game)提供场景数据.
 add_executable(Pictor src/main.cpp)
 
 if(MSVC)
@@ -55,7 +59,7 @@ else()
     target_compile_options(Pictor PRIVATE -Wall -Wextra)
 endif()
 
-target_link_libraries(Pictor PRIVATE Engine)
+target_link_libraries(Pictor PRIVATE Engine Mirfak)
 
 # Copy the runtime DLLs of the executable's transitive dependencies (e.g.
 # SDL3.dll, supplied by the renderer module) next to it, so it runs out of the

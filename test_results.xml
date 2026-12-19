@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="InfraTests" tests="38" failures="0" errors="0" time="0.00513483">
+  <testsuite name="InfraTests" tests="38" failures="0" errors="0" time="0.00513483">
+    <testcase name="RDG_TopologyOrder" classname="InfraTests" time="0.000501125">
+    </testcase>
+    <testcase name="RDG_Hazards" classname="InfraTests" time="0.000262833">
+    </testcase>
+    <testcase name="RDG_Culling" classname="InfraTests" time="0.000189708">
+    </testcase>
+    <testcase name="RDG_NoExternalKeepsAll" classname="InfraTests" time="0.000107791">
+    </testcase>
+    <testcase name="RDG_Aliasing" classname="InfraTests" time="0.000226875">
+    </testcase>
+    <testcase name="RDG_BarrierDerivation" classname="InfraTests" time="0.000192792">
+    </testcase>
+    <testcase name="RDG_CacheHit" classname="InfraTests" time="0.000114625">
+    </testcase>
+    <testcase name="RDG_RenderPassAttachments" classname="InfraTests" time="7.1792e-05">
+    </testcase>
+    <testcase name="Material_PackedSizeAlignRules" classname="InfraTests" time="1.6292e-05">
+    </testcase>
+    <testcase name="Material_CreateTemplateSceneUnlit" classname="InfraTests" time="4.9666e-05">
+    </testcase>
+    <testcase name="Material_InstanceDefaultsAndSetters" classname="InfraTests" time="1.775e-05">
+    </testcase>
+    <testcase name="Material_SetUnknownParamFails" classname="InfraTests" time="1.2208e-05">
+    </testcase>
+    <testcase name="Material_ParamPackingMatchesManifest" classname="InfraTests" time="1.1083e-05">
+    </testcase>
+    <testcase name="Material_HandlePoolLifecycle" classname="InfraTests" time="4.709e-06">
+    </testcase>
+    <testcase name="Scene_CameraViewMapsEyeToOrigin" classname="InfraTests" time="3.0791e-05">
+    </testcase>
+    <testcase name="Scene_CameraProjFlipsYAndMatchesFactories" classname="InfraTests" time="1.5083e-05">
+    </testcase>
+    <testcase name="Scene_CameraViewProjMatchesHandComputation" classname="InfraTests" time="1.5e-06">
+    </testcase>
+    <testcase name="Scene_MakeCubeCountsWindingNormals" classname="InfraTests" time="4.8125e-05">
+    </testcase>
+    <testcase name="Scene_MakeUVSphereCountsIndicesNormals" classname="InfraTests" time="0.000698417">
+    </testcase>
+    <testcase name="Scene_MakeIcosphereCountsBySubdivision" classname="InfraTests" time="0.000717791">
+    </testcase>
+    <testcase name="Scene_MakePlaneCountsAndNormal" classname="InfraTests" time="3.5333e-05">
+    </testcase>
+    <testcase name="Scene_ComputeBoundsMatchesExtents" classname="InfraTests" time="1.7291e-05">
+    </testcase>
+    <testcase name="Scene_DebugDrawAABBAddsTwelveEdges" classname="InfraTests" time="9.208e-06">
+    </testcase>
+    <testcase name="Scene_DebugDrawFrustumAddsTwelveEdges" classname="InfraTests" time="1.6084e-05">
+    </testcase>
+    <testcase name="Scene_DebugDrawGridOddCountAndSymmetric" classname="InfraTests" time="2.3958e-05">
+    </testcase>
+    <testcase name="Scene_RenderSceneApplyMovesSubmission" classname="InfraTests" time="2.5291e-05">
+    </testcase>
+    <testcase name="Scene_SceneSubmissionFromSceneCopiesFields" classname="InfraTests" time="2.6417e-05">
+    </testcase>
+    <testcase name="UI_PushRect_SingleRect" classname="InfraTests" time="1.5125e-05">
+    </testcase>
+    <testcase name="UI_PushRect_CommandContiguity" classname="InfraTests" time="2.0625e-05">
+    </testcase>
+    <testcase name="UI_Immediate_ButtonClicks" classname="InfraTests" time="4.0917e-05">
+    </testcase>
+    <testcase name="UI_Immediate_SliderDrag" classname="InfraTests" time="1.9708e-05">
+    </testcase>
+    <testcase name="UI_Immediate_WindowClip" classname="InfraTests" time="2.4083e-05">
+    </testcase>
+    <testcase name="UI_Validate_RejectsBadCommands" classname="InfraTests" time="3.4792e-05">
+    </testcase>
+    <testcase name="Offline_Ppm_Rgba8_HeaderAndPixels" classname="InfraTests" time="0.000357875">
+    </testcase>
+    <testcase name="Offline_Tga_Rgba8_HeaderAndData" classname="InfraTests" time="0.000137917">
+    </testcase>
+    <testcase name="Offline_Ppm_Rgba32Float_Quantization" classname="InfraTests" time="0.000126875">
+    </testcase>
+    <testcase name="Offline_Ppm_R32Float_Grayscale" classname="InfraTests" time="0.00036925">
+    </testcase>
+    <testcase name="Offline_WriteFailure_ReportsWithoutThrowing" classname="InfraTests" time="1.2666e-05">
+    </testcase>
+  </testsuite>
+</testsuites>

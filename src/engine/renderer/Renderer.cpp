@@ -80,11 +80,36 @@ bool Renderer::pollEvents() {
                     HasPendingResize = true;
                 }
                 break;
+            // ---- 指针输入(SDL3 坐标为窗口本地逻辑点; 窗口未设高 DPI,
+            //      逻辑尺寸 == 物理像素, 与渲染层 DPI=1 约定自洽) ----
+            case SDL_EVENT_MOUSE_MOTION:
+                Mouse.X = Event.motion.x;
+                Mouse.Y = Event.motion.y;
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (Event.button.button == SDL_BUTTON_LEFT) {
+                    Mouse.X = Event.button.x;
+                    Mouse.Y = Event.button.y;
+                    Mouse.Pressed = true;
+                    Mouse.Held = true;
+                }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                if (Event.button.button == SDL_BUTTON_LEFT) {
+                    Mouse.Held = false;
+                }
+                break;
             default:
                 break;
         }
     }
     return !IsQuit;
+}
+
+MouseState Renderer::takeMouseState() noexcept {
+    MouseState const Snapshot = Mouse;
+    Mouse.Pressed = false;   // 按压边沿只存活一帧(消费即清)
+    return Snapshot;
 }
 
 void* Renderer::nativeWindowHandle() const noexcept {

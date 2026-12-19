@@ -1,16 +1,20 @@
-// Pictor — 入口: 初始化引擎 → 事件循环 → 关闭, 其余职责全部交给 Engine.
+// ============================================================================
+// main.cpp — 入口: 引擎完整流程
+// ============================================================================
 //
-// 启动流程(现代引擎结构):
+// 职责分工(场景数据由 Game 提供, 渲染器负责渲染):
 //   main
 //     └─ Engine::initialize
-//          ├─ PreInitialize: 底层系统(内存分配器)→ LOG 系统 → 任务线程池
-//          └─ Initialize(子系统依赖图, 并行执行):
-//               renderer(窗口 + RHI 系统/RhiThread 提交线程)
-//                 → gameplay(Game: 三角形资源创建)
+//          ├─ PreInitialize: 底层系统(内存分配器 / LOG / 任务线程池)
+//          └─ initialize(子系统依赖图, 并行执行):
+//               renderer 子系统 —— SDL 窗口 + RhiSystem(设备/交换链/RhiThread)
+//                                  + mirfak::RenderService(RDG/材质/场景/UI)
+//                 → gameplay 子系统 —— Game: 场景数据(网格/灯光/相机/调试线)
+//                                       与每帧逻辑更新 / UI 构建 / 提交渲染
 //     └─ Engine::loop → Engine::tick
-//          ├─ 事件轮询(退出 / 窗口尺寸)
+//          ├─ 事件轮询(退出 / 窗口尺寸 / 指针输入)
 //          ├─ 尺寸变化 → 交换链重建
-//          └─ Game::tick(三角形录制 → RhiThread 提交/呈现)
+//          └─ Game::tick(dt, 输入): 更新场景 → 构建 UI → RenderService 渲染
 //     └─ Engine::shutdown(逆拓扑: gameplay → renderer → LOG 停止)
 //
 // 错误模型: 初始化与主循环均走值通道(std::expected<T, TaskError>);

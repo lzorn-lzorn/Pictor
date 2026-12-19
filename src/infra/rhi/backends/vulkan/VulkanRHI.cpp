@@ -34,7 +34,7 @@ struct QueueFamilySet {
     uint32_t Present  = QueueFamilyIgnored;
 };
 
-QueueFamilySet findQueueFamilies(const vk::raii::PhysicalDevice &PD, vk::raii::SurfaceKHR &Surface) {
+QueueFamilySet findQueueFamilies(const vk::raii::PhysicalDevice &PD, const vk::raii::SurfaceKHR *Surface) {
     QueueFamilySet Out;
     const auto Families = PD.getQueueFamilyProperties();
     for (uint32_t F = 0; F < Families.size(); ++F) {
@@ -60,9 +60,11 @@ QueueFamilySet findQueueFamilies(const vk::raii::PhysicalDevice &PD, vk::raii::S
     }
     if (Out.Compute == QueueFamilyIgnored) Out.Compute = Out.Graphics;
     if (Out.Copy == QueueFamilyIgnored) Out.Copy = Out.Graphics;
-    if (PD.getSurfaceSupportKHR(Out.Graphics, *Surface)) {
+    // 无窗口(headless)模式没有表面: 呈现族退化为图形族, 呈现能力检查由
+    // 调用方跳过 —— 离线渲染不创建交换链, 该族仅作占位记录.
+    if (Surface != nullptr && PD.getSurfaceSupportKHR(Out.Graphics, *Surface)) {
         Out.Present = Out.Graphics;
-    } else {
+    } else if (Surface != nullptr) {
         for (uint32_t F = 0; F < Families.size(); ++F) {
             if (PD.getSurfaceSupportKHR(F, *Surface)) {
                 Out.Present = F;
@@ -100,11 +102,13 @@ void VulkanRHI::initialize(const void *NativeWindowHandle) {
     if (Initialized) {
         return;
     }
-    if (!NativeWindowHandle) {
-        throw std::runtime_error("VulkanRHI::initialize 需要有效的原生窗口句柄");
-    }
+    // headless: 句柄为空表示无窗口设备(离线渲染) —— 跳过表面创建,
+    // 适配器枚举与设备创建不依赖呈现能力(见 findQueueFamilies 的
+    // Surface == nullptr 分支).
     createInstance();
-    createSurface(NativeWindowHandle);
+    if (NativeWindowHandle != nullptr) {
+        createSurface(NativeWindowHandle);
+    }
     enumerateAdapters();
     Initialized = true;
 }
@@ -259,7 +263,7 @@ void VulkanRHI::enumerateAdapters() {
     int BestScore = -1;
 
     for (auto &PD : Context->Instance.enumeratePhysicalDevices()) {
-        auto Families = findQueueFamilies(PD, Context->Surface->Handle);
+        auto Families = findQueueFamilies(PD, Context->Surface ? &Context->Surface->Handle : nullptr);
         if (Families.Graphics == QueueFamilyIgnored) {
             continue;
         }
@@ -297,17 +301,19 @@ std::shared_ptr<RDevice> VulkanRHI::createDevice(uint32_t AdapterIndex, const De
     }
     auto &PD = Context->PhysicalDevices[AdapterIndex];
 
-    // 1. 必备: VK_KHR_swapchain
-    bool HasSwapchain = false;
-    for (const auto &Ext : PD.enumerateDeviceExtensionProperties()) {
-        if (std::strcmp(Ext.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
-            HasSwapchain = true;
-            break;
+    // 1. 必备: VK_KHR_swapchain(仅窗口模式; headless 无表面, 跳过该要求)
+    if (Context->Surface) {
+        bool HasSwapchain = false;
+        for (const auto &Ext : PD.enumerateDeviceExtensionProperties()) {
+            if (std::strcmp(Ext.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+                HasSwapchain = true;
+                break;
+            }
         }
-    }
-    if (!HasSwapchain) {
-        std::fprintf(stderr, "[vulkan] 设备不支持 VK_KHR_swapchain\n");
-        return nullptr;
+        if (!HasSwapchain) {
+            std::fprintf(stderr, "[vulkan] 设备不支持 VK_KHR_swapchain\n");
+            return nullptr;
+        }
     }
 
     // 2. 特性协商(1.0 基线 + 按需启用)
@@ -343,12 +349,15 @@ std::shared_ptr<RDevice> VulkanRHI::createDevice(uint32_t AdapterIndex, const De
     // ComputeShader: Vulkan 无特性开关, 恒可用
 
     // 4. 队列族 + 能力(以协商结果 + 拓扑为准)
-    auto Families = findQueueFamilies(PD, Context->Surface->Handle);
+    auto Families = findQueueFamilies(PD, Context->Surface ? &Context->Surface->Handle : nullptr);
     BackendCapabilities Caps{};
     Caps.MultipleQueues = (Families.Compute != Families.Graphics) || (Families.Copy != Families.Graphics);
     Caps.AsyncCompute = (Families.Compute != Families.Graphics);
     Caps.MemoryAliasing = true;   // transient heap + placed 已实现
     Caps.PresentMailbox = [&] {
+        if (!Context->Surface) {
+            return false;   // headless: 无呈现能力
+        }
         for (const auto &Mode : PD.getSurfacePresentModesKHR(*Context->Surface->Handle)) {
             if (Mode == vk::PresentModeKHR::eMailbox) return true;
         }

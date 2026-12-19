@@ -8,6 +8,8 @@
 #include <infra/memory/MemoryAllocator.hpp>
 #include <infra/rhi/RhiSystem.hpp>
 
+#include <mirfak/core/RenderService.hpp>
+
 #include <game/Game.hpp>
 
 #include <cstdio>
@@ -52,11 +54,27 @@ public:
             return std::unexpected(infra::makeScopeFailedError("RHI 系统初始化失败(后端/表面不可用)"));
         }
         LOG_INFO(LogRender, "RHI 系统就绪(RhiThread 已启动, {} 帧在途)", 2);
+
+        // mirfak 渲染服务: 设备侧缓存(着色器/材质/网格/UI) + 帧编排(RDG).
+        // 渲染器子系统负责渲染执行; 场景数据由 gameplay 提供, 渲染服务只消费.
+        mirfak::RenderSettings Settings;
+        Settings.MaxFramesInFlight = rhi::RhiSystem::self().framesInFlight();
+        if (!mirfak::RenderService::self().initialize(Settings)) {
+            rhi::RhiSystem::self().shutdown();
+            Renderer.reset();
+            return std::unexpected(infra::makeScopeFailedError("mirfak 渲染服务初始化失败"));
+        }
+        LOG_INFO(LogRender, "渲染服务就绪(mirfak: RDG/材质/场景/UI)");
         return {};
     }
 
     void onShutdown() noexcept override {
-        // RHI 必须先于窗口销毁(设备/表面持有窗口句柄), 再释放窗口.
+        // 顺序: 排空在途帧(槽位 fence)-> 渲染服务缓存(管线/网格/UI)-> RHI;
+        // gameplay 经逆拓扑先于本子系统关闭, 此时已无场景引用 GPU 资产.
+        if (rhi::RhiSystem::self().isInitialized()) {
+            rhi::RhiSystem::self().waitForAllFrames();
+        }
+        mirfak::RenderService::self().shutdown();
         rhi::RhiSystem::self().shutdown();
         Renderer.reset();
     }
@@ -285,12 +303,12 @@ std::expected<void, infra::TaskError> Initializer::tick() {
         return std::unexpected(infra::makeScopeFailedError("渲染/游戏子系统未就绪"));
     }
 
-    // ① 事件轮询: 窗口关闭/退出请求 → QuitRequested, 主循环正常停止
+    // 事件轮询: 窗口关闭/退出请求 -> QuitRequested, 主循环正常停止
     if (!RendererPtr->pollEvents()) {
         return std::unexpected(infra::makeQuitRequestedError("用户请求关闭窗口"));
     }
 
-    // ② 窗口像素尺寸变化 → 交换链重建(RhiThread 内执行)
+    // 窗口像素尺寸变化 -> 交换链重建(RhiThread 内执行)
     uint32_t ResizeWidth = 0, ResizeHeight = 0;
     if (RendererPtr->takePendingResize(ResizeWidth, ResizeHeight)) {
         rhi::RhiSystem::self().onResize(ResizeWidth, ResizeHeight);
@@ -303,8 +321,15 @@ std::expected<void, infra::TaskError> Initializer::tick() {
         : 0.0f;
     LastTick = Now;
 
-    // ④ 游戏逻辑 + 渲染(三角形录制 → RhiThread 提交/呈现)
-    GamePtr->tick(DeltaSeconds);
+    // ④ 游戏逻辑: 场景数据由 Game 提供(更新 + UI 构建 + 提交),
+    //    渲染由 mirfak::RenderService 执行; 指针输入经外壳翻译传入
+    render::MouseState const Mouse = RendererPtr->takeMouseState();
+    GamePtr->tick(DeltaSeconds, GameInput{
+        .MouseX = Mouse.X,
+        .MouseY = Mouse.Y,
+        .LeftPressed = Mouse.Pressed,
+        .LeftHeld = Mouse.Held,
+    });
 
     // TODO: 运行期主线程命名队列 + 帮忙执行
     //       TaskPool->pumpNamed(infra::ENamedThread::Main);

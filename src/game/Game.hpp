@@ -4,21 +4,37 @@
 // ============================================================================
 //
 // Game 由引擎初始化末段拉起(Initializer 的 GameplaySubsystem, Stage::Gameplay,
-// 硬依赖 renderer —— 保证 RHI 系统与 RhiThread 已就绪):
-//   * initialize():     创建本游戏的渲染资源(着色器 / 顶点缓冲 / 管线);
-//   * tick(dt):   每帧执行 —— 游戏逻辑更新 + 帧录制(三角形), 经 RhiSystem
-//                 提交到 RhiThread(提交 + 呈现);
-//   * shutdown(): 逆序释放渲染资源, 必须先于 RhiSystem::shutdown(逆拓扑保证).
+// 硬依赖 renderer —— 保证窗口 / RHI / mirfak 渲染服务已就绪)。
+// 职责边界(与渲染器分工):
+//   * Game 提供场景数据: 网格实例 / 灯光 / 相机 / 天空 / 调试线 + 每帧逻辑
+//     更新与 UI 绘制数据(立即模式);
+//   * 渲染由 mirfak::RenderService 执行(RDG 构图 → 录制 → RhiThread 提交),
+//     Game 只在帧末提交一次;
+//   * 输入经引擎外壳(Initializer)以 GameInput 传入。
+//
+//   initialize(): 注册演示网格, 组装场景;
+//   tick(dt, Input): 逻辑更新(旋转/轨道) + UI 构建(输入驱动) + 提交渲染;
+//   shutdown(): 释放场景数据(GPU 资产由渲染服务在逆拓扑中随 renderer 关闭).
 
+#include <infra/math/Transform.hpp>
+#include <infra/math/Vector.hpp>
+
+#include <mirfak/scene/Scene.hpp>
+#include <mirfak/scene/DebugDraw.hpp>
+#include <mirfak/ui/Immediate.hpp>
+
+#include <cstdint>
 #include <memory>
 
-namespace pictor::rhi {
-class RShader;
-class RBuffer;
-class RPipeline;
-}
-
 namespace pictor {
+
+/** @brief 引擎外壳注入的每帧输入快照(平台无关, 由 Game 映射到 UI 输入)。 */
+struct GameInput {
+    float MouseX{0};
+    float MouseY{0};
+    bool  LeftPressed{false};   // 本帧按下(点击)
+    bool  LeftHeld{false};      // 按住(拖拽)
+};
 
 class Game {
 public:
@@ -29,27 +45,40 @@ public:
     Game& operator=(Game const&) = delete;
 
     /**
-     * @brief 创建游戏渲染资源(着色器 / 顶点缓冲 / 管线)
+     * @brief 注册网格资产并组装场景(网格/灯光/相机/天空/调试线)
      * @return 成功为 true; 失败时已创建的部分资源会被释放
      */
     bool initialize();
 
     /**
-     * @brief 主循环单帧: 逻辑更新 + 三角形录制提交
+     * @brief 主循环单帧: 逻辑更新 + UI 构建 + 提交渲染
      * @param DeltaSeconds 距上一帧的秒数
+     * @param Input        本帧指针输入(窗口逻辑坐标)
      */
-    void tick(float DeltaSeconds);
+    void tick(float DeltaSeconds, GameInput const& Input);
 
     /**
-     * @brief 释放渲染资源(GPU 静止后); 幂等
+     * @brief 释放场景数据(幂等)
      */
     void shutdown() noexcept;
 
 private:
-    std::shared_ptr<rhi::RShader> VertexShader;
-    std::shared_ptr<rhi::RShader> PixelShader;
-    std::shared_ptr<rhi::RBuffer> VertexBuffer;
-    std::shared_ptr<rhi::RPipeline> Pipeline;
+    void update(float DeltaSeconds);
+    [[nodiscard]] mirfak::ui::UISubmission buildUI(GameInput const& Input);
+
+    // ---- 场景数据(Game 拥有; 渲染器只消费) ----
+    mirfak::scene::Scene Scene;
+    mirfak::scene::MeshHandle CubeMesh;
+    mirfak::scene::MeshHandle SphereMesh;
+    mirfak::scene::MeshHandle PlaneMesh;
+    mirfak::scene::DebugDrawList Debug;
+    mirfak::ui::ImmediateContext UI;
+
+    // ---- 演示状态 ----
+    float SpinAngle{0.0f};
+    float SpinSpeed{1.0f};      // 由 UI 滑条驱动(0..4)
+    uint64_t FrameIndex{0};
+    bool Initialized{false};
 };
 
 } // namespace pictor

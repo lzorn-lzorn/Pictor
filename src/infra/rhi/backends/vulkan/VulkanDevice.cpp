@@ -161,7 +161,20 @@ void VulkanDevice::populateLimits() {
     Limits.NonCoherentAtomSize = L.nonCoherentAtomSize;
     Limits.OptimalBufferCopyOffsetAlignment = L.optimalBufferCopyOffsetAlignment;
     Limits.OptimalBufferCopyRowPitchAlignment = L.optimalBufferCopyRowPitchAlignment;
-    Limits.TimestampValidBits = 64;
+    // 时间戳有效位数以【图形队列族】为准(查询池在该队列上使用; MoltenVK 等
+    // 实现设备级 limits.timestampValidBits 非零但图形队列族可为 0 —— 此时
+    // writeTimestamp 违反校验且结果无效, 上层据此禁用时间戳路径)。
+    uint32_t TimestampBits = 0;
+    try {
+        uint32_t const Family = Context->familyIndex(ECommandQueueType::Graphics);
+        auto const& Families = Context->PhysicalDevices[AdapterIndex].getQueueFamilyProperties();
+        if (Family < Families.size()) {
+            TimestampBits = Families[Family].timestampValidBits;
+        }
+    } catch (...) {
+        TimestampBits = 0;
+    }
+    Limits.TimestampValidBits = std::min<uint32_t>(TimestampBits, 64);
     Limits.TimestampPeriodNanoseconds = static_cast<double>(L.timestampPeriod);
 }
 

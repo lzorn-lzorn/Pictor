@@ -224,6 +224,18 @@ void VulkanCommandList::barriersLegacy(std::span<const GlobalBarrier> Global,
     if (MemBars.empty() && BufBars.empty() && ImgBars.empty()) {
         return;
     }
+    // 同 barriers2: 剔除未启用特性对应的阶段位(legacy 聚合掩码)
+    const auto& F2 = Device->getFeatures();
+    if (!F2.GeometryShader) {
+        SrcStage &= ~vk::PipelineStageFlagBits::eGeometryShader;
+        DstStage &= ~vk::PipelineStageFlagBits::eGeometryShader;
+    }
+    if (!F2.TessellationShader) {
+        SrcStage &= ~vk::PipelineStageFlagBits::eTessellationControlShader;
+        SrcStage &= ~vk::PipelineStageFlagBits::eTessellationEvaluationShader;
+        DstStage &= ~vk::PipelineStageFlagBits::eTessellationControlShader;
+        DstStage &= ~vk::PipelineStageFlagBits::eTessellationEvaluationShader;
+    }
     Handle.pipelineBarrier(SrcStage, DstStage, {}, MemBars, BufBars, ImgBars);
 }
 
@@ -261,8 +273,36 @@ void VulkanCommandList::barriers2(std::span<const GlobalBarrier> Global,
         SrcStage |= S.Stage;
         DstStage |= D.Stage;
     }
+    // 未启用的可选着色器阶段(几何/曲面细分)必须从屏障阶段掩码剔除:
+    // 特性未启用时包含它们违反 VUID-Vk*Barrier*StageMask-03929 类校验
+    // (如 "dstStageMask includes GEOMETRY_SHADER_BIT when geometryShader
+    //  feature is not enabled"), 且语义上无几何/细分管线时这些阶段本就为空。
+    auto MaskStages2 = [&](vk::PipelineStageFlags2 Stages) {
+        const auto& F = Device->getFeatures();
+        vk::PipelineStageFlags2 M = Stages;
+        if (!F.GeometryShader) {
+            M &= ~vk::PipelineStageFlagBits2::eGeometryShader;
+        }
+        if (!F.TessellationShader) {
+            M &= ~vk::PipelineStageFlagBits2::eTessellationControlShader;
+            M &= ~vk::PipelineStageFlagBits2::eTessellationEvaluationShader;
+        }
+        return M;
+    };
     if (MemBars.empty() && BufBars.empty() && ImgBars.empty()) {
         return;
+    }
+    for (auto& B : MemBars) {
+        B.srcStageMask = MaskStages2(B.srcStageMask);
+        B.dstStageMask = MaskStages2(B.dstStageMask);
+    }
+    for (auto& B : BufBars) {
+        B.srcStageMask = MaskStages2(B.srcStageMask);
+        B.dstStageMask = MaskStages2(B.dstStageMask);
+    }
+    for (auto& B : ImgBars) {
+        B.srcStageMask = MaskStages2(B.srcStageMask);
+        B.dstStageMask = MaskStages2(B.dstStageMask);
     }
     vk::DependencyInfo Dependency({}, MemBars, BufBars, ImgBars);
     Handle.pipelineBarrier2(Dependency);

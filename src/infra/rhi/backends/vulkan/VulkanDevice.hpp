@@ -107,7 +107,9 @@ public:
     [[nodiscard]] void *getNativeHandle() const noexcept override { return NativeHandle; }
 
     [[nodiscard]] vk::Image vkImage() const noexcept { return Raw; }
-    [[nodiscard]] bool isMemoryBound() const noexcept { return External || Owned.has_value() || PlacedHeap != nullptr; }
+    // 语义: "显存是否已绑定"。Owned 是 VkImage 对象本身(创建即有, 与显存
+    // 绑定无关); 绑定来源只有两条: 独立分配(Dedicated)或瞬态堆放置(PlacedHeap)。
+    [[nodiscard]] bool isMemoryBound() const noexcept { return External || *Dedicated || PlacedHeap != nullptr; }
 
     // make_shared 需要公有构造(经静态 create/createUnbound/wrapExternal 使用)
     VulkanImage(VulkanDevice *Device, const ImageDescriptor &Desc, bool EnableAliasing, bool BindMemory);

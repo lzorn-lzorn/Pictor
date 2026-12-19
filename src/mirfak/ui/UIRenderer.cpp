@@ -1,0 +1,526 @@
+// UIRenderer.cpp — UI 渲染器(绘制列表 → GPU 命令)。
+// ============================================================================
+//
+// 两条模式路径的唯一 GPU 下沉点:
+//   prepare(List, ReuseBuffers) —— 上传顶点/索引(保留模式且未变则跳过);
+//   record(Cmd, W, H, LW, LH)   —— 在 UI Pass 渲染作用域内录制。
+//
+// 资源策略(全部懒建, 首次 record 时完成):
+//   白图    1x1 RGBA8 + CPUToGPU staging, 一次性屏障拷贝(Undefined→CopyDst
+//           →ShaderReadOnly);
+//   管线    ui_rect 着色器 + 渲染签名(颜色格式 = 目标格式, 无深度, 1x MSAA),
+//           标准 alpha 混合(One / OneMinusSrcAlpha), 顶点输入 3 属性
+//           (Float2@0 位置 / Float2@8 UV / Float4@16 颜色, stride 32);
+//   Set0   视口 UBO(64B 正交投影, CPUToGPU 持久映射);
+//   Set1   白图合成采样器;
+//   push    32B 每命令参数(圆角/纹理开关/矩形)。
+//
+// 已知接口缺口(契约冻结, 无法改头文件):
+//   record() 的 BackbufferFormat 参数即管线签名格式(默认 BGRA8_sRGB, 由
+//   SceneRenderGraph 传入当前渲染目标格式; 离线 RGBA8_UNorm
+//   目标当前会因签名不匹配而失效, 集成时需主代理定夺)。
+
+#include <mirfak/ui/UIRenderer.hpp>
+
+#include <mirfak/shaders/ShaderLibrary.hpp>
+#include <mirfak/shaders/ShaderManifest.hpp> // UIRectShader 注册表键
+#include <mirfak/ui/UIShaderLayout.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+namespace pictor::mirfak::ui {
+
+namespace {
+
+    /** @brief UIVertex 内存布局契约(与管线顶点输入一致)。 */
+    static_assert(sizeof(UIVertex) == 32, "UIVertex 必须为 32 字节");
+    static_assert(offsetof(UIVertex, U) == 8, "UV 偏移必须为 8");
+    static_assert(offsetof(UIVertex, R) == 16, "颜色偏移必须为 16");
+
+    /** @brief 白图像素(不透明白)。 */
+    inline constexpr uint8_t WhitePixel[4]{255, 255, 255, 255};
+
+} // namespace
+
+struct UIRenderer::Impl
+{
+    rhi::RDevice* Device{nullptr};
+    shaders::ShaderLibrary ShaderLib; // 模块缓存(与 RenderBackend 各自独立)
+
+    // ---- 顶点/索引缓冲(CPUToGPU 持久映射, 按需倍增) ----
+    std::shared_ptr<rhi::RBuffer> VB, IB;
+    rhi::DeviceSizeType VBCapacity{0}, IBCapacity{0};
+
+    // ---- 已上传的绘制命令元数据(record 消费) ----
+    std::vector<UIDrawCommand> Commands;
+    std::vector<Rect> CommandRects; // 命令矩形(由顶点区间推导, 供 push constants)
+    size_t VertexCount{0}, IndexCount{0};
+
+    // ---- 白图(1x1)与 staging ----
+    std::shared_ptr<rhi::RTexture> WhiteTexture;
+    std::shared_ptr<rhi::RImageView> WhiteView;
+    std::shared_ptr<rhi::RSampler> WhiteSampler;
+    std::shared_ptr<rhi::RBuffer> WhiteStaging;
+    bool WhiteReady{false};
+
+    // ---- 布局 / 绑定 ----
+    std::shared_ptr<rhi::RBindGroupLayout> UboLayout, TexLayout;
+    std::shared_ptr<rhi::RPipelineLayout> Layout;
+    std::shared_ptr<rhi::RBuffer> Ubo; // 64B 视口 UBO(持久映射)
+    std::shared_ptr<rhi::RBindGroup> Set0, Set1;
+
+    // ---- 管线缓存(按渲染目标格式; key = static_cast<uint32_t>(格式)) ----
+    std::unordered_map<uint32_t, std::shared_ptr<rhi::RPipeline>> Pipelines;
+
+    // 目标格式(见文件头接口缺口说明): 默认引擎交换链格式
+    rhi::EFormat TargetFormat{rhi::EFormat::BGRA8_sRGB};
+
+    explicit Impl(rhi::RDevice& InDevice) : Device(&InDevice) {}
+
+    void ensureWhiteTexture();   // prepare 内调用: 一次性转移提交(渲染通道外)
+    void ensureBindLayouts();
+    [[nodiscard]] std::shared_ptr<rhi::RPipeline> ensurePipeline();
+};
+
+// ============================================================================
+
+UIRenderer::UIRenderer(rhi::RDevice& InDevice)
+    // 注: 成员名 Impl 与嵌套类型 Impl 同名, 模板实参需用 elaborated-type-specifier
+    : Impl(std::make_unique<struct UIRenderer::Impl>(InDevice))
+    , Device(&InDevice)
+{
+}
+
+UIRenderer::~UIRenderer()
+{
+    // 后向指针置空(Impl 持有真实设备引用; 同时满足头文件 Device 成员的使用)
+    Device = nullptr;
+}
+
+bool UIRenderer::prepare(UIDrawList const& List, bool ReuseBuffers)
+{
+    if (List.Commands.empty()) {
+        return false;
+    }
+    Impl->ensureWhiteTexture();   // 一次性白图上传(渲染通道外, 见实现注释)
+
+    // 复用条件: 保留模式提示 + 内容未变 + 缓冲里恰是本列表数据 + 容量足够
+    bool const Reuse = ReuseBuffers && !List.Changed
+        && List.Vertices.size() == Impl->VertexCount
+        && List.Indices.size() == Impl->IndexCount
+        && uint64_t(List.Vertices.size()) * sizeof(UIVertex) <= Impl->VBCapacity
+        && uint64_t(List.Indices.size()) * sizeof(uint32_t) <= Impl->IBCapacity;
+
+    if (!Reuse) {
+        uint64_t const VNeed = uint64_t(List.Vertices.size()) * sizeof(UIVertex);
+        if (Impl->VBCapacity < VNeed) {
+            uint64_t const NewCap = std::max(Impl->VBCapacity * 2, VNeed);
+            rhi::BufferDescriptor Desc;
+            Desc.Size               = NewCap;
+            Desc.Usage              = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Vertex);
+            Desc.MemoryUsage        = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName          = "UI_VertexBuffer";
+            Impl->VB = Impl->Device->createBuffer(Desc); // 旧缓冲直接 reset 交还设备
+            if (!Impl->VB) {
+                return false;
+            }
+            Impl->VBCapacity = NewCap;
+        }
+        uint64_t const INeed = uint64_t(List.Indices.size()) * sizeof(uint32_t);
+        if (Impl->IBCapacity < INeed) {
+            uint64_t const NewCap = std::max(Impl->IBCapacity * 2, INeed);
+            rhi::BufferDescriptor Desc;
+            Desc.Size               = NewCap;
+            Desc.Usage              = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Index);
+            Desc.MemoryUsage        = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName          = "UI_IndexBuffer";
+            Impl->IB = Impl->Device->createBuffer(Desc);
+            if (!Impl->IB) {
+                return false;
+            }
+            Impl->IBCapacity = NewCap;
+        }
+        // 上传顶点
+        if (!List.Vertices.empty()) {
+            void* Mapped = Impl->VB->map();
+            if (!Mapped) {
+                return false;
+            }
+            std::memcpy(Mapped, List.Vertices.data(), VNeed);
+            Impl->VB->unmap();
+        }
+        // 上传索引
+        if (!List.Indices.empty()) {
+            void* Mapped = Impl->IB->map();
+            if (!Mapped) {
+                return false;
+            }
+            std::memcpy(Mapped, List.Indices.data(), INeed);
+            Impl->IB->unmap();
+        }
+    }
+
+    // 命令元数据(轻量拷贝; 保留模式下也同步, record 依赖)
+    Impl->Commands = List.Commands;
+    Impl->CommandRects.clear();
+    Impl->CommandRects.reserve(List.Commands.size());
+    for (UIDrawCommand const& Cmd : List.Commands) {
+        Rect R{0.0f, 0.0f, 0.0f, 0.0f};
+        if (Cmd.VertexCount > 0
+            && uint64_t(Cmd.FirstVertex) + Cmd.VertexCount <= List.Vertices.size()) {
+            UIVertex const& First = List.Vertices[Cmd.FirstVertex];
+            float MinX = First.X, MinY = First.Y, MaxX = First.X, MaxY = First.Y;
+            for (uint32_t I = 1; I < Cmd.VertexCount; ++I) {
+                UIVertex const& V = List.Vertices[Cmd.FirstVertex + I];
+                MinX = std::min(MinX, V.X);
+                MinY = std::min(MinY, V.Y);
+                MaxX = std::max(MaxX, V.X);
+                MaxY = std::max(MaxY, V.Y);
+            }
+            R = Rect{MinX, MinY, std::max(0.0f, MaxX - MinX), std::max(0.0f, MaxY - MinY)};
+        }
+        Impl->CommandRects.push_back(R);
+    }
+    Impl->VertexCount = List.Vertices.size();
+    Impl->IndexCount  = List.Indices.size();
+    return true;
+}
+
+void UIRenderer::record(rhi::RCommandList& Cmd, uint32_t Width, uint32_t Height,
+                        uint32_t LogicalW, uint32_t LogicalH, rhi::EFormat BackbufferFormat)
+{
+    if (Impl->Commands.empty() || Impl->VertexCount == 0 || Impl->IndexCount == 0) {
+        return;
+    }
+    Impl->TargetFormat = BackbufferFormat;   // 管线签名随渲染目标格式(多目标/离线切换)
+
+    // 白图上传已在 prepare()(渲染通道外)完成
+    Impl->ensureBindLayouts();
+    std::shared_ptr<rhi::RPipeline> const Pipeline = Impl->ensurePipeline();
+    if (!Impl->WhiteReady || !Impl->Layout || !Impl->Ubo || !Impl->Set0 || !Impl->Set1
+        || !Impl->VB || !Impl->IB || !Pipeline) {
+        return; // 资源尚未就绪(下帧重试)
+    }
+
+    // ---- Set0 UBO: 正交投影(列主序 16 分量) ----
+    UIViewportUniforms Uniforms{};
+    float const LW = LogicalW > 0 ? static_cast<float>(LogicalW) : 1.0f;
+    float const LH = LogicalH > 0 ? static_cast<float>(LogicalH) : 1.0f;
+    // 正交投影(逻辑 Y 向下 → NDC): Vulkan 视口把 NDC y=-1 映到帧缓冲顶部,
+    // 故 y=0(逻辑顶)→ NDC -1 需正系数 +2/LH、平移 -1(旧 -2/LH/+1 会上下颠倒)。
+    // col0=(2/LW,0,0,0) col1=(0,+2/LH,0,0) col2=(0,0,1,0) col3=(-1,-1,0,1)
+    Uniforms.Projection[0]  = 2.0f / LW;
+    Uniforms.Projection[5]  = 2.0f / LH;
+    Uniforms.Projection[10] = 1.0f;
+    Uniforms.Projection[12] = -1.0f;
+    Uniforms.Projection[13] = -1.0f;
+    Uniforms.Projection[15] = 1.0f;
+    void* Mapped = Impl->Ubo->map();
+    if (Mapped) {
+        std::memcpy(Mapped, &Uniforms, sizeof(Uniforms));
+        Impl->Ubo->unmap();
+    }
+
+    // ---- 管线/绑定(视口为动态状态, 每次录制显式设置) ----
+    rhi::Viewport const Viewport{0.0f, 0.0f, static_cast<float>(Width), static_cast<float>(Height), 0.0f, 1.0f};
+    Cmd.setViewports(std::span<rhi::Viewport const>(&Viewport, 1));
+
+    Cmd.bindPipeline(Pipeline);
+    std::shared_ptr<rhi::RBindGroup> const Groups[2]{Impl->Set0, Impl->Set1};
+    Cmd.bindBindGroups(Impl->Layout, 0, Groups, {});
+    rhi::VertexBufferBinding const VertexBinding{Impl->VB, 0};
+    Cmd.bindVertexBuffers(0, std::span<rhi::VertexBufferBinding const>(&VertexBinding, 1));
+    Cmd.bindIndexBuffer(Impl->IB, 0, rhi::EIndexFormat::UInt32);
+
+    // ---- 逐命令: scissor + push constants + drawIndexed ----
+    rhi::RenderArea const FullScreen{0, 0, Width, Height};
+    for (size_t I = 0; I < Impl->Commands.size(); ++I) {
+        UIDrawCommand const& Command = Impl->Commands[I];
+        Rect const& CmdRect         = Impl->CommandRects[I];
+
+        // 裁剪矩形(逻辑 = 像素, DPI=1 约定)clamp 到目标; 无裁剪 → 全屏
+        rhi::RenderArea Area = FullScreen;
+        if (Command.Clip) {
+            int32_t const X0 = static_cast<int32_t>(std::clamp(Command.Clip->X, 0.0f, static_cast<float>(Width)));
+            int32_t const Y0 = static_cast<int32_t>(std::clamp(Command.Clip->Y, 0.0f, static_cast<float>(Height)));
+            int32_t const X1 = static_cast<int32_t>(std::clamp(Command.Clip->right(), 0.0f, static_cast<float>(Width)));
+            int32_t const Y1 = static_cast<int32_t>(std::clamp(Command.Clip->bottom(), 0.0f, static_cast<float>(Height)));
+            Area = rhi::RenderArea{X0, Y0,
+                                   static_cast<uint32_t>(std::max(0, X1 - X0)),
+                                   static_cast<uint32_t>(std::max(0, Y1 - Y0))};
+        }
+        Cmd.setScissors(std::span<rhi::RenderArea const>(&Area, 1));
+
+        UiPushConstants Push{};
+        Push.Params = {Command.CornerRadius, Command.Textured ? 1.0f : 0.0f, 1.0f, 0.0f};
+        Push.Rect   = {CmdRect.X, CmdRect.Y, CmdRect.right(), CmdRect.bottom()};
+        Cmd.pushConstants(Impl->Layout,
+                          infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex) | rhi::EShaderStage_t::Pixel,
+                          0,
+                          std::span<std::byte const>(reinterpret_cast<std::byte const*>(&Push), sizeof(Push)));
+        // 索引缓冲内是绝对索引(PushRect 生成), VertexOffset 必须为 0,
+        // 否则每条命令会按双重偏移采样到后续命令的顶点(整批错位绘制)。
+        Cmd.drawIndexed(Command.IndexCount, 1, Command.FirstIndex, 0);
+    }
+
+    // 恢复全屏 scissor(离开 UI Pass 前的干净状态)
+    Cmd.setScissors(std::span<rhi::RenderArea const>(&FullScreen, 1));
+}
+
+void UIRenderer::invalidateDeviceResources() noexcept
+{
+    Impl->Pipelines.clear();
+    Impl->ShaderLib.invalidateDeviceResources();
+    Impl->WhiteReady = false;
+    Impl->WhiteTexture.reset();
+    Impl->WhiteView.reset();
+    Impl->WhiteSampler.reset();
+    Impl->WhiteStaging.reset();
+    Impl->Set0.reset();
+    Impl->Set1.reset();
+    Impl->Layout.reset();
+    Impl->UboLayout.reset();
+    Impl->TexLayout.reset();
+    Impl->Ubo.reset();
+    Impl->VB.reset();
+    Impl->IB.reset();
+    Impl->VBCapacity = 0;
+    Impl->IBCapacity = 0;
+    Impl->Commands.clear();
+    Impl->CommandRects.clear();
+    Impl->VertexCount = 0;
+    Impl->IndexCount  = 0;
+}
+
+// ============================================================================
+// Impl 内部: 资源懒建
+// ============================================================================
+
+void UIRenderer::Impl::ensureWhiteTexture()
+{
+    if (WhiteReady) {
+        return;
+    }
+    if (!WhiteTexture) {
+        rhi::TextureDescriptor Desc;
+        Desc.Image.Format       = rhi::EFormat::RGBA8_UNorm;
+        Desc.Image.Dimension    = rhi::EImageDimension::Texture2D;
+        Desc.Image.Width        = 1;
+        Desc.Image.Height       = 1;
+        Desc.Image.Depth        = 1;
+        Desc.Image.MipLevels    = 1;
+        Desc.Image.ArrayLayers  = 1;
+        Desc.Image.Samples      = rhi::ESampleCount::Count1;
+        Desc.Image.Usage        = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled) | rhi::EImageUsage_t::TransferDst;
+        Desc.Image.SharingMode  = rhi::ESharingMode::Exclusive;
+        Desc.Image.Tiling       = rhi::EImageTiling::Optimal;
+        Desc.Image.MemoryUsage  = rhi::EMemoryUsage::GPUOnly;
+        Desc.Sampler.MinFilter  = rhi::EFilterMode::Linear;
+        Desc.Sampler.MagFilter  = rhi::EFilterMode::Linear;
+        Desc.Sampler.MipFilter  = rhi::EFilterMode::Linear;
+        Desc.Sampler.AddressU   = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.Sampler.AddressV   = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.Sampler.AddressW   = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.DebugName          = "UI_WhiteTexture";
+        WhiteTexture = Device->createTexture(Desc);
+        if (!WhiteTexture) {
+            return;
+        }
+        WhiteView    = WhiteTexture->getImageView();
+        WhiteSampler = WhiteTexture->getSampler();
+    }
+    if (!WhiteStaging) {
+        rhi::BufferDescriptor Desc;
+        Desc.Size               = sizeof(WhitePixel);
+        Desc.Usage              = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::TransferSrc);
+        Desc.MemoryUsage        = rhi::EMemoryUsage::CPUToGPU;
+        Desc.PersistentlyMapped = true;
+        Desc.DebugName          = "UI_WhiteStaging";
+        WhiteStaging = Device->createBuffer(Desc);
+        if (!WhiteStaging) {
+            return;
+        }
+        void* Mapped = WhiteStaging->map();
+        if (!Mapped) {
+            return;
+        }
+        std::memcpy(Mapped, WhitePixel, sizeof(WhitePixel));
+        WhiteStaging->unmap();
+    }
+
+    // 一次性上传: 独立转移命令列表 + 提交 + 等待。必须在渲染通道外执行
+    // (VUID-vkCmdPipelineBarrier2-oldLayout-01181: 动态渲染实例内不允许
+    //  布局转换; 白图上传只在设备生命周期内发生一次, 同步等待可接受)。
+    try {
+        auto Cmd = Device->createCommandList();
+        if (!Cmd) {
+            return;
+        }
+        Cmd->begin();
+        rhi::ImageBarrier ToCopyDst{
+            WhiteTexture->getImage(),
+            rhi::EResourceState::Undefined,
+            rhi::EResourceState::CopyDst,
+            {rhi::EImageAspect::Color, 0, 1, 0, 1},
+            std::nullopt,
+            std::nullopt,
+        };
+        Cmd->imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopyDst, 1));
+        rhi::BufferImageCopyRegion Region;
+        Region.BufferOffset      = 0;
+        Region.BufferRowLength   = 0; // 紧密排列
+        Region.BufferImageHeight = 0;
+        Region.Image             = {rhi::EImageAspect::Color, 0, 1, 0, 1};
+        Region.ImageOffset       = {0, 0, 0};
+        Region.ImageExtent       = {1, 1, 1};
+        Cmd->copyBufferToImage(WhiteStaging, WhiteTexture->getImage(),
+                               std::span<rhi::BufferImageCopyRegion const>(&Region, 1));
+        rhi::ImageBarrier ToRead{
+            WhiteTexture->getImage(),
+            rhi::EResourceState::CopyDst,
+            rhi::EResourceState::ShaderReadOnly,
+            {rhi::EImageAspect::Color, 0, 1, 0, 1},
+            std::nullopt,
+            std::nullopt,
+        };
+        Cmd->imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+        Cmd->end();
+
+        auto Queue = Device->getQueue(rhi::ECommandQueueType::Graphics);
+        if (!Queue) {
+            return;
+        }
+        auto Fence = Device->createFence(false);
+        std::array<std::shared_ptr<rhi::RCommandList>, 1> const Lists{ Cmd };
+        rhi::QueueSubmitDescriptor Submit;
+        Submit.CommandLists = Lists;
+        Submit.Fence        = Fence;
+        Queue->submit(Submit);
+        (void)Fence->wait();
+        Fence->reset();
+        WhiteReady = true;
+    } catch (std::exception const& Error) {
+        std::fprintf(stderr, "UIRenderer: 白图上传失败: %s\n", Error.what());
+    }
+}
+
+void UIRenderer::Impl::ensureBindLayouts()
+{
+    if (Layout) {
+        return;
+    }
+
+    // Set0 = 视口 UBO(binding0, 顶点阶段可见)
+    rhi::BindGroupLayoutDescriptor UboDesc;
+    UboDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+        0, rhi::EDescriptorType::UniformBuffer, 1,
+        infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex), {}});
+    UboDesc.DebugName = "UI_Set0Layout";
+    UboLayout = Device->createBindGroupLayout(UboDesc);
+    // Set1 = 合成图像采样器(binding0, 像素阶段可见)
+    rhi::BindGroupLayoutDescriptor TexDesc;
+    TexDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+        0, rhi::EDescriptorType::CombinedImageSampler, 1,
+        infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel), {}});
+    TexDesc.DebugName = "UI_Set1Layout";
+    TexLayout = Device->createBindGroupLayout(TexDesc);
+    if (!UboLayout || !TexLayout) {
+        return;
+    }
+
+    // 管线布局: [Set0 UBO, Set1 采样器] + push 32B(顶点+像素可见)
+    rhi::PipelineLayoutDescriptor PipeDesc;
+    PipeDesc.BindGroupLayouts = {UboLayout, TexLayout};
+    PipeDesc.PushConstantRanges.push_back(rhi::PushConstantRange{
+        infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex) | rhi::EShaderStage_t::Pixel,
+        0, sizeof(UiPushConstants)});
+    PipeDesc.DebugName = "UI_PipelineLayout";
+    Layout = Device->createPipelineLayout(PipeDesc);
+    if (!Layout) {
+        return;
+    }
+
+    // Set0 UBO(64B, CPUToGPU 持久映射)
+    rhi::BufferDescriptor UboBuffer;
+    UboBuffer.Size               = sizeof(UIViewportUniforms);
+    UboBuffer.Usage              = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Uniform);
+    UboBuffer.MemoryUsage        = rhi::EMemoryUsage::CPUToGPU;
+    UboBuffer.PersistentlyMapped = true;
+    UboBuffer.DebugName          = "UI_ViewportUBO";
+    Ubo = Device->createBuffer(UboBuffer);
+    if (!Ubo) {
+        return;
+    }
+    rhi::BindGroupDescriptor Set0Desc;
+    Set0Desc.Layout  = UboLayout;
+    Set0Desc.Entries.push_back(rhi::BindGroupEntry{
+        0, 0, rhi::BufferBinding{Ubo, 0, sizeof(UIViewportUniforms)}});
+    Set0Desc.DebugName = "UI_Set0";
+    Set0 = Device->createBindGroup(Set0Desc);
+
+    // Set1 = 白图(需要白图视图/采样器已就绪)
+    if (WhiteView && WhiteSampler) {
+        rhi::BindGroupDescriptor Set1Desc;
+        Set1Desc.Layout = TexLayout;
+        Set1Desc.Entries.push_back(rhi::BindGroupEntry{
+            0, 0, rhi::CombinedImageSamplerBinding{WhiteView, WhiteSampler}});
+        Set1Desc.DebugName = "UI_Set1";
+        Set1 = Device->createBindGroup(Set1Desc);
+    }
+}
+
+std::shared_ptr<rhi::RPipeline> UIRenderer::Impl::ensurePipeline()
+{
+    uint32_t const Key = static_cast<uint32_t>(TargetFormat);
+    if (auto const It = Pipelines.find(Key); It != Pipelines.end()) {
+        return It->second;
+    }
+    if (!Layout) {
+        return nullptr;
+    }
+    std::shared_ptr<rhi::RShader> const Vertex = ShaderLib.get(*Device, shaders::UIRectShader, rhi::EShaderStage_t::Vertex);
+    std::shared_ptr<rhi::RShader> const Pixel  = ShaderLib.get(*Device, shaders::UIRectShader, rhi::EShaderStage_t::Pixel);
+    if (!Vertex || !Pixel) {
+        return nullptr;
+    }
+
+    rhi::GraphicsPipelineDescriptor Desc;
+    Desc.Layout                          = Layout;
+    Desc.Rendering.ColorFormats[0]       = TargetFormat;
+    Desc.Rendering.ColorAttachmentCount  = 1;
+    Desc.Rendering.DepthFormat           = rhi::EFormat::Undefined; // 无深度
+    Desc.Rendering.StencilFormat         = rhi::EFormat::Undefined;
+    Desc.Rendering.Samples               = rhi::ESampleCount::Count1;
+    Desc.Vertex                          = {Vertex, {}};
+    Desc.Pixel                           = {Pixel, {}};
+    // 顶点输入: Float2@0 位置 / Float2@8 UV / Float4@16 颜色, stride 32, PerVertex
+    Desc.VertexInput.Buffers.push_back(rhi::VertexBufferLayout{0, sizeof(UIVertex), rhi::EVertexInputRate::PerVertex});
+    Desc.VertexInput.Attributes.push_back(rhi::VertexAttribute{0, 0, 0, rhi::EVertexFormat::Float2});
+    Desc.VertexInput.Attributes.push_back(rhi::VertexAttribute{1, 0, 8, rhi::EVertexFormat::Float2});
+    Desc.VertexInput.Attributes.push_back(rhi::VertexAttribute{2, 0, 16, rhi::EVertexFormat::Float4});
+    Desc.InputAssembly.Topology          = rhi::EPrimitiveTopology::TriangleList;
+    Desc.Rasterizer.Cull                 = rhi::ECullMode::None; // 双面(UI 平面)
+    // 深度/模板: 默认关闭(DepthTest=false)
+    // 混合: 标准 alpha(Src=One, Dst=OneMinusSrcAlpha; Color/Alpha 相同)
+    Desc.Blend.Attachments[0].Enable    = true;
+    Desc.Blend.Attachments[0].Color     = {rhi::EBlendFactor::One, rhi::EBlendFactor::OneMinusSrcAlpha, rhi::EBlendOp::Add};
+    Desc.Blend.Attachments[0].Alpha     = {rhi::EBlendFactor::One, rhi::EBlendFactor::OneMinusSrcAlpha, rhi::EBlendOp::Add};
+    Desc.Blend.Attachments[0].WriteMask = infra::Flags<rhi::EColorWriteMask_t>(rhi::EColorWriteMask_t::All);
+    // DynamicStates 默认已含 Viewport|Scissor(record 内动态设置)
+    Desc.DebugName = "UI_RectPipeline";
+
+    std::shared_ptr<rhi::RPipeline> Pipeline = Device->createGraphicsPipeline(Desc);
+    if (Pipeline) {
+        Pipelines.emplace(Key, Pipeline);
+    }
+    return Pipeline;
+}
+
+} // namespace pictor::mirfak::ui
