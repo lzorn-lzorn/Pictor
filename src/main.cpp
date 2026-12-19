@@ -1,21 +1,27 @@
 // ============================================================================
-// main.cpp — 入口: 引擎完整流程
+// main.cpp — 入口: 引擎完整流程(子模块生命周期驱动)
 // ============================================================================
 //
-// 职责分工(场景数据由 Game 提供, 渲染器负责渲染):
+// 职责分工(场景数据由 Game 提供, 渲染器负责渲染, UI 框架由 caelum 承接):
 //   main
 //     └─ Engine::initialize
 //          ├─ PreInitialize: 底层系统(内存分配器 / LOG / 任务线程池)
-//          └─ initialize(子系统依赖图, 并行执行):
-//               renderer 子系统 —— SDL 窗口 + RhiSystem(设备/交换链/RhiThread)
+//          └─ ModuleManager::initialize(ISubModule 生命周期节点 ②~⑤):
+//               renderer 模块 —— RendererSubsystem: SDL 窗口 + RhiSystem
 //                                  + mirfak::RenderService(RDG/材质/场景/UI)
-//                 → gameplay 子系统 —— Game: 场景数据(网格/灯光/相机/调试线)
-//                                       与每帧逻辑更新 / UI 构建 / 提交渲染
-//     └─ Engine::loop → Engine::tick
-//          ├─ 事件轮询(退出 / 窗口尺寸 / 指针输入)
-//          ├─ 尺寸变化 → 交换链重建
-//          └─ Game::tick(dt, 输入): 更新场景 → 构建 UI → RenderService 渲染
-//     └─ Engine::shutdown(逆拓扑: gameplay → renderer → LOG 停止)
+//               ui 模块 —— UiSubsystem: caelum::ui::UiRoot(逻辑尺寸/输入/帧)
+//               game 模块 —— GameplaySubsystem: Game 场景数据(网格/灯光/
+//                              相机/调试线)与每帧逻辑 / UI 构建 / 提交渲染
+//               → 子系统统一依赖图并行执行 → onPostInitialize 跨模块接线
+//     └─ Engine::loop → Engine::tick → ModuleManager::tick(节点 ⑥):
+//          ├─ renderer.tick: 事件轮询(退出 → QuitRequested)/ 交换链重建 /
+//          │                 帧输入快照(ui/game 同帧只读)
+//          ├─ ui.tick: 逻辑尺寸 + 输入翻译注入 UiRoot + 帧推进
+//          └─ game.tick: Game::tick(dt, 输入): 更新场景 → 构建 UI → 渲染
+//     └─ Engine::shutdown(ModuleManager::shutdown, 节点 ⑦⑧):
+//          ├─ 模块级逆序 onPreShutdown → 子系统逆拓扑 onShutdown
+//          │  (gameplay → renderer → LOG 停止)
+//          └─ 模块级逆序 onShutdown → 池停止 / LOG 落盘
 //
 // 错误模型: 初始化与主循环均走值通道(std::expected<T, TaskError>);
 // loop() noexcept —— 冷路径异常在内部 try-catch 后转为错误带出.

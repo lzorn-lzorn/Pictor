@@ -112,8 +112,7 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
 
     mirfak::scene::SceneSubmission Submission = mirfak::scene::SceneSubmission::fromScene(Scene);
     Submission.DebugLines = Debug;
-    auto const Status = mirfak::RenderService::self().renderFrame(
-        std::move(Submission), &UiSub, FrameIndex++);
+    auto const Status = mirfak::RenderService::self().renderFrame(Submission, &UiSub, FrameIndex++);
     switch (Status) {
         case mirfak::EFrameStatus::DeviceLost:
             LOG_ERROR(LogGame, "设备丢失, 渲染中止(需整体重建)");

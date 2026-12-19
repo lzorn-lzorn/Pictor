@@ -3,8 +3,12 @@
 // Engine.hpp — 引擎外壳(单例)与启动配置
 // ============================================================================
 //
-// Engine 只负责持有 Initializer 并暴露 启动 / 帧 / 关闭 三个入口;
-// 全部初始化逻辑在 Initializer 中实现.
+// Engine 负责组合 Initializer(引导 + 子系统图)与 ModuleManager(子模块生命
+// 周期), 并暴露 启动 / 帧 / 关闭 三个入口:
+//   * initialize: PreInitialize 引导底层系统 → 注册内置模块(renderer/ui/game)
+//     → 经 ModuleManager 驱动 ISubModule 生命周期节点 ②~⑤;
+//   * tick/loop: 主循环经 ModuleManager 逐模块 tick(帧级信号走值通道);
+//   * shutdown: 模块级逆序关闭 → 子系统逆拓扑关闭 → 池/日志收尾(幂等).
 
 #include <cstddef>
 #include <expected>
@@ -17,6 +21,7 @@
 namespace pictor {
 
 class Initializer;
+class ModuleManager;
 
 // 引擎启动配置(命令行 / ini 解析结果)
 struct EngineConfig final {
@@ -41,11 +46,12 @@ public:
     Engine(Engine const&) = delete;
     Engine& operator=(Engine const&) = delete;
 
-    // 完整启动: PreInitialize(引导) → initialize(图驱动初始化)
+    // 完整启动: PreInitialize(引导) → 内置模块注册 → 模块生命周期 ②~⑤
     std::expected<void, infra::TaskError> initialize(EngineConfig const& Config);
 
-    // 主循环单帧: 继续运行返回空值; 停止/失败经值通道携带原因
-    // (QuitRequested = 正常停止). 冷路径异常向上抛出, 由 loop() 捕获.
+    // 主循环单帧: 经模块管理器逐模块 tick; 继续运行返回空值; 停止/失败经
+    // 值通道携带原因(QuitRequested = 正常停止). 冷路径异常向上抛出, 由
+    // loop() 捕获.
     std::expected<void, infra::TaskError> tick();
 
     // 事件循环: 反复 tick() 直至停止/失败; 正常停止返回退出码 0,
@@ -53,7 +59,7 @@ public:
     // 因此本函数 noexcept.
     std::expected<int, infra::TaskError> loop() noexcept;
 
-    // 逆拓扑关闭 + 停止线程池(幂等)
+    // 关闭: 模块级逆序(⑦⑧)→ 子系统逆拓扑 → 池/日志收尾(幂等)
     void shutdown() noexcept;
 
     [[nodiscard]] infra::WorkerPool& getTaskPool() noexcept;
@@ -63,6 +69,7 @@ private:
     ~Engine();
 
     std::unique_ptr<Initializer> InitializerPtr;
+    std::unique_ptr<ModuleManager> ModuleManagerPtr;
 };
 
 } // namespace pictor

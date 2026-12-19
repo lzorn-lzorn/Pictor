@@ -96,6 +96,7 @@ bool Renderer::pollEvents() {
                 break;
             case SDL_EVENT_MOUSE_BUTTON_UP:
                 if (Event.button.button == SDL_BUTTON_LEFT) {
+                    Mouse.Released = true;
                     Mouse.Held = false;
                 }
                 break;
@@ -108,7 +109,8 @@ bool Renderer::pollEvents() {
 
 MouseState Renderer::takeMouseState() noexcept {
     MouseState const Snapshot = Mouse;
-    Mouse.Pressed = false;   // 按压边沿只存活一帧(消费即清)
+    Mouse.Pressed = false;   // 按压/释放边沿只存活一帧(消费即清)
+    Mouse.Released = false;
     return Snapshot;
 }
 

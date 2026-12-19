@@ -27,6 +27,7 @@ struct MouseState {
     float X{0};
     float Y{0};
     bool  Pressed{false};   // 本帧左键按下(边沿; takeMouseState 后清除)
+    bool  Released{false};  // 本帧左键释放(边沿; takeMouseState 后清除)
     bool  Held{false};      // 左键按住(拖拽)
 };
 

@@ -1,13 +1,21 @@
 #pragma once
 // ============================================================================
-// Initializer.hpp — 引擎初始化编排器
+// Initializer.hpp — 引擎初始化器(引导 + 子系统依赖图)
 // ============================================================================
 //
-// 两层启动模型:
-//   * PreInitialize: 引导阶段 —— 任务系统可用之前的最小初始化
+// 模块化重构后的定位: Initializer 语义上只是"初始化器" ——
+//   * PreInitialize:   引导阶段 —— 任务系统可用之前的最小初始化
 //     (底层系统: 内存分配器 / LOG 系统 / 任务线程池);
-//   * initialize:    子系统注册 → 依赖图构建 → 并行执行(尊重依赖/亲和/优先级):
-//     renderer(窗口 + RHI 系统/RhiThread)→ gameplay(Game 资源与帧逻辑).
+//   * getRegistry:     子系统注册表 —— 各模块(经 ModuleManager)在
+//     registerSubsystems 期间把子系统上交(所有权转移);
+//   * runSubsystems:   统一依赖图 —— 全部模块注册完成后构建跨模块图并
+//     并行执行(尊重阶段/依赖/亲和/优先级);
+//   * shutdownSubsystems: 逆拓扑关闭子系统(幂等, 只关确已 Done 的节点);
+//   * shutdown:        收尾 —— 池停止 + LOG 落盘(幂等).
+//
+// 帧循环(tick)与模块生命周期(⑦⑧)不再属于本类: 前者由 ModuleManager 经
+// ISubModule::tick 驱动, 后者由 ModuleManager::shutdown 编排、本类只提供
+// 子系统级的逆拓扑关闭原语.
 //
 // 约定: 成员命名无后置下划线.
 
@@ -26,12 +34,9 @@
 
 #include <engine/Engine.hpp>
 #include <engine/initializer/EngineSubsystem.hpp>
-
-namespace pictor::render { class Renderer; }
+#include <engine/module/ISubModule.hpp>
 
 namespace pictor {
-
-class Game;
 
 class Initializer {
 public:
@@ -44,36 +49,36 @@ public:
     // 阶段 A: 引导(任务系统可用之前); 返回 false 表示引导失败
     bool PreInitialize(EngineConfig const& InConfig);
 
-    // 阶段 B + C: 注册子系统 + 图驱动初始化
-    std::expected<void, infra::TaskError> initialize();
+    /**
+     * @brief 子系统注册表(模块经它上交子系统, 所有权转移)
+     */
+    [[nodiscard]] ISubsystemRegistry& getRegistry() noexcept { return *Registry; }
 
-    // 阶段 D: 主循环单帧; 继续运行返回空值, 停止返回 QuitRequested /
-    //         失败原因错误; 冷路径异常(不应发生的故障)向上抛出, 由 Engine::loop 捕获
-    std::expected<void, infra::TaskError> tick();
+    // 阶段 C: 全部模块完成 registerSubsystems/onInitialize 后, 构建统一
+    // 依赖图并执行; 失败时回滚已 Done 的子系统
+    std::expected<void, infra::TaskError> runSubsystems();
 
-    // 阶段 E: 逆拓扑关闭(幂等)
+    // 阶段 E(子系统级): 逆拓扑关闭(幂等; 只关确已 Done 的节点)
+    void shutdownSubsystems() noexcept;
+
+    // 收尾: 子系统逆拓扑关闭 + 线程池停止 + LOG 落盘(幂等)
     void shutdown() noexcept;
 
     [[nodiscard]] infra::WorkerPool& getTaskPool() noexcept { return *TaskPool; }
     [[nodiscard]] EngineContext& context() noexcept { return Context; }
 
 private:
-    void registerSubsystems();
     std::expected<void, infra::TaskError> buildAndRun(std::chrono::milliseconds Timeout);
-    void shutdownInitialized() noexcept;
 
     // —— 成员(无后置下划线) ——
     std::unique_ptr<infra::WorkerPool> TaskPool;
     infra::GraphBuilder InitBuilder;
-    std::vector<std::unique_ptr<IEngineSubsystem>> Subsystems;
+    std::unique_ptr<ISubsystemRegistry> Registry;        // 实现位于 .cpp(含子系统所有权)
     std::unordered_map<std::string, infra::NodeId> NodeByName;
     std::unordered_map<uint32_t, IEngineSubsystem*> SubsystemByIndex;
-    std::vector<infra::NodeId> ShutdownOrder;      // 逆拓扑(后初始化先关)
+    std::vector<infra::NodeId> ShutdownOrder;            // 逆拓扑(后初始化先关)
     infra::GraphDef InitGraph;
     std::optional<infra::GraphRun> Run;
-    render::Renderer* RendererPtr = nullptr;       // 事件轮询 / 交换链重建
-    Game* GamePtr = nullptr;                       // 主循环驱动游戏逻辑与渲染
-    std::optional<std::chrono::steady_clock::time_point> LastTick;   // dt 计算
     EngineContext Context;
     EngineConfig Config;
     bool IsInitialized = false;

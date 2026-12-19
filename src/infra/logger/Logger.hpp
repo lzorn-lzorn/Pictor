@@ -443,9 +443,7 @@ namespace debug{
 template<class... ArgTypes>
 void print(std::format_string<ArgTypes...> Format, ArgTypes &&... Args) noexcept {
     try {
-        runtime::Logger::writeDebugText(
-                                        std::format(Format, std::forward<ArgTypes>(Args)...),
-                                        false);
+        runtime::Logger::writeDebugText(std::format(Format, std::forward<ArgTypes>(Args)...), false);
     }
     catch (...) {
     }
@@ -454,9 +452,7 @@ void print(std::format_string<ArgTypes...> Format, ArgTypes &&... Args) noexcept
 template<class... ArgTypes>
 void println(std::format_string<ArgTypes...> Format, ArgTypes &&... Args) noexcept {
     try {
-        runtime::Logger::writeDebugText(
-                                        std::format(Format, std::forward<ArgTypes>(Args)...),
-                                        true);
+        runtime::Logger::writeDebugText(std::format(Format, std::forward<ArgTypes>(Args)...), true);
     }
     catch (...) {
     }

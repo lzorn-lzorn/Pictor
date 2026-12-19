@@ -1,134 +1,39 @@
 //
-// Initializer.cpp — 引擎初始化编排实现
+// Initializer.cpp — 引擎初始化器实现(引导 + 子系统依赖图)
 //
 
 #include <engine/initializer/Initializer.hpp>
 
 #include <infra/logger/Logger.hpp>
 #include <infra/memory/MemoryAllocator.hpp>
-#include <infra/rhi/RhiSystem.hpp>
-
-#include <mirfak/core/RenderService.hpp>
-
-#include <game/Game.hpp>
 
 #include <cstdio>
-
-// 已存在的真实子系统(渲染 = SDL 窗口 + Vulkan 后端)
-#include <engine/renderer/Renderer.h>
+#include <memory>
 
 DECLARE_LOG_CATEGORY(LogEngine, "#7E57C2");
-DECLARE_LOG_CATEGORY(LogRender, "#26A69A");
 
 namespace pictor {
 namespace {
 
-// 渲染子系统: SDL 窗口 + RHI 系统(设备/交换链/帧槽位 + RhiThread 提交线程).
-class RendererSubsystem final : public IEngineSubsystem {
+// 子系统注册表实现: 模块上交的子系统所有权与查找(与 Initializer 同 TU,
+// runSubsystems 直接遍历 Subsystems 构建图).
+class SubsystemRegistryImpl final : public ISubsystemRegistry {
 public:
-    explicit RendererSubsystem(EngineConfig const& InConfig) : Config(InConfig) {}
-
-    std::string_view name() const noexcept override { return "renderer"; }
-
-    // SDL 窗口 + Vulkan 实例/设备/交换链必须在主线程创建
-    infra::ENamedThread affinity() const noexcept override { return infra::ENamedThread::Main; }
-
-    void declare(DependencyBuilder& Deps) override {
-        Deps.inStage(EStage::Presentation);
-        // TODO: 待 PlatformSubsystem(窗口/输入)落地后, 渲染改为
-        //       Deps.require("platform", EReadiness::CoreReady);
-        //       当前窗口职责暂留在本子系统内部.
+    void add(std::unique_ptr<IEngineSubsystem> Subsystem) override {
+        Subsystems.push_back(std::move(Subsystem));
     }
 
-    std::expected<void, infra::TaskError> onInitialize(infra::JobContext& /*Ctx*/) override {
-        // 异常(如 SDL/Vulkan 初始化失败)由图的节点 thunk 捕获并转为 NodeFailed,
-        // 触发可达后继取消.
-        Renderer = std::make_unique<render::Renderer>(Config.Title, Config.WindowWidth, Config.WindowHeight);
-
-        // RHI 系统: 后端/设备/交换链/帧槽位, 并启动 RhiThread(专用提交线程);
-        // 交换链的全部操作(acquire/present/recreate)由 RhiThread 独占执行.
-        if (!rhi::RhiSystem::self().initialize(Renderer->nativeWindowHandle(),
-                                               Renderer->pixelWidth(), Renderer->pixelHeight(),
-                                               2 /*frames in flight*/)) {
-            Renderer.reset();
-            return std::unexpected(infra::makeScopeFailedError("RHI 系统初始化失败(后端/表面不可用)"));
+    IEngineSubsystem* find(std::string_view const Name) noexcept override {
+        for (auto const& Sub : Subsystems) {
+            if (Sub->name() == Name) {
+                return Sub.get();
+            }
         }
-        LOG_INFO(LogRender, "RHI 系统就绪(RhiThread 已启动, {} 帧在途)", 2);
-
-        // mirfak 渲染服务: 设备侧缓存(着色器/材质/网格/UI) + 帧编排(RDG).
-        // 渲染器子系统负责渲染执行; 场景数据由 gameplay 提供, 渲染服务只消费.
-        mirfak::RenderSettings Settings;
-        Settings.MaxFramesInFlight = rhi::RhiSystem::self().framesInFlight();
-        if (!mirfak::RenderService::self().initialize(Settings)) {
-            rhi::RhiSystem::self().shutdown();
-            Renderer.reset();
-            return std::unexpected(infra::makeScopeFailedError("mirfak 渲染服务初始化失败"));
-        }
-        LOG_INFO(LogRender, "渲染服务就绪(mirfak: RDG/材质/场景/UI)");
-        return {};
+        return nullptr;
     }
 
-    void onShutdown() noexcept override {
-        // 顺序: 排空在途帧(槽位 fence)-> 渲染服务缓存(管线/网格/UI)-> RHI;
-        // gameplay 经逆拓扑先于本子系统关闭, 此时已无场景引用 GPU 资产.
-        if (rhi::RhiSystem::self().isInitialized()) {
-            rhi::RhiSystem::self().waitForAllFrames();
-        }
-        mirfak::RenderService::self().shutdown();
-        rhi::RhiSystem::self().shutdown();
-        Renderer.reset();
-    }
-
-    [[nodiscard]] render::Renderer& renderer() noexcept { return *Renderer; }
-
-private:
-    EngineConfig Config;                          // 成员命名: 无后置下划线
-    std::unique_ptr<render::Renderer> Renderer;
+    std::vector<std::unique_ptr<IEngineSubsystem>> Subsystems;
 };
-
-// 游戏子系统: 引擎初始化末段拉起 Game(渲染资源创建 + 帧逻辑).
-class GameplaySubsystem final : public IEngineSubsystem {
-public:
-    std::string_view name() const noexcept override { return "gameplay"; }
-
-    void declare(DependencyBuilder& Deps) override {
-        Deps.inStage(EStage::Gameplay);
-        // Game 的渲染资源依赖 RHI 系统就绪(由 renderer 子系统负责启动)
-        Deps.require("renderer", EReadiness::FullyReady);
-    }
-
-    std::expected<void, infra::TaskError> onInitialize(infra::JobContext& /*Ctx*/) override {
-        Game = std::make_unique<pictor::Game>();
-        if (!Game->initialize()) {
-            Game->shutdown();   // 失败路径自清理(该节点不进入 Done, 回滚不会回调 onShutdown)
-            Game.reset();
-            return std::unexpected(infra::makeScopeFailedError("Game 初始化失败"));
-        }
-        return {};
-    }
-
-    void onShutdown() noexcept override {
-        Game->shutdown();       // 逆拓扑保证先于 renderer(即先于 RHI 关闭)执行
-        Game.reset();
-    }
-
-    [[nodiscard]] pictor::Game& game() noexcept { return *Game; }
-
-private:
-    std::unique_ptr<pictor::Game> Game;
-};
-
-// 按名字在已注册子系统里查找(初始化结束后用于缓存渲染/游戏指针).
-[[nodiscard]] IEngineSubsystem* findSubsystem(
-    std::vector<std::unique_ptr<IEngineSubsystem>> const& Subsystems,
-    std::string_view Name) {
-    for (auto const& Sub : Subsystems) {
-        if (Sub->name() == Name) {
-            return Sub.get();
-        }
-    }
-    return nullptr;
-}
 
 } // namespace
 
@@ -136,6 +41,7 @@ private:
 
 Initializer::Initializer()
     : InitBuilder("engine_init") {
+    Registry = std::make_unique<SubsystemRegistryImpl>();
 }
 
 Initializer::~Initializer() {
@@ -145,11 +51,11 @@ Initializer::~Initializer() {
 bool Initializer::PreInitialize(EngineConfig const& InConfig) {
     Config = InConfig;
 
-    // ① 底层系统: 内存分配器 —— 必须在首次分配前配置
+    // 底层系统: 内存分配器 —— 必须在首次分配前配置
     infra::AllocatorFacade::configure(infra::AllocatorConfig{});
     // TODO: 从 EngineConfig 解析分配器参数(分片数 / 页保留 / 观测器绑定).
 
-    // ② LOG 系统: 分级日志(程序控制台 + 文件 sink), 后台线程批量落盘.
+    // LOG 系统: 分级日志(程序控制台 + 文件 sink), 后台线程批量落盘.
     //    必须先于一切子系统输出; 启动失败则引导失败(引擎无处报告错误).
     runtime::Logger::Config LogConfig = runtime::Logger::DefaultConfig;
     LogConfig.FilePath = "pictor.log";
@@ -159,7 +65,7 @@ bool Initializer::PreInitialize(EngineConfig const& InConfig) {
         return false;
     }
 
-    // ③ 任务线程池(之后 Task / TaskScope / Graph 才可用)
+    // 任务线程池(之后 Task / TaskScope / Graph 才可用)
     TaskPool = std::make_unique<infra::WorkerPool>(infra::WorkerPoolConfig{
         .WorkerCount              = Config.WorkerCount,   // 0 = 硬件并发
         .EnablePrewarmThreadCache = true,
@@ -171,7 +77,7 @@ bool Initializer::PreInitialize(EngineConfig const& InConfig) {
     return true;
 }
 
-std::expected<void, infra::TaskError> Initializer::initialize() {
+std::expected<void, infra::TaskError> Initializer::runSubsystems() {
     if (!TaskPool) {
         return std::unexpected(infra::makeScopeFailedError("必须先调用 PreInitialize"));
     }
@@ -179,33 +85,9 @@ std::expected<void, infra::TaskError> Initializer::initialize() {
         return std::unexpected(infra::makeScopeFailedError("引擎已初始化"));
     }
 
-    // 阶段 B: 注册子系统并声明依赖
-    registerSubsystems();
-
-    // 阶段 C: 构建依赖图并并行执行
-    auto Result = buildAndRun(std::chrono::seconds(120));
-    if (!Result) {
-        shutdownInitialized();   // 回滚已初始化子系统
-        return Result;
-    }
-
-    // 缓存渲染/游戏指针供主循环驱动
-    if (auto* Sub = findSubsystem(Subsystems, "renderer")) {
-        RendererPtr = &static_cast<RendererSubsystem*>(Sub)->renderer();
-    }
-    if (auto* Sub = findSubsystem(Subsystems, "gameplay")) {
-        GamePtr = &static_cast<GameplaySubsystem*>(Sub)->game();
-    }
-
-    IsInitialized = true;
-    LOG_INFO(LogEngine, "引擎初始化完成");
-    return {};
-}
-
-void Initializer::registerSubsystems() {
-    // —— 真实子系统 ——
-    {
-        auto Sub = std::make_unique<RendererSubsystem>(Config);
+    // 阶段 B: 各模块已把子系统注册进注册表, 这里统一声明依赖并建图节点.
+    auto& Subs = static_cast<SubsystemRegistryImpl&>(*Registry).Subsystems;
+    for (auto const& Sub : Subs) {
         SubsystemDecl Decl;
         Decl.Name = Sub->name();
         {
@@ -232,50 +114,18 @@ void Initializer::registerSubsystems() {
             }
         }
         // TODO: 软依赖(requireOptionally): 对方存在才加边, 缺失则本系统降级启动.
-
-        Subsystems.push_back(std::move(Sub));
-    }
-    {
-        auto Sub = std::make_unique<GameplaySubsystem>();
-        SubsystemDecl Decl;
-        Decl.Name = Sub->name();
-        {
-            DependencyBuilder Deps(Decl);
-            Sub->declare(Deps);
-        }
-
-        infra::NodeId Node = InitBuilder.addNode(Decl.Name, initSubsystemThunk, infra::GraphNodeOptions{
-            .Priority = Sub->priority(),
-            .Affinity = Sub->affinity(),
-            .User     = Sub.get(),
-        });
-        NodeByName.emplace(std::string(Decl.Name), Node);
-        SubsystemByIndex.emplace(Node.Index, Sub.get());
-
-        for (std::string_view Dep : Decl.HardDeps) {
-            auto Found = NodeByName.find(std::string(Dep));
-            if (Found != NodeByName.end()) {
-                InitBuilder.addDependency(Found->second, Node);
-            } else {
-                LOG_WARNING(LogEngine, "子系统 '{}' 依赖缺失的 '{}', 已跳过", Decl.Name, Dep);
-            }
-        }
-
-        Subsystems.push_back(std::move(Sub));
     }
 
-    // —— 缺失子系统(TODO): 待实现后在此按同样方式注册 ——
-    // TODO: PlatformSubsystem  (窗口/输入/文件系统/网络, Stage::Platform)
-    //       —— 拆分 Renderer 的 SDL 窗口职责, 渲染改为 require("platform").
-    // TODO: ConfigSubsystem    (infra::serde 配置加载, Stage::Foundation)
-    // TODO: AssetSubsystem     (资源流式加载; 异步用 JobContext::addExtraDependency,
-    //                           Stage::Foundation)
-    // TODO: AudioSubsystem     (Stage::Presentation)
-    // TODO: UiSubsystem        (Stage::Presentation)
-    // TODO: PhysicsSubsystem   (Stage::Simulation)
-    // TODO: ScriptSubsystem    (脚本 VM, Stage::Simulation)
-    // TODO: WorldSubsystem     (Stage::Simulation)
-    // TODO: LevelSubsystem     (关卡/玩家, Stage::Gameplay)
+    // 阶段 C: 构建依赖图并并行执行
+    auto Result = buildAndRun(std::chrono::seconds(120));
+    if (!Result) {
+        shutdownSubsystems();   // 回滚已初始化子系统
+        return Result;
+    }
+
+    IsInitialized = true;
+    LOG_INFO(LogEngine, "引擎初始化完成");
+    return {};
 }
 
 std::expected<void, infra::TaskError> Initializer::buildAndRun(std::chrono::milliseconds Timeout) {
@@ -298,57 +148,7 @@ std::expected<void, infra::TaskError> Initializer::buildAndRun(std::chrono::mill
     return {};
 }
 
-std::expected<void, infra::TaskError> Initializer::tick() {
-    if (!RendererPtr || !GamePtr) {
-        return std::unexpected(infra::makeScopeFailedError("渲染/游戏子系统未就绪"));
-    }
-
-    // 事件轮询: 窗口关闭/退出请求 -> QuitRequested, 主循环正常停止
-    if (!RendererPtr->pollEvents()) {
-        return std::unexpected(infra::makeQuitRequestedError("用户请求关闭窗口"));
-    }
-
-    // 窗口像素尺寸变化 -> 交换链重建(RhiThread 内执行)
-    uint32_t ResizeWidth = 0, ResizeHeight = 0;
-    if (RendererPtr->takePendingResize(ResizeWidth, ResizeHeight)) {
-        rhi::RhiSystem::self().onResize(ResizeWidth, ResizeHeight);
-    }
-
-    // ③ 帧时间步进
-    auto const Now = std::chrono::steady_clock::now();
-    float const DeltaSeconds = LastTick
-        ? std::chrono::duration<float>(Now - *LastTick).count()
-        : 0.0f;
-    LastTick = Now;
-
-    // ④ 游戏逻辑: 场景数据由 Game 提供(更新 + UI 构建 + 提交),
-    //    渲染由 mirfak::RenderService 执行; 指针输入经外壳翻译传入
-    render::MouseState const Mouse = RendererPtr->takeMouseState();
-    GamePtr->tick(DeltaSeconds, GameInput{
-        .MouseX = Mouse.X,
-        .MouseY = Mouse.Y,
-        .LeftPressed = Mouse.Pressed,
-        .LeftHeld = Mouse.Held,
-    });
-
-    // TODO: 运行期主线程命名队列 + 帮忙执行
-    //       TaskPool->pumpNamed(infra::ENamedThread::Main);
-    //       TaskPool->tryExecuteOne();
-    return {};
-}
-
-void Initializer::shutdown() noexcept {
-    shutdownInitialized();
-    if (TaskPool) {
-        TaskPool->requestStop();
-        TaskPool.reset();
-    }
-    // LOG 系统最后停止(其余子系统日志均已落盘); 停止前输出关闭记录.
-    LOG_INFO(LogEngine, "引擎已关闭");
-    runtime::Logger::self().stop();
-}
-
-void Initializer::shutdownInitialized() noexcept {
+void Initializer::shutdownSubsystems() noexcept {
     // 逆拓扑关闭: 只关"确已 Done"的子系统(部分失败的回滚同理)
     for (infra::NodeId Node : ShutdownOrder) {
         if (Run && Run->getNodeState(Node) != infra::ENodeState::Done) {
@@ -360,10 +160,19 @@ void Initializer::shutdownInitialized() noexcept {
         }
     }
     SubsystemByIndex.clear();
-    RendererPtr = nullptr;
-    GamePtr = nullptr;
     Run.reset();
     IsInitialized = false;
+}
+
+void Initializer::shutdown() noexcept {
+    shutdownSubsystems();
+    if (TaskPool) {
+        TaskPool->requestStop();
+        TaskPool.reset();
+    }
+    // LOG 系统最后停止(其余子系统日志均已落盘); 停止前输出关闭记录.
+    LOG_INFO(LogEngine, "引擎已关闭");
+    runtime::Logger::self().stop();
 }
 
 } // namespace pictor
