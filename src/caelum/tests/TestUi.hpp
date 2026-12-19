@@ -4,12 +4,12 @@
 
 #include "TestFramework.hpp"
 
-#include <caelum/ui/PaintContext.hpp>
-#include <caelum/ui/Root.hpp>
-#include <caelum/ui/WidgetGeometry.hpp>
-#include <caelum/ui/widgets/Button.hpp>
-#include <caelum/ui/widgets/CanvasPanel.hpp>
-#include <caelum/ui/widgets/FlexibleBox.hpp>
+#include <caelum/PaintContext.hpp>
+#include <caelum/Root.hpp>
+#include <caelum/WidgetGeometry.hpp>
+#include <caelum/Button.hpp>
+#include <caelum/CanvasPanel.hpp>
+#include <caelum/FlexibleBox.hpp>
 
 #include <cmath>
 #include <string>

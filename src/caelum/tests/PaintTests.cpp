@@ -72,11 +72,35 @@ CAELUM_TEST(ClipStackAndIgnoreParent)
     Ctx.FillRect({0, 0, 10, 10}, {1, 1, 1, 1});
     CAELUM_CHECK(List.Batches.back().Clip == std::optional<Rect>({0, 0, 50, 50}));
 
+    // 评审 P2-5 契约: IgnoreParentClip = 只取自身矩形(而非完全无裁剪).
     Ctx.PushClip({0, 0, 5, 5}, /*IgnoreParentClip*/ true);
     Ctx.FillRect({0, 0, 1, 1}, {1, 1, 1, 1});
-    CAELUM_CHECK(!List.Batches.back().Clip.has_value());   // tooltip 越界绘制(§4.3)
+    CAELUM_CHECK(List.Batches.back().Clip == std::optional<Rect>({0, 0, 5, 5}));
     Ctx.PopClip();
     Ctx.PopClip();
+    List.Validate();
+}
+
+CAELUM_TEST(ClipIntersectsAndBakesToRootSpace)
+{
+    UIDrawList List;
+    PaintContext Ctx(List);
+
+    // 嵌套裁剪: 与父相交(半开区间).
+    Ctx.PushClip({0, 0, 10, 10});
+    Ctx.PushClip({2, 2, 20, 20});
+    Ctx.FillRect({0, 0, 30, 30}, {1, 1, 1, 1});
+    CAELUM_CHECK(List.Batches.back().Clip == std::optional<Rect>({2, 2, 8, 8}));
+    Ctx.PopClip();
+    Ctx.PopClip();
+
+    // 平移下的裁剪烘焙: 裁剪与顶点同处根空间(评审 P2-5).
+    Ctx.PushTransform(WidgetGeometry::Translation({100, 50}));
+    Ctx.PushClip({0, 0, 10, 10});
+    Ctx.FillRect({0, 0, 10, 10}, {1, 1, 1, 1});
+    CAELUM_CHECK(List.Batches.back().Clip == std::optional<Rect>({100, 50, 10, 10}));
+    Ctx.PopClip();
+    Ctx.PopTransform();
     List.Validate();
 }
 

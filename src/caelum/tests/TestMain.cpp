@@ -15,11 +15,15 @@
 // 实现约束: 返回指针必须是分配块基址、且不得占用 P[-1] 存储元数据 ——
 // MSVC STL 的向量分配路径(_Allocate_manually_vector_aligned)会自行使用
 // 返回指针前的字存偏移, 覆写若在此写入会造成 Release 堆损坏。
-// 对齐路径直接经 _aligned_malloc/_aligned_free(基址即返回指针, 语义与
-// CRT 默认一致), 普通路径经 malloc/free。
+// 对齐路径: Windows 经 _aligned_malloc/_aligned_free(基址即返回指针, 语义与
+// CRT 默认一致), POSIX(macOS/Linux)经 posix_memalign/free;
+// 普通路径经 malloc/free。
 
-#include <cstdlib>
-#include <malloc.h>
+#if defined(_WIN32)
+#    include <malloc.h>   // _aligned_malloc / _aligned_free
+#else
+#    include <cstdlib>    // posix_memalign / free
+#endif
 #include <new>
 
 namespace {
@@ -49,12 +53,29 @@ void* TrackedAlignedAllocate(std::size_t Size, std::size_t Alignment)
     const std::size_t Align = Alignment > alignof(std::max_align_t)
                                   ? Alignment
                                   : static_cast<std::size_t>(alignof(std::max_align_t));
+#if defined(_WIN32)
     void* P = _aligned_malloc(Size ? Size : 1, Align);
+#else
+    void* P = nullptr;
+    if (posix_memalign(&P, Align, Size ? Size : 1) != 0)
+    {
+        P = nullptr;
+    }
+#endif
     if (!P)
     {
         throw std::bad_alloc();
     }
     return P;
+}
+
+void TrackedAlignedFree(void* P) noexcept
+{
+#if defined(_WIN32)
+    TrackedAlignedFree(P);
+#else
+    std::free(P);
+#endif
 }
 
 } // namespace
@@ -101,22 +122,22 @@ void operator delete[](void* P, std::size_t) noexcept
 
 void operator delete(void* P, std::align_val_t) noexcept
 {
-    _aligned_free(P);
+    TrackedAlignedFree(P);
 }
 
 void operator delete[](void* P, std::align_val_t) noexcept
 {
-    _aligned_free(P);
+    TrackedAlignedFree(P);
 }
 
 void operator delete(void* P, std::size_t, std::align_val_t) noexcept
 {
-    _aligned_free(P);
+    TrackedAlignedFree(P);
 }
 
 void operator delete[](void* P, std::size_t, std::align_val_t) noexcept
 {
-    _aligned_free(P);
+    TrackedAlignedFree(P);
 }
 
 // ============================ 框架实现 ========================================
