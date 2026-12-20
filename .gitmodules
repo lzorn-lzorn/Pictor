@@ -21,3 +21,33 @@
 [submodule "external/libpng"]
     path = external/libpng
     url = https://github.com/pnggroup/libpng.git
+[submodule "external/KTX-Software"]
+    path = external/KTX-Software
+    url = https://github.com/KhronosGroup/KTX-Software.git
+[submodule "external/assimp"]
+	path = external/assimp
+	url = https://github.com/assimp/assimp.git
+[submodule "external/libavif"]
+	path = external/libavif
+	url = https://github.com/AOMediaCodec/libavif.git
+[submodule "external/libjpeg-turbo"]
+	path = external/libjpeg-turbo
+	url = https://github.com/libjpeg-turbo/libjpeg-turbo.git
+[submodule "external/libwebp"]
+	path = external/libwebp
+	url = https://github.com/webmproject/libwebp.git
+[submodule "external/lunasvg"]
+	path = external/lunasvg
+	url = https://github.com/sammycage/lunasvg.git
+[submodule "external/OpenUSD"]
+	path = external/OpenUSD
+	url = https://github.com/PixarAnimationStudios/OpenUSD.git
+[submodule "external/tinygltf"]
+	path = external/tinygltf
+	url = https://github.com/syoyo/tinygltf.git
+[submodule "external/ufbx"]
+	path = external/ufbx
+	url = https://github.com/ufbx/ufbx.git
+[submodule "external/stb"]
+	path = external/stb
+	url = https://github.com/nothings/stb.git
