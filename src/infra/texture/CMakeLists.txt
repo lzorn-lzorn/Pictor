@@ -20,6 +20,17 @@ set(KTX_EMBED_BITCODE OFF CACHE BOOL "" FORCE)
 set(LIBKTX_FEATURE_VK_UPLOAD OFF CACHE BOOL "" FORCE)
 set(LIBKTX_FEATURE_GL_UPLOAD OFF CACHE BOOL "" FORCE)
 set(LIBKTX_FEATURE_ETC_UNPACK OFF CACHE BOOL "" FORCE)
+# Pictor patch: 引擎只消费"解释侧"(解析/校验/basis 转码) ——
+# 编码器(basis 编码 + ASTC 编码)整体裁剪: 不构建 basisu_encoder/astc-encoder,
+# libktx 只链接 basisu_transcoder(转码实现 + zstd).
+set(KTX_FEATURE_ASTC OFF CACHE BOOL "" FORCE)
+set(KTX_FEATURE_BASISU_ENCODE OFF CACHE BOOL "" FORCE)
+
+# 裁剪补丁在 configure 期应用(submodule 工作树不改; 重新拉取后自动生效):
+# 新增 basisu_transcoder 目标与上述两个开关, 锚点不匹配时显式失败.
+include(${CMAKE_SOURCE_DIR}/cmake/ApplyKtxPatches.cmake)
+apply_ktx_patches(${CMAKE_SOURCE_DIR}/external/KTX-Software)
+
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/KTX-Software
                  ${CMAKE_BINARY_DIR}/external/KTX-Software
                  EXCLUDE_FROM_ALL)

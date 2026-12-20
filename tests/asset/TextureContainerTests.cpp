@@ -1,9 +1,12 @@
 // TextureContainerTests.cpp — 容器纹理(KTX1/KTX2/DDS)导入与转码的契约测试.
 //
-// 测试进程内直接用 libktx 写侧 API(链接 ktx 目标)生成 KTX2 文件,
-// 覆盖: 透传/元数据/转码/非转码拒绝/损坏拒绝/DDS 各变体/KTX1 手工构造。
+// 普通 RGBA8 KTX2 用 libktx 写侧 API(链接 ktx 目标)进程内生成;
+// basis 超压缩夹具用预生成字节(tests/asset/resources/Basis4x4Ktx2.hpp,
+// 编码器已从构建裁剪, 无法进程内编码)。
 
 #include "TestHarness.hpp"
+
+#include "resources/Basis4x4Ktx2.hpp"
 
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/ImportService.hpp>
@@ -15,6 +18,7 @@
 
 #include <ktx.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -75,58 +79,11 @@ inline constexpr uint32_t VkFormatRgba8Unorm = 37;   // VK_FORMAT_R8G8B8A8_UNORM
     return Out;
 }
 
-/** @brief RGBA8 KTX2 → ETC1S basis 超压缩(4x4 均匀色, 单块, 可无损往返)。 */
-[[nodiscard]] std::vector<std::byte> makeBasisKtx2(uint32_t Width, uint32_t Height,
-                                                   uint32_t FillRgba)
+/** @brief basis 夹具字节(4x4 均匀色 ETC1S; 见 resources/Basis4x4Ktx2.hpp)。 */
+[[nodiscard]] std::vector<std::byte> basisFixtureBytes()
 {
-    REQUIRE(Width >= 4 && Height >= 4 && Width % 4 == 0 && Height % 4 == 0);
-    ktxTextureCreateInfo Info{};
-    Info.vkFormat = VkFormatRgba8Unorm;
-    Info.baseWidth = Width;
-    Info.baseHeight = Height;
-    Info.baseDepth = 1;
-    Info.numDimensions = 2;
-    Info.numLevels = 1;
-    Info.numLayers = 1;
-    Info.numFaces = 1;
-    Info.isArray = KTX_FALSE;
-    Info.generateMipmaps = KTX_FALSE;
-
-    std::vector<uint8_t> Pixels(static_cast<size_t>(Width) * Height * 4);
-    for (size_t Index = 0; Index < Pixels.size(); Index += 4) {
-        Pixels[Index + 0] = static_cast<uint8_t>(FillRgba & 0xFFu);
-        Pixels[Index + 1] = static_cast<uint8_t>((FillRgba >> 8) & 0xFFu);
-        Pixels[Index + 2] = static_cast<uint8_t>((FillRgba >> 16) & 0xFFu);
-        Pixels[Index + 3] = static_cast<uint8_t>((FillRgba >> 24) & 0xFFu);
-    }
-
-    ktxTexture2* Texture = nullptr;
-    REQUIRE(ktxTexture2_Create(&Info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &Texture)
-            == KTX_SUCCESS);
-    REQUIRE(Texture != nullptr);
-    struct Guard {
-        ktxTexture2* Texture;
-        ~Guard() { if (Texture) { ktxTexture_Destroy(ktxTexture(Texture)); } }
-    } GuardValue{Texture};
-
-    REQUIRE(ktxTexture_SetImageFromMemory(ktxTexture(Texture), 0, 0, 0,
-                                          Pixels.data(), Pixels.size())
-            == KTX_SUCCESS);
-
-    ktxBasisParams Params{};
-    Params.structSize = sizeof(Params);
-    Params.codec = KTX_BASIS_CODEC_ETC1S;
-    Params.etc1sCompressionLevel = KTX_ETC1S_DEFAULT_COMPRESSION_LEVEL;
-    Params.threadCount = 1;
-    REQUIRE(ktxTexture2_CompressBasisEx(Texture, &Params) == KTX_SUCCESS);
-
-    ktx_uint8_t* Data = nullptr;
-    ktx_size_t Size = 0;
-    REQUIRE(ktxTexture2_WriteToMemory(Texture, &Data, &Size) == KTX_SUCCESS);
-    std::vector<std::byte> Out(Size);
-    std::memcpy(Out.data(), Data, Size);
-    free(Data);
-    return Out;
+    return std::vector<std::byte>(testfixtures::Basis4x4Ktx2.begin(),
+                                  testfixtures::Basis4x4Ktx2.end());
 }
 
 /** @brief 手工构造 KTX1(未压缩 RGBA8, 2x2): identifier + 64B 头 + 像素。 */
@@ -138,8 +95,9 @@ inline constexpr uint32_t VkFormatRgba8Unorm = 37;   // VK_FORMAT_R8G8B8A8_UNORM
         }
     };
     std::vector<std::byte> Out;
-    for (uint8_t const Byte : {0xABu, 0x4Bu, 0x54u, 0x58u, 0x20u, 0x31u, 0x31u,
-                               0xBBu, 0x0Du, 0x0Au, 0x1Au, 0x0Au}) {
+    static constexpr std::array<uint8_t, 12> Ktx1Identifier = {
+        0xAB, 0x4B, 0x54, 0x58, 0x20, 0x31, 0x31, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+    for (uint8_t const Byte : Ktx1Identifier) {
         Out.push_back(static_cast<std::byte>(Byte));
     }
     PushU32(Out, 0x04030201u);   // 小端标记
@@ -292,7 +250,7 @@ TEST_CASE(Ktx2PassThroughImportsWithMetadata)
 TEST_CASE(Ktx2BasisPassThroughKeepsSupercompression)
 {
     ContainerFixture Fixture;
-    std::vector<std::byte> const Source = makeBasisKtx2(4, 4, 0x0A141E28u);
+    std::vector<std::byte> const Source = basisFixtureBytes();
     auto const Result = Fixture.Service->importBytes(
         Fixture.makeRequest("albedo.ktx2", ETextureImportMode::PassThrough), Source);
     REQUIRE(Result.has_value());
@@ -310,8 +268,8 @@ TEST_CASE(Ktx2BasisPassThroughKeepsSupercompression)
 TEST_CASE(Ktx2BasisTranscodeToRgba8)
 {
     ContainerFixture Fixture;
-    // 4-bit 端点量化下精确可表示的均匀色(0x00/0x11/0x22/0x33 为 17 的倍数)
-    std::vector<std::byte> const Source = makeBasisKtx2(4, 4, 0x33221100u);
+    // 预生成 basis 夹具(4x4 均匀色 0x00/0x11/0x22/0x33; 4-bit 端点量化下精确)
+    std::vector<std::byte> const Source = basisFixtureBytes();
     auto const Result = Fixture.Service->importBytes(
         Fixture.makeRequest("albedo.ktx2", ETextureImportMode::TranscodeRgba8), Source);
     REQUIRE(Result.has_value());
