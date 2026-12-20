@@ -4,7 +4,7 @@ add_library(EngineAsset STATIC
 )
 add_library(pictor::EngineAsset ALIAS EngineAsset)
 target_include_directories(EngineAsset PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
-target_link_libraries(EngineAsset PUBLIC Infra InfraImage InfraTexture Caelum)
+target_link_libraries(EngineAsset PUBLIC Infra InfraTexture Caelum)
 target_compile_features(EngineAsset PUBLIC cxx_std_23)
 
 if(MSVC)

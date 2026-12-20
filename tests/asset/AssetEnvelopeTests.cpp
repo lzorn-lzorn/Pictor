@@ -3,7 +3,7 @@
 #include "TestHarness.hpp"
 
 #include <infra/asset/Asset.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 
 #include <cstdint>
 #include <string>
@@ -26,7 +26,7 @@ namespace {
 
 TEST_CASE(AssetPackUnpackRoundtrip)
 {
-    Url const Source = Url::parse("content/test.bin");
+    infra::url::Url const Source = infra::url::Url::parse("content/test.bin");
     auto const Payload = makeBytes(256, 7);
     Asset const Original = Asset::fromBytes(Source, EAssetType::Unknown, Payload);
 
@@ -46,10 +46,10 @@ TEST_CASE(AssetPackUnpackRoundtrip)
 
 TEST_CASE(AssetPackCarriesDependencies)
 {
-    Url const Source = Url::parse("content/ui.uid");
-    std::vector<Url> Dependencies = {
-        Url::parse("content/fonts/main.ttf"),
-        Url::parse("content/textures/icon.png"),
+    infra::url::Url const Source = infra::url::Url::parse("content/ui.uid");
+    std::vector<infra::url::Url> Dependencies = {
+        infra::url::Url::parse("content/fonts/main.ttf"),
+        infra::url::Url::parse("content/textures/icon.png"),
     };
     Asset AssetValue = Asset::fromUrl(Source, EAssetType::UiDesc);
     REQUIRE(AssetValue.finishLoad(makeBytes(16), Dependencies).has_value());
@@ -66,14 +66,14 @@ TEST_CASE(AssetPackCarriesDependencies)
 TEST_CASE(AssetUnpackRejectsBadMagic)
 {
     auto Blob = makeBytes(64, 0);
-    auto const Result = Asset::unpack(Blob, Url::parse("x.pas"));
+    auto const Result = Asset::unpack(Blob, infra::url::Url::parse("x.pas"));
     CHECK(!Result.has_value());
     CHECK(Result.error().find("magic") != std::string::npos);
 }
 
 TEST_CASE(AssetUnpackRejectsTruncated)
 {
-    Url const Source = Url::parse("content/test.bin");
+    infra::url::Url const Source = infra::url::Url::parse("content/test.bin");
     Asset const Original = Asset::fromBytes(Source, EAssetType::Unknown, makeBytes(128, 3));
     auto const Packed = Original.pack();
     REQUIRE(Packed.has_value());
@@ -86,7 +86,7 @@ TEST_CASE(AssetUnpackRejectsTruncated)
 
 TEST_CASE(AssetUnpackRejectsCorruptedPayload)
 {
-    Url const Source = Url::parse("content/test.bin");
+    infra::url::Url const Source = infra::url::Url::parse("content/test.bin");
     Asset const Original = Asset::fromBytes(Source, EAssetType::Unknown, makeBytes(128, 3));
     auto const Packed = Original.pack();
     REQUIRE(Packed.has_value());
@@ -101,7 +101,7 @@ TEST_CASE(AssetUnpackRejectsCorruptedPayload)
 
 TEST_CASE(AssetUnpackRejectsCorruptedHeader)
 {
-    Url const Source = Url::parse("content/test.bin");
+    infra::url::Url const Source = infra::url::Url::parse("content/test.bin");
     Asset const Original = Asset::fromBytes(Source, EAssetType::Unknown, makeBytes(64, 1));
     auto const Packed = Original.pack();
     REQUIRE(Packed.has_value());
@@ -116,10 +116,10 @@ TEST_CASE(AssetUnpackRejectsCorruptedHeader)
 
 TEST_CASE(AssetUnpackRejectsTruncatedDependencyTable)
 {
-    Url const Source = Url::parse("content/ui.uid");
+    infra::url::Url const Source = infra::url::Url::parse("content/ui.uid");
     Asset AssetValue = Asset::fromUrl(Source, EAssetType::UiDesc);
     REQUIRE(AssetValue.finishLoad(makeBytes(8),
-                                  {Url::parse("content/fonts/main.ttf")}).has_value());
+                                  {infra::url::Url::parse("content/fonts/main.ttf")}).has_value());
     auto const Packed = AssetValue.pack();
     REQUIRE(Packed.has_value());
 
@@ -133,7 +133,7 @@ TEST_CASE(AssetUnpackRejectsTruncatedDependencyTable)
 
 TEST_CASE(AssetFinishLoadRejectsDoubleInjection)
 {
-    Asset AssetValue = Asset::fromUrl(Url::parse("content/a.bin"), EAssetType::Unknown);
+    Asset AssetValue = Asset::fromUrl(infra::url::Url::parse("content/a.bin"), EAssetType::Unknown);
     REQUIRE(AssetValue.finishLoad(makeBytes(4)).has_value());
     auto const Second = AssetValue.finishLoad(makeBytes(4));
     CHECK(!Second.has_value());
@@ -141,15 +141,15 @@ TEST_CASE(AssetFinishLoadRejectsDoubleInjection)
 
 TEST_CASE(AssetInferTypeFromUrl)
 {
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("cube.obj")), EAssetType::Mesh);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("hero.fbx")), EAssetType::Mesh);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("icon.png")), EAssetType::Image);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("albedo.dds")), EAssetType::TextureContainer);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("albedo.ktx2")), EAssetType::TextureContainer);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("panel.uid")), EAssetType::UiDesc);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("main.ttf")), EAssetType::Font);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("noext")), EAssetType::Unknown);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("UPPER.PNG")), EAssetType::Image);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("cube.obj")), EAssetType::Mesh);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("hero.fbx")), EAssetType::Mesh);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("icon.png")), EAssetType::Texture);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("albedo.dds")), EAssetType::TextureContainer);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("albedo.ktx2")), EAssetType::TextureContainer);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("panel.uid")), EAssetType::UiDesc);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("main.ttf")), EAssetType::Font);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("noext")), EAssetType::Unknown);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("UPPER.PNG")), EAssetType::Texture);
 }
 
 TEST_CASE(GIdToStringParseRoundtrip)

@@ -6,7 +6,7 @@
 #
 # 职责: 模块体系(Initializer/ModuleManager)+ 内置模块(renderer/ui)+
 # 运行时加载游戏模块(game.dll, ISubModule 生命周期). 底层底座(内存/日志/
-# 任务池/窗口/RHI)由 infra/driver 的 InfraDriver 在引擎之前启动, 引擎经
+# 任务池/窗口/RHI)由 infra/launcher/driver 的 InfraDriver 在引擎之前启动, 引擎经
 # 引用消费, 不再拥有这些服务.
 #
 # 构建模式(本文件只做【整合】, 不直接链接任何外部库):
@@ -49,7 +49,7 @@ target_link_libraries(Engine PRIVATE
     MirfakCore MirfakRDG MirfakShaders MirfakMaterial MirfakRender MirfakOffline
     InfraDriver InfraModuleLoader Infra)
 
-foreach(_dep IN ITEMS Caelum InfraImage InfraTexture MirfakScene MirfakUI InfraLogger EngineAsset)
+foreach(_dep IN ITEMS Caelum InfraTexture MirfakScene MirfakUI InfraLogger EngineAsset)
     target_link_libraries(Engine PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,${_dep}>)
 endforeach()
 target_compile_features(Engine PUBLIC cxx_std_23)

@@ -4,7 +4,7 @@
 //   * 持有翻译器注册表 / 产物缓存 / 资产数据库 / 运行时资产管理器 /
 //     导入编排服务的实例(单所有者);
 //   * 首次访问(self())时把全部资产集成显式注册进来: 内置翻译器
-//     (PasTranslator 引擎自导入 / ObjTranslator)、infra::image 的图像集成、
+//     (PasTranslator 引擎自导入 / ObjTranslator)、infra::texture 的纹理集成、
 //     caelum 的 UI 描述集成; 内置 Mesh/Scene/Font codec 由
 //     AssetCodecRegistry::instance() 自注册;
 //   * 依赖注入的边界止于本模块: 引擎其他部分只经 self() 使用现成服务;

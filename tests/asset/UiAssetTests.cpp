@@ -8,7 +8,7 @@
 
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/ImportService.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
 
 #include <cstring>
@@ -61,7 +61,7 @@ TEST_CASE(UiDescJsonImportsToWidgetTree)
 {
     UiFixture Fixture;
     ImportRequest Request;
-    Request.Source = Url::parse("panel.uid");
+    Request.Source = infra::url::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes(ValidUiDesc));
     REQUIRE(Result.has_value());
     CHECK_EQ(Result->AssetValue.type(), EAssetType::UiDesc);
@@ -85,7 +85,7 @@ TEST_CASE(UiDescInvalidJsonRejected)
 {
     UiFixture Fixture;
     ImportRequest Request;
-    Request.Source = Url::parse("panel.uid");
+    Request.Source = infra::url::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes("{ not json"));
     CHECK(!Result.has_value());
     CHECK_EQ(Result.error().Code, EImportErrorCode::TranslateFailed);
@@ -96,7 +96,7 @@ TEST_CASE(UiDescMissingSchemaRejected)
 {
     UiFixture Fixture;
     ImportRequest Request;
-    Request.Source = Url::parse("panel.uid");
+    Request.Source = infra::url::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(
         Request, Fixture.asBytes(R"({ "root": { "type": "Canvas" } })"));
     CHECK(!Result.has_value());
@@ -107,7 +107,7 @@ TEST_CASE(UiDescUnknownSchemaWarnsAndContinues)
 {
     UiFixture Fixture;
     ImportRequest Request;
-    Request.Source = Url::parse("panel.uid");
+    Request.Source = infra::url::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes(R"({
       "schema": "pictor.ui/99",
       "root": { "type": "Canvas" }
@@ -126,7 +126,7 @@ TEST_CASE(UiDescDecodeFailureIsExplicit)
 {
     // 绕过翻译器注入非法负载: 解码失败状态显式(State=Failed, error 非空)
     std::vector<std::byte> const Garbage = {std::byte{'x'}};
-    Asset AssetValue = Asset::fromBytes(Url::parse("panel.uid"), EAssetType::UiDesc, Garbage);
+    Asset AssetValue = Asset::fromBytes(infra::url::Url::parse("panel.uid"), EAssetType::UiDesc, Garbage);
     CHECK(AssetValue.as<caelum::ui::UiWidgetTree>() == nullptr);
     CHECK(AssetValue.state() == EAssetState::Failed);
     CHECK(!AssetValue.error().empty());
@@ -137,7 +137,7 @@ TEST_CASE(UiDescUnknownWidgetTypeSkipsNodeWithWarning)
     // 未知控件类型: UiLoader 降级(告警 + 跳过节点), 导入本身成功
     UiFixture Fixture;
     ImportRequest Request;
-    Request.Source = Url::parse("panel.uid");
+    Request.Source = infra::url::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes(R"({
       "schema": "pictor.ui/1",
       "root": { "type": "Canvas", "children": [ { "type": "NoSuchWidget" } ] }

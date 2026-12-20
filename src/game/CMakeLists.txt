@@ -28,7 +28,7 @@ else()
         shell/RootEntry.cpp
     )
     target_link_libraries(Game PUBLIC
-        Infra InfraDriver InfraModuleLoader InfraLogger Mirfak Caelum InfraImage)
+        Infra InfraDriver InfraModuleLoader InfraLogger Mirfak Caelum InfraTexture)
 endif()
 
 target_compile_features(Game PUBLIC cxx_std_23)

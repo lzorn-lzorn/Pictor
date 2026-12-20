@@ -3,11 +3,11 @@
 # (翻译层/策略层/缓存/数据库/编排服务). OBJECT 库: 目标文件由伞形目标
 # Infra 聚合.
 add_library(InfraAsset OBJECT
-    Url.cpp
     Asset.cpp
     AssetCodec.cpp
-    FontFile.cpp
     AssetManager.cpp
+    # —— 字体封装 ——
+    font/FontFile.cpp
     # —— 导入管线核心 ——
     ImportSettings.cpp
     AssetCache.cpp
@@ -37,7 +37,7 @@ target_link_libraries(InfraAsset PUBLIC
 
 # InfraAssetApi — 资产模块的"头文件接口"(INTERFACE, 不携带对象文件).
 # OBJECT 库一旦被其它静态库链接, 其对象文件会嵌入该静态库 —— 引擎对
-# InfraImage/Caelum 做 WHOLE_ARCHIVE 整库并入时会与 Infra 伞形库内的同一批
+# InfraTexture/Caelum 做 WHOLE_ARCHIVE 整库并入时会与 Infra 伞形库内的同一批
 # 对象重复定义(LNK2005)。业务模块只经本目标 PUBLIC 传播资产 API,
 # 对象文件仍仅由伞形目标 Infra 聚合一次。
 add_library(InfraAssetApi INTERFACE)
@@ -51,3 +51,8 @@ if(MSVC)
 else()
     target_compile_options(InfraAsset PRIVATE -Wall -Wextra)
 endif()
+
+# —— 具体资产类型的导入实现(后置于 InfraAssetApi: 均经其头文件接口单向
+#    依赖资产模块, 资产模块不感知具体类型) ——
+#   * texture — 纹理资产(源图 stb 解码 + KTX1/KTX2/DDS 容器, 单一目标).
+add_subdirectory(texture)

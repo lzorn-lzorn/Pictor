@@ -10,7 +10,7 @@
 // 是进程内静态核心的唯一所有者.
 //
 
-#include <infra/driver/InfraDriver.hpp>
+#include <infra/launcher/driver/InfraDriver.hpp>
 #include <infra/rhi/RhiSystem.hpp>
 
 #include <mirfak/core/RenderService.hpp>

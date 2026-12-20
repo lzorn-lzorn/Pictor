@@ -44,11 +44,11 @@
 //   GId       : 跨会话持久身份(引用、序列化); Url.hash 只作进程内键
 //   Handle    : 运行时槽位句柄(AssetManager 内部), 不持久化
 //   Any       : Ready 后原生对象缓存(infra/containers/Any.hpp)
-//   ImageFile : Image 类别解码器的实现, 复用 loadFromMemory 自识别格式
+//   ImageFile : Texture 类别解码器的实现, 复用 loadFromMemory 自识别格式
 //   FontFile  : Font 类别解码器的实现(本模块内置, 见 FontFile.hpp)
 
 #include <infra/asset/AssetType.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/containers/Any.hpp>
 #include <infra/functions/GId.hpp>
 
@@ -66,11 +66,11 @@ class PICTOR_CORE_API Asset {
 private:
     /** @brief 共享实现: 元数据 + 负载字节 + 解码缓存。 */
     struct Impl {
-        Url SourceUrl;
+        infra::url::Url SourceUrl;
         EAssetType Type{EAssetType::Unknown};
         GId Id;                               // 全零 = 未分配, finishLoad 时补发
         std::vector<std::byte> Bytes;         // 负载(解压后)
-        std::vector<Url> Dependencies;
+        std::vector<infra::url::Url> Dependencies;
         uint64_t PayloadHash{0};
         EAssetState State{EAssetState::Empty};
         std::string Error;
@@ -84,24 +84,24 @@ public:
      * @brief 由 Url 构造"待加载壳"(Empty 态): 元数据齐, 字节由 AssetManager
      *        经 Provider 注入(finishLoad)。类型缺省时按扩展名推断。
      */
-    explicit Asset(Url InUrl, EAssetType InType = EAssetType::Unknown);
+    explicit Asset(infra::url::Url InUrl, EAssetType InType = EAssetType::Unknown);
 
     /** @brief 与构造等价(显式工厂), 便于链式调用。 */
-    [[nodiscard]] static Asset fromUrl(Url InUrl, EAssetType InType = EAssetType::Unknown);
+    [[nodiscard]] static Asset fromUrl(infra::url::Url InUrl, EAssetType InType = EAssetType::Unknown);
 
     /** @brief 已持有字节时直接构造(Loaded 态, 立即计算哈希、补发 Id)。 */
-    [[nodiscard]] static Asset fromBytes(Url InUrl, EAssetType InType,
+    [[nodiscard]] static Asset fromBytes(infra::url::Url InUrl, EAssetType InType,
                                          std::span<std::byte const> Bytes);
 
     /** @brief 从 PAS1 二进制封装解包; Origin 注入来源 Url(封装内不含)。 */
     [[nodiscard]] static std::expected<Asset, std::string>
-    unpack(std::span<std::byte const> Blob, Url Origin = {}) noexcept;
+    unpack(std::span<std::byte const> Blob, infra::url::Url Origin = {}) noexcept;
 
     /** @brief 按 Url 扩展名推断类别(失败返回 Unknown; 大小写不敏感)。 */
-    [[nodiscard]] static EAssetType inferTypeFromUrl(Url const& InUrl) noexcept;
+    [[nodiscard]] static EAssetType inferTypeFromUrl(infra::url::Url const& InUrl) noexcept;
 
     // ---- 元数据 ----
-    [[nodiscard]] Url const& url() const noexcept { return Impl_->SourceUrl; }
+    [[nodiscard]] infra::url::Url const& url() const noexcept { return Impl_->SourceUrl; }
     [[nodiscard]] EAssetType type() const noexcept { return Impl_->Type; }
     [[nodiscard]] EAssetState state() const noexcept { return Impl_->State; }
     [[nodiscard]] GId id() const noexcept { return Impl_->Id; }
@@ -115,7 +115,7 @@ public:
     /** @brief 负载 FNV-1a64(内容指纹)。 */
     [[nodiscard]] uint64_t payloadHash() const noexcept { return Impl_->PayloadHash; }
     /** @brief 依赖列表(Canonical Url)。 */
-    [[nodiscard]] std::span<Url const> dependencies() const noexcept { return Impl_->Dependencies; }
+    [[nodiscard]] std::span<infra::url::Url const> dependencies() const noexcept { return Impl_->Dependencies; }
 
     // ---- 解码 ----
     /**
@@ -142,13 +142,13 @@ public:
     // ---- 生命周期(由 AssetManager 驱动) ----
     /** @brief 注入负载字节: Empty→Loaded, 计算/校验哈希, 记录依赖。 */
     std::expected<void, std::string> finishLoad(std::vector<std::byte> Bytes,
-                                                std::vector<Url> Dependencies = {});
+                                                std::vector<infra::url::Url> Dependencies = {});
     /**
      * @brief 追加依赖(仅 Loaded/Ready 态; Empty/Failed 拒绝)。
      * @note 供管线步骤提取跨资产引用(如 UI 描述内的字体路径)后写入依赖表,
      *       pack 与数据库记录自动携带。
      */
-    std::expected<void, std::string> addDependency(Url Dependency);
+    std::expected<void, std::string> addDependency(infra::url::Url Dependency);
     /** @brief 置为失败(记录诊断信息, 允许后续重试)。 */
     void fail(std::string Reason);
 

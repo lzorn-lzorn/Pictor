@@ -15,7 +15,7 @@
 #include <infra/platform/system/SystemInfo.hpp>
 #include <infra/platform/time/Time.hpp>
 
-#include <infra/watchdog/WatchdogClient.hpp>
+#include <infra/launcher/watchdog/WatchdogClient.hpp>
 
 #include <chrono>
 #include <cstdio>

@@ -12,14 +12,14 @@
 //     mirfak 在模块初始化时把 Scene/Mesh/Material 的 codec 注册进来。
 //
 // [内置 codec]
-//   Font(本模块自带, 见 FontFile.hpp): decode = loadFontFromMemory 的
+//   Font(本模块自带, 见 font/FontFile.hpp): decode = loadFontFromMemory 的
 //   格式识别 + 结构校验结果。注册发生在 AssetCodecRegistry::instance()
 //   的首次调用(函数局部静态, 无静态初始化顺序问题)。
 //
 // [模块注册的典型实现]
-//   Image  : decode = infra::image::loadFromMemory → RGBA8 结果
-//            (codec 实现与注册在 infra/image 模块, 避免 InfraAsset
-//             反向依赖 InfraImage)
+//   Texture: decode = infra::texture::loadFromMemory → RGBA8 结果
+//            (codec 实现与注册在 infra/asset/texture 模块, 避免 InfraAsset
+//             反向依赖 InfraTexture)
 //   UiDesc : decode = caelum::UiLoader 解析描述文本 → widget 树
 //   Scene  : decode = serde(JSON/TOML, 后续二进制后端) 反序列化组件集合
 //

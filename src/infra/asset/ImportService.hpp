@@ -27,7 +27,7 @@
 #include <infra/asset/ImportError.hpp>
 #include <infra/asset/ImportSettings.hpp>
 #include <infra/asset/ResourceLimits.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/asset/pipeline/Pipeline.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
 
@@ -55,7 +55,7 @@ struct PICTOR_CORE_API CacheKey {
 
 /** @brief 一次导入的意图(调用方拥有; 服务不保留引用)。 */
 struct ImportRequest {
-    Url Source;
+    infra::url::Url Source;
     ImportSettings Settings{};
     bool UseCache{true};
     bool SaveDatabase{true};

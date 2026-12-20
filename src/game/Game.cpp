@@ -16,7 +16,7 @@
 #include <caelum/TextWidget.hpp>
 #include <caelum/UiLoader.hpp>
 
-#include <infra/image/ImageFile.hpp>
+#include <infra/asset/texture/ImageFile.hpp>
 
 #include <infra/logger/Logger.hpp>
 #include <infra/math/Quaternion.hpp>
@@ -215,7 +215,7 @@ void Game::loadUi() {
     // 图片数据来自运行时注入: assets/001.jpeg(边界: 描述文件不含图片路径).
     auto loadImageFile = [&](char const* Path) -> std::shared_ptr<caelum::ui::Image> {
         for (char const* Prefix : { "", "../", "../../", "../../../" }) {
-            auto Loaded = infra::image::loadFromFile(std::string(Prefix) + Path);
+            auto Loaded = infra::texture::loadFromFile(std::string(Prefix) + Path);
             if (Loaded) {
                 LOG_INFO(LogGame, "图片加载: {}{}", Prefix, Path);
                 auto Img = std::make_shared<caelum::ui::Image>(Loaded->Width, Loaded->Height);

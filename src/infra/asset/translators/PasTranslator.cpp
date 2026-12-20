@@ -13,7 +13,7 @@ namespace {
 
 inline constexpr uint32_t PasMagic = 0x31534150u;   // 'PAS1'
 
-[[nodiscard]] bool hasAnyExtension(Url const& Source,
+[[nodiscard]] bool hasAnyExtension(infra::url::Url const& Source,
                                    std::initializer_list<std::string_view> Extensions) noexcept
 {
     std::string_view const Path = Source.path();
@@ -49,7 +49,7 @@ inline constexpr uint32_t PasMagic = 0x31534150u;   // 'PAS1'
 
 } // namespace
 
-bool PasTranslator::handles(Url const& Source,
+bool PasTranslator::handles(infra::url::Url const& Source,
                             std::span<std::byte const> HeadBytes) const noexcept
 {
     if (HeadBytes.size() >= 4) {
@@ -65,7 +65,7 @@ bool PasTranslator::handles(Url const& Source,
 }
 
 std::expected<Asset, ImportError>
-PasTranslator::translate(Url Source, std::span<std::byte const> Bytes,
+PasTranslator::translate(infra::url::Url Source, std::span<std::byte const> Bytes,
                          TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {

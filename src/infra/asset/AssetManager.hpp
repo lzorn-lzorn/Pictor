@@ -23,11 +23,11 @@
 // [使用]
 //   AssetManager Manager;
 //   Manager.registerProvider(std::make_unique<FileProvider>());
-//   auto Loaded = Manager.loadSync(Url::parse("content/main.scene"));
+//   auto Loaded = Manager.loadSync(infra::url::Url::parse("content/main.scene"));
 //   auto const* Scene = Loaded->as<mirfak::scene::Scene>();
 
 #include <infra/asset/Asset.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/functions/GId.hpp>
 #include <infra/functions/Handle.hpp>
 #include <infra/functions/HandlePool.hpp>
@@ -48,20 +48,20 @@ public:
     virtual ~IAssetProvider() = default;
 
     /** @brief 是否对该 Url 负责(权威失败即整体失败, 不再试探其他 Provider)。 */
-    [[nodiscard]] virtual bool isAuthorityFor(Url const& InUrl) const noexcept = 0;
+    [[nodiscard]] virtual bool isAuthorityFor(infra::url::Url const& InUrl) const noexcept = 0;
 
-    virtual std::expected<std::vector<std::byte>, std::string> load(Url const& InUrl) = 0;
+    virtual std::expected<std::vector<std::byte>, std::string> load(infra::url::Url const& InUrl) = 0;
 };
 
 /** @brief 本地文件 Provider(file:// 与裸路径)。 */
 class PICTOR_CORE_API FileProvider final : public IAssetProvider {
 public:
-    [[nodiscard]] bool isAuthorityFor(Url const& InUrl) const noexcept override
+    [[nodiscard]] bool isAuthorityFor(infra::url::Url const& InUrl) const noexcept override
     {
         return InUrl.isFile();
     }
 
-    std::expected<std::vector<std::byte>, std::string> load(Url const& InUrl) override;
+    std::expected<std::vector<std::byte>, std::string> load(infra::url::Url const& InUrl) override;
 };
 
 /** @brief 同步资产管理器: 加载 + 运行时注册表(Url/GId 双索引)。 */
@@ -78,10 +78,10 @@ public:
      * @brief 同步加载: 构造壳(类型按扩展名推断) → Provider 取字节 →
      *        finishLoad → 入注册表。缓存命中(同 Url)返回同一身份的 Asset。
      */
-    [[nodiscard]] std::expected<Asset, std::string> loadSync(Url const& InUrl);
+    [[nodiscard]] std::expected<Asset, std::string> loadSync(infra::url::Url const& InUrl);
 
     /** @brief 按 Url 查已加载资产(未加载/已失效返回 nullptr)。 */
-    [[nodiscard]] Asset const* findByUrl(Url const& InUrl) const noexcept;
+    [[nodiscard]] Asset const* findByUrl(infra::url::Url const& InUrl) const noexcept;
 
     /** @brief 按持久身份查已加载资产。 */
     [[nodiscard]] Asset const* findById(GId const& Id) const noexcept;

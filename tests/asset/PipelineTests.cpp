@@ -5,7 +5,7 @@
 #include <infra/asset/Asset.hpp>
 #include <infra/asset/ImportSettings.hpp>
 #include <infra/asset/ResourceLimits.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/asset/mesh/MeshData.hpp>
 #include <infra/asset/pipeline/Pipeline.hpp>
 #include <infra/asset/pipeline/ValidateMeshStep.hpp>
@@ -23,7 +23,7 @@ namespace {
 {
     auto Blob = Mesh.serialize();
     REQUIRE(Blob.has_value());
-    return Asset::fromBytes(Url::parse("test.mesh"), EAssetType::Mesh, *Blob);
+    return Asset::fromBytes(infra::url::Url::parse("test.mesh"), EAssetType::Mesh, *Blob);
 }
 
 [[nodiscard]] MeshData makeTriangle()
@@ -87,7 +87,7 @@ TEST_CASE(PipelineRejectsNonFiniteVertices)
     for (size_t Index = 0; Index < 4; ++Index) {
         (*Blob)[64 + Index] = static_cast<std::byte>((NanBits >> (Index * 8)) & 0xFFu);
     }
-    Asset AssetValue = Asset::fromBytes(Url::parse("test.mesh"), EAssetType::Mesh, *Blob);
+    Asset AssetValue = Asset::fromBytes(infra::url::Url::parse("test.mesh"), EAssetType::Mesh, *Blob);
 
     Pipeline PipelineValue;
     PipelineValue.addStep(std::make_unique<ValidateMeshStep>());
@@ -113,7 +113,7 @@ TEST_CASE(PipelineRejectsEmptyMesh)
 
 TEST_CASE(PipelineRejectsWrongType)
 {
-    Asset AssetValue = Asset::fromBytes(Url::parse("x.bin"), EAssetType::Unknown,
+    Asset AssetValue = Asset::fromBytes(infra::url::Url::parse("x.bin"), EAssetType::Unknown,
                                         std::vector<std::byte>(8, std::byte{0}));
     Pipeline PipelineValue;
     PipelineValue.addStep(std::make_unique<ValidateMeshStep>());

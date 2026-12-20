@@ -1,4 +1,4 @@
-﻿// VulkanContext.hpp — Vulkan 后端共享所有权根.
+// VulkanContext.hpp — Vulkan 后端共享所有权根.
 //
 // Instance / PhysicalDevice / Device / Surface 集中于一个 shared_ptr 上下文,
 // 保证所有子对象销毁前这些根对象始终存活; 同时承载队列族索引、设备状态与

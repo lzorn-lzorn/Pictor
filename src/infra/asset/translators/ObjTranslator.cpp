@@ -362,7 +362,7 @@ void parseFace(ParseState& State, std::span<std::string_view const> Tokens)
 }
 
 /** @brief 结果装配: 1 个含面对象 → Mesh; 多个 → Scene; 零面 → 错误。 */
-[[nodiscard]] std::expected<Asset, ImportError> buildResult(ParseState& State, Url const& Source)
+[[nodiscard]] std::expected<Asset, ImportError> buildResult(ParseState& State, infra::url::Url const& Source)
 {
     std::vector<ObjectBuilder*> NonEmpty;
     for (ObjectBuilder& Object : State.Objects) {
@@ -413,7 +413,7 @@ void parseFace(ParseState& State, std::span<std::string_view const> Tokens)
 
 } // namespace
 
-bool ObjTranslator::handles(Url const& Source,
+bool ObjTranslator::handles(infra::url::Url const& Source,
                             std::span<std::byte const> HeadBytes) const noexcept
 {
     (void)HeadBytes;   // OBJ 为纯文本, 无可靠魔数: 按扩展名认领
@@ -435,7 +435,7 @@ bool ObjTranslator::handles(Url const& Source,
 }
 
 std::expected<Asset, ImportError>
-ObjTranslator::translate(Url Source, std::span<std::byte const> Bytes,
+ObjTranslator::translate(infra::url::Url Source, std::span<std::byte const> Bytes,
                          TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {

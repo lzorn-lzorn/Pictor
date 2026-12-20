@@ -29,7 +29,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <infra/driver/InfraDriver.hpp>
+#include <infra/launcher/driver/InfraDriver.hpp>
 #include <infra/task/TaskError.hpp>
 #include <infra/task/TaskGraph.hpp>
 #include <infra/task/WorkerPool.hpp>

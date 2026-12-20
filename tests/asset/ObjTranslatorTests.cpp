@@ -5,7 +5,7 @@
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/ImportSettings.hpp>
 #include <infra/asset/ResourceLimits.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/asset/mesh/MeshData.hpp>
 #include <infra/asset/scene/SceneData.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
@@ -32,7 +32,7 @@ struct TranslatorFixture {
     std::expected<Asset, ImportError> translate(std::string_view Text, char const* Name = "test.obj")
     {
         Diagnostics.clear();
-        Url const Source = Url::parse(Name);
+        infra::url::Url const Source = infra::url::Url::parse(Name);
         std::span<std::byte const> const Bytes(
             reinterpret_cast<std::byte const*>(Text.data()), Text.size());
         ITranslator* const Translator = Registry.findFor(Source, Bytes.first(0));
@@ -242,10 +242,10 @@ TEST_CASE(ObjDeterministicOutput)
 
 TEST_CASE(ObjExtensionCaseInsensitive)
 {
-    Url const Upper = Url::parse("MODEL.OBJ");
+    infra::url::Url const Upper = infra::url::Url::parse("MODEL.OBJ");
     TranslatorRegistry Registry;
     Registry.add(std::make_unique<ObjTranslator>());
     std::byte Dummy{};
     CHECK(Registry.findFor(Upper, std::span<std::byte const>(&Dummy, 1)) != nullptr);
-    CHECK(Registry.findFor(Url::parse("model.fbx"), std::span<std::byte const>(&Dummy, 1)) == nullptr);
+    CHECK(Registry.findFor(infra::url::Url::parse("model.fbx"), std::span<std::byte const>(&Dummy, 1)) == nullptr);
 }

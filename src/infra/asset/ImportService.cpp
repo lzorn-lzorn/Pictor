@@ -24,7 +24,7 @@ inline constexpr size_t ProbeHeadBytes = 64;
 }
 
 /** @brief 规范化 Url 文本 → 依赖记录字符串。 */
-[[nodiscard]] std::string toDependencyText(Url const& Dependency)
+[[nodiscard]] std::string toDependencyText(infra::url::Url const& Dependency)
 {
     return std::string(Dependency.toString());
 }
@@ -204,7 +204,7 @@ ImportService::importBytes(ImportRequest const& Request, std::span<std::byte con
         Record.TranslatorId = std::string(Translator->translatorId());
         Record.TranslatorVersion = Translator->version();
         Record.SettingsHash = SettingsHash;
-        for (Url const& Dependency : Result.AssetValue.dependencies()) {
+        for (infra::url::Url const& Dependency : Result.AssetValue.dependencies()) {
             Record.Dependencies.push_back(toDependencyText(Dependency));
         }
         Record.ImportedUnixSeconds = static_cast<uint64_t>(

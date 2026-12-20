@@ -4,7 +4,7 @@
 // ============================================================================
 //
 // 重构后职责: 窗口 / 事件 / RHI 由 InfraDriver 提供(见
-// infra/driver/InfraDriver.hpp, 引擎启动前即已就绪), 本子系统只负责:
+// infra/launcher/driver/InfraDriver.hpp, 引擎启动前即已就绪), 本子系统只负责:
 //   * mirfak 渲染服务(RDG/材质/场景/UI)的启动与逆拓扑关闭;
 //   * 把底座的帧输入快照(infra::FrameInputState)翻译为引擎帧输入
 //     (MouseState), ui / game 模块同帧只读, 保证边沿一致可见.
@@ -15,7 +15,7 @@
 #include <cstdint>
 #include <expected>
 
-#include <infra/driver/InfraDriver.hpp>
+#include <infra/launcher/driver/InfraDriver.hpp>
 #include <infra/task/TaskError.hpp>
 
 #include <engine/initializer/EngineSubsystem.hpp>

@@ -1,4 +1,4 @@
-﻿// VulkanCommandList.hpp — 命令列表: 6 态机 / 录制期资源保活 / 双路径.
+// VulkanCommandList.hpp — 命令列表: 6 态机 / 录制期资源保活 / 双路径.
 
 #pragma once
 // vulkan_win32.h 会引入 windows.h, 其 max/min 宏会破坏 std::max 与

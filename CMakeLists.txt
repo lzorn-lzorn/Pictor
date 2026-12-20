@@ -70,11 +70,11 @@ option(PICTOR_BUILD_TESTS "构建测试目标(AssetTests, EXCLUDE_FROM_ALL)" OFF
 
 # ---------------------------------------------------------------------------
 # 宿主可执行文件 —— 唯一最终目标.
-# 入口源文件 HostMain.cpp 位于 infra/host: 加载根模块(engine.dll / game.dll)
-# → 调用其 C 链接入口 PictorRootEntry → 句柄析构自动卸载. 宿主不链接任何
-# 基础模块(日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
+# 入口源文件 HostMain.cpp 位于 infra/launcher/host: 加载根模块(engine.dll /
+# game.dll)→ 调用其 C 链接入口 PictorRootEntry → 句柄析构自动卸载. 宿主不
+# 链接任何基础模块(日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
 # ---------------------------------------------------------------------------
-add_executable(Pictor ${CMAKE_CURRENT_SOURCE_DIR}/src/infra/host/HostMain.cpp)
+add_executable(Pictor ${CMAKE_CURRENT_SOURCE_DIR}/src/infra/launcher/host/HostMain.cpp)
 target_include_directories(Pictor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(Pictor PRIVATE InfraModuleLoader)
 target_compile_definitions(Pictor PRIVATE

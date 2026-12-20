@@ -11,10 +11,10 @@
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/ImportService.hpp>
 #include <infra/asset/ImportSettings.hpp>
-#include <infra/asset/Url.hpp>
+#include <infra/functions/url/Url.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
-#include <infra/texture/AssetBinding.hpp>
-#include <infra/texture/ContainerTexture.hpp>
+#include <infra/asset/texture/AssetBinding.hpp>
+#include <infra/asset/texture/ContainerTexture.hpp>
 
 #include <ktx.h>
 
@@ -217,7 +217,7 @@ struct ContainerFixture {
                                             ETextureImportMode Mode) const
     {
         ImportRequest Request;
-        Request.Source = Url::parse(Name);
+        Request.Source = infra::url::Url::parse(Name);
         Request.Settings.TextureMode = Mode;
         return Request;
     }
@@ -422,7 +422,7 @@ TEST_CASE(ContainerCodecRejectsGarbagePayload)
 {
     std::vector<std::byte> const Garbage = {std::byte{1}, std::byte{2}};
     Asset AssetValue = Asset::fromBytes(
-        Url::parse("x.ktx2"), EAssetType::TextureContainer, Garbage);
+        infra::url::Url::parse("x.ktx2"), EAssetType::TextureContainer, Garbage);
     CHECK(AssetValue.as<infra::texture::ContainerTexture>() == nullptr);
     CHECK(AssetValue.state() == EAssetState::Failed);
     CHECK(!AssetValue.error().empty());

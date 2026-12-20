@@ -12,7 +12,7 @@ namespace infra::asset {
 
 // ============================ FileProvider ===================================
 
-std::expected<std::vector<std::byte>, std::string> FileProvider::load(Url const& InUrl)
+std::expected<std::vector<std::byte>, std::string> FileProvider::load(infra::url::Url const& InUrl)
 {
     std::string const Path(InUrl.path());
     std::ifstream Stream(Path, std::ios::binary | std::ios::ate);
@@ -40,7 +40,7 @@ void AssetManager::registerProvider(std::unique_ptr<IAssetProvider> Provider)
     }
 }
 
-std::expected<Asset, std::string> AssetManager::loadSync(Url const& InUrl)
+std::expected<Asset, std::string> AssetManager::loadSync(infra::url::Url const& InUrl)
 {
     // ① 缓存命中: 同 Url 返回同一身份的 Asset(拷贝 O(1), 共享实现)
     if (auto It = ByUrl_.find(InUrl.hash()); It != ByUrl_.end()) {
@@ -78,7 +78,7 @@ std::expected<Asset, std::string> AssetManager::loadSync(Url const& InUrl)
     return Shell;
 }
 
-Asset const* AssetManager::findByUrl(Url const& InUrl) const noexcept
+Asset const* AssetManager::findByUrl(infra::url::Url const& InUrl) const noexcept
 {
     auto const It = ByUrl_.find(InUrl.hash());
     return It == ByUrl_.end() ? nullptr : Pool_.get(It->second);

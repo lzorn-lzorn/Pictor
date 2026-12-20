@@ -19,7 +19,7 @@ add_executable(AssetTests
     UiDependencyTests.cpp
 )
 target_include_directories(AssetTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
-target_link_libraries(AssetTests PRIVATE Infra InfraImage InfraTexture Caelum MirfakScene ktx)
+target_link_libraries(AssetTests PRIVATE Infra InfraTexture Caelum MirfakScene ktx)
 target_compile_features(AssetTests PRIVATE cxx_std_23)
 
 # 测试产物与引擎二进制同目录(便于复用工作目录约定).

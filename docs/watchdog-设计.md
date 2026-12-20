@@ -1,7 +1,7 @@
 # Pictor Watchdog 子系统设计
 
 > 版本 2.0 — C++20 — 跨进程游戏线程监控 / 双写共享日志(游戏优先) / 检查点回调 / 运行时策略
-> 实现位置: `src/infra/platform/`(PlatformOs) + `src/infra/watchdog/`; 测试: `tests/watchdog/`
+> 实现位置: `src/infra/platform/`(PlatformOs) + `src/infra/launcher/watchdog/`; 测试: `tests/watchdog/`
 
 ## 1. 目标与非目标
 
@@ -61,7 +61,7 @@
 
 ## 3. IPC 文件布局
 
-路径默认 `可执行文件目录/pictor_watchdog.ipc`(`WatchdogClientConfig::IpcFilePath` 可覆盖)。布局在 `watchdog/IpcLayout.hpp`, 双进程编译同一份头, `static_assert` 锁死尺寸, 总大小 ≈36 KiB:
+路径默认 `可执行文件目录/pictor_watchdog.ipc`(`WatchdogClientConfig::IpcFilePath` 可覆盖)。布局在 `launcher/watchdog/IpcLayout.hpp`, 双进程编译同一份头, `static_assert` 锁死尺寸, 总大小 ≈36 KiB:
 
 | 区域 | 说明 |
 |---|---|
@@ -232,10 +232,11 @@ enum class EAction : uint32_t {
 |---|---|
 | `src/infra/platform/CMakeLists.txt` | 新增 `PlatformOs` 目标(时间原语并入); `PlatformCore` 链接它 |
 | `src/infra/platform/ipc|process|system|detail/` | 新增 PlatformOs 头与 Win32/POSIX 实现 |
-| `src/infra/watchdog/` | 新模块: IpcLayout / Protocol / Client / Log / Callbacks / Policy / Config / Watchdog / Main + CMake |
-| `src/infra/CMakeLists.txt` | `add_subdirectory(watchdog)`(后置于 platform) |
-| `src/infra/driver/CMakeLists.txt` | `InfraDriver` 链接 `InfraWatchdogClient` |
-| `src/infra/driver/InfraDriver.hpp/.cpp` | boot ②.5 启动 + sink 注册; pollFrameInput 每帧心跳; shutdown 优雅握手 |
+| `src/infra/launcher/` | 启动模块聚合: host / watchdog / driver 三件套 |
+| `src/infra/launcher/watchdog/` | 新模块: IpcLayout / Protocol / Client / Log / Callbacks / Policy / Config / Watchdog / Main + CMake |
+| `src/infra/CMakeLists.txt` | `add_subdirectory(launcher)`(后置于 platform) |
+| `src/infra/launcher/driver/CMakeLists.txt` | `InfraDriver` 链接 `InfraWatchdogClient` |
+| `src/infra/launcher/driver/InfraDriver.hpp/.cpp` | boot ②.5 启动 + sink 注册; pollFrameInput 每帧心跳; shutdown 优雅握手 |
 | 根 `CMakeLists.txt` | POST_BUILD 拷贝 `PictorWatchdog` 到宿主旁 |
 | `tests/watchdog/` | `WatchdogSmokeTest`(EXCLUDE_FROM_ALL, PICTOR_BUILD_TESTS=ON, ctest 注册) |
 
@@ -272,7 +273,7 @@ enum class EAction : uint32_t {
 
 ```cpp
 // 游戏侧(预定节点打点)
-#include <infra/watchdog/WatchdogClient.hpp>
+#include <infra/launcher/watchdog/WatchdogClient.hpp>
 namespace MyNodes { inline constexpr uint32_t LevelLoaded = 100; }
 pictor::watchdog::WatchdogClient::self().checkpoint(MyNodes::LevelLoaded);
 

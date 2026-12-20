@@ -52,7 +52,7 @@ bool TranslatorRegistry::add(std::unique_ptr<ITranslator> Translator)
     return true;
 }
 
-ITranslator* TranslatorRegistry::findFor(Url const& Source,
+ITranslator* TranslatorRegistry::findFor(infra::url::Url const& Source,
                                          std::span<std::byte const> HeadBytes) const noexcept
 {
     for (auto const& Translator : Translators) {

@@ -4,7 +4,7 @@
 
 #include <engine/module/ModuleManager.hpp>
 
-#include <infra/host/ModuleLoader.hpp>
+#include <infra/launcher/host/ModuleLoader.hpp>
 #include <infra/logger/Logger.hpp>
 
 #include <engine/initializer/Initializer.hpp>

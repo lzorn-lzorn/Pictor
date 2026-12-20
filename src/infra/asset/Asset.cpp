@@ -123,7 +123,6 @@ std::string_view assetTypeName(EAssetType Type) noexcept
     case EAssetType::Mesh:     return "mesh"sv;
     case EAssetType::Material: return "material"sv;
     case EAssetType::Camera:   return "camera"sv;
-    case EAssetType::Image:    return "image"sv;
     case EAssetType::Texture:  return "texture"sv;
     case EAssetType::TextureContainer: return "container"sv;
     case EAssetType::UiDesc:   return "ui"sv;
@@ -139,7 +138,7 @@ std::string_view assetTypeName(EAssetType Type) noexcept
 
 Asset::Asset() = default;
 
-EAssetType Asset::inferTypeFromUrl(Url const& InUrl) noexcept
+EAssetType Asset::inferTypeFromUrl(infra::url::Url const& InUrl) noexcept
 {
     std::string_view const Path = InUrl.path();
     size_t const Dot = Path.find_last_of('.');
@@ -171,15 +170,15 @@ EAssetType Asset::inferTypeFromUrl(Url const& InUrl) noexcept
         {"light",    EAssetType::Light},
         {"mat",      EAssetType::Material},
         {"material", EAssetType::Material},
-        {"png",      EAssetType::Image},
-        {"jpg",      EAssetType::Image},
-        {"jpeg",     EAssetType::Image},
-        {"bmp",      EAssetType::Image},
-        {"gif",      EAssetType::Image},
-        {"webp",     EAssetType::Image},
-        {"tga",      EAssetType::Image},
-        {"hdr",      EAssetType::Image},
-        {"avif",     EAssetType::Image},
+        {"png",      EAssetType::Texture},
+        {"jpg",      EAssetType::Texture},
+        {"jpeg",     EAssetType::Texture},
+        {"bmp",      EAssetType::Texture},
+        {"gif",      EAssetType::Texture},
+        {"webp",     EAssetType::Texture},
+        {"tga",      EAssetType::Texture},
+        {"hdr",      EAssetType::Texture},
+        {"avif",     EAssetType::Texture},
         {"dds",      EAssetType::TextureContainer},
         {"ktx",      EAssetType::TextureContainer},
         {"ktx2",     EAssetType::TextureContainer},
@@ -208,18 +207,18 @@ EAssetType Asset::inferTypeFromUrl(Url const& InUrl) noexcept
     return EAssetType::Unknown;
 }
 
-Asset::Asset(Url InUrl, EAssetType InType)
+Asset::Asset(infra::url::Url InUrl, EAssetType InType)
 {
     Impl_->SourceUrl = std::move(InUrl);
     Impl_->Type = (InType == EAssetType::Unknown) ? inferTypeFromUrl(Impl_->SourceUrl) : InType;
 }
 
-Asset Asset::fromUrl(Url InUrl, EAssetType InType)
+Asset Asset::fromUrl(infra::url::Url InUrl, EAssetType InType)
 {
     return Asset(std::move(InUrl), InType);
 }
 
-Asset Asset::fromBytes(Url InUrl, EAssetType InType, std::span<std::byte const> Bytes)
+Asset Asset::fromBytes(infra::url::Url InUrl, EAssetType InType, std::span<std::byte const> Bytes)
 {
     Asset Result(std::move(InUrl), InType);
     [[maybe_unused]] auto Loaded =
@@ -231,7 +230,7 @@ Asset Asset::fromBytes(Url InUrl, EAssetType InType, std::span<std::byte const> 
 // ============================ 生命周期 ========================================
 
 std::expected<void, std::string>
-Asset::finishLoad(std::vector<std::byte> Bytes, std::vector<Url> Dependencies)
+Asset::finishLoad(std::vector<std::byte> Bytes, std::vector<infra::url::Url> Dependencies)
 {
     auto& Impl = *Impl_;
     if (Impl.State == EAssetState::Loaded || Impl.State == EAssetState::Ready) {
@@ -256,7 +255,7 @@ void Asset::fail(std::string Reason)
     Impl.State = EAssetState::Failed;
 }
 
-std::expected<void, std::string> Asset::addDependency(Url Dependency)
+std::expected<void, std::string> Asset::addDependency(infra::url::Url Dependency)
 {
     auto& Impl = *Impl_;
     if (Impl.State != EAssetState::Loaded && Impl.State != EAssetState::Ready) {
@@ -265,7 +264,7 @@ std::expected<void, std::string> Asset::addDependency(Url Dependency)
     if (!Dependency.isValid()) {
         return std::unexpected("addDependency: invalid url");
     }
-    for (Url const& Existing : Impl.Dependencies) {
+    for (infra::url::Url const& Existing : Impl.Dependencies) {
         if (Existing == Dependency) {
             return {};   // 幂等: 重复依赖不重复记录
         }
@@ -312,7 +311,7 @@ std::expected<std::vector<std::byte>, std::string> Asset::pack() const
     if (Impl.Dependencies.size() > 0xFFFF'FFFFull) {
         return std::unexpected("pack: too many dependencies");
     }
-    for (Url const& Dep : Impl.Dependencies) {
+    for (infra::url::Url const& Dep : Impl.Dependencies) {
         if (Dep.toString().size() > 0xFFFFu) {
             return std::unexpected("pack: dependency url too long");
         }
@@ -337,7 +336,7 @@ std::expected<std::vector<std::byte>, std::string> Asset::pack() const
     writeU32LE(Out.data() + 56, static_cast<uint32_t>(Impl.Dependencies.size()));
 
     // ② 依赖表: u16 长度 + Canonical 文本
-    for (Url const& Dep : Impl.Dependencies) {
+    for (infra::url::Url const& Dep : Impl.Dependencies) {
         std::string_view const Text = Dep.toString();
         Out.resize(Out.size() + 2);
         writeU16LE(Out.data() + Out.size() - 2, static_cast<uint16_t>(Text.size()));
@@ -356,7 +355,7 @@ std::expected<std::vector<std::byte>, std::string> Asset::pack() const
 }
 
 std::expected<Asset, std::string>
-Asset::unpack(std::span<std::byte const> Blob, Url Origin) noexcept
+Asset::unpack(std::span<std::byte const> Blob, infra::url::Url Origin) noexcept
 {
     // ① 头长度与魔数/版本
     if (Blob.size() < HeaderSize) {
@@ -404,7 +403,7 @@ Asset::unpack(std::span<std::byte const> Blob, Url Origin) noexcept
 
     // ⑤ 依赖表(逐条界内检查)
     size_t Pos = HeaderSize;
-    std::vector<Url> Deps;
+    std::vector<infra::url::Url> Deps;
     Deps.reserve(DepCount > 4096 ? 4096 : DepCount);
     for (uint32_t I = 0; I < DepCount; ++I) {
         if (Pos + 2 > Blob.size()) {
@@ -415,7 +414,7 @@ Asset::unpack(std::span<std::byte const> Blob, Url Origin) noexcept
         if (Pos + Len > Blob.size()) {
             return std::unexpected("unpack: truncated dependency entry");
         }
-        Url Dep = Url::parse(std::string_view(
+        infra::url::Url Dep = infra::url::Url::parse(std::string_view(
             reinterpret_cast<char const*>(Blob.data() + Pos), Len));
         if (!Dep.isValid()) {
             return std::unexpected("unpack: invalid dependency url");

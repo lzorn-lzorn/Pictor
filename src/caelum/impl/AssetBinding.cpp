@@ -75,7 +75,7 @@ public:
 
     [[nodiscard]] uint32_t version() const noexcept override { return 1; }
 
-    [[nodiscard]] bool handles(infra::asset::Url const& Source,
+    [[nodiscard]] bool handles(infra::url::Url const& Source,
                                std::span<std::byte const> HeadBytes) const noexcept override
     {
         (void)HeadBytes;   // JSON 无可靠魔数(允许前导空白), 按扩展名认领
@@ -112,7 +112,7 @@ public:
     }
 
     std::expected<infra::asset::Asset, infra::asset::ImportError>
-    translate(infra::asset::Url Source, std::span<std::byte const> Bytes,
+    translate(infra::url::Url Source, std::span<std::byte const> Bytes,
               infra::asset::TranslateContext const& Context) override
     {
         if (Bytes.size() > Context.Limits.MaxTextBytes) {
@@ -226,8 +226,8 @@ private:
         if (Value.isObject()) {
             for (auto const& [Key, Item] : Value.asObject()) {
                 if (Key == "fontPath" && Item.isString() && !Item.asString().empty()) {
-                    infra::asset::Url const Dependency =
-                        infra::asset::Url::parse(Item.asString());
+                    infra::url::Url const Dependency =
+                        infra::url::Url::parse(Item.asString());
                     if (!Dependency.isValid()) {
                         Context.Diagnostics.push_back(
                             "ui.extract_dependencies: 无效字体引用已忽略: " + Item.asString());

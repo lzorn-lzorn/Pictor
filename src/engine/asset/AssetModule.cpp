@@ -4,10 +4,9 @@
 
 #include <caelum/AssetBinding.hpp>
 #include <infra/asset/AssetCodec.hpp>
+#include <infra/asset/texture/AssetBinding.hpp>
 #include <infra/asset/translators/ObjTranslator.hpp>
 #include <infra/asset/translators/PasTranslator.hpp>
-#include <infra/image/AssetBinding.hpp>
-#include <infra/texture/AssetBinding.hpp>
 
 #include <memory>
 #include <string>
@@ -36,13 +35,11 @@ namespace {
 AssetModule::AssetModule()
     : Importer(buildServiceConfig(&Translators, &Cache, &Database))
 {
-    // 显式注册(顺序即询问顺序): 引擎自导入(PAS1 魔数优先) → OBJ → 容器纹理
-    // (KTX/DDS 魔数) → 图像 → UI。
+    // 显式注册(顺序即询问顺序): 引擎自导入(PAS1 魔数优先) → OBJ → 纹理
+    // (源图 + 容器, 单一集成) → UI。
     Translators.add(std::make_unique<infra::asset::PasTranslator>());
     Translators.add(std::make_unique<infra::asset::ObjTranslator>());
     infra::texture::registerAssetIntegration(
-        Translators, infra::asset::AssetCodecRegistry::instance());
-    infra::image::registerAssetIntegration(
         Translators, infra::asset::AssetCodecRegistry::instance());
     caelum::ui::registerAssetIntegration(
         Translators, infra::asset::AssetCodecRegistry::instance());
@@ -68,7 +65,7 @@ AssetModule::importAndRegister(std::string_view Path,
                                infra::asset::ImportSettings const& Settings)
 {
     infra::asset::ImportRequest Request;
-    Request.Source = infra::asset::Url::fromFile(Path);
+    Request.Source = infra::url::Url::fromFile(Path);
     Request.Settings = Settings;
     auto Imported = Importer.importFile(Request);
     if (!Imported) {
