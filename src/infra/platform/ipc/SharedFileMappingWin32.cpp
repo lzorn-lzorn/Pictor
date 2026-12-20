@@ -8,14 +8,14 @@
 
 #if defined(_WIN32)
 
-#    include <infra/platform/detail/Win32Utils.hpp>
+#    include <infra/platform/impl/Win32Utils.hpp>
 
 namespace infra {
 
 std::optional<SharedFileMapping> createSharedFileMapping(std::string const& Path, size_t Size,
                                                          PlatformError& OutError) {
-    using infra::detail::utf8ToWide;
-    using infra::detail::win32Error;
+    using infra::impl::utf8ToWide;
+    using infra::impl::win32Error;
 
     HANDLE const File = ::CreateFileW(utf8ToWide(Path).c_str(), GENERIC_READ | GENERIC_WRITE,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
@@ -48,8 +48,8 @@ std::optional<SharedFileMapping> createSharedFileMapping(std::string const& Path
 
 std::optional<SharedFileMapping> openSharedFileMapping(std::string const& Path, size_t MinSize,
                                                        PlatformError& OutError) {
-    using infra::detail::utf8ToWide;
-    using infra::detail::win32Error;
+    using infra::impl::utf8ToWide;
+    using infra::impl::win32Error;
 
     HANDLE const File = ::CreateFileW(utf8ToWide(Path).c_str(), GENERIC_READ | GENERIC_WRITE,
                                       FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,

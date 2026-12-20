@@ -10,7 +10,7 @@
 
 #if defined(_WIN32)
 
-#    include <infra/platform/detail/Win32Utils.hpp>
+#    include <infra/platform/impl/Win32Utils.hpp>
 
 #    include <dbghelp.h>
 
@@ -19,9 +19,9 @@ namespace infra {
 std::optional<ProcessHandle> spawnProcess(std::string const& ExePath,
                                           std::vector<std::string> const& Args,
                                           PlatformError& OutError) {
-    using infra::detail::quoteCommandLineArg;
-    using infra::detail::utf8ToWide;
-    using infra::detail::win32Error;
+    using infra::impl::quoteCommandLineArg;
+    using infra::impl::utf8ToWide;
+    using infra::impl::win32Error;
 
     std::string CommandLine = quoteCommandLineArg(ExePath);
     for (std::string const& Arg : Args) {
@@ -46,11 +46,11 @@ std::optional<ProcessHandle> spawnProcessCommandLine(std::string const& RawComma
     STARTUPINFOW Startup{};
     Startup.cb = sizeof(Startup);
     PROCESS_INFORMATION Info{};
-    std::wstring Wide = infra::detail::utf8ToWide(RawCommandLine);
+    std::wstring Wide = infra::impl::utf8ToWide(RawCommandLine);
     if (!::CreateProcessW(nullptr, Wide.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
                           &Startup, &Info)) {
         OutError = {EStatus::Error,
-                    infra::detail::win32Error("创建进程失败: " + RawCommandLine)};
+                    infra::impl::win32Error("创建进程失败: " + RawCommandLine)};
         return std::nullopt;
     }
     ::CloseHandle(Info.hThread);
@@ -62,7 +62,7 @@ std::optional<ProcessHandle> openProcess(uint32_t Pid, PlatformError& OutError) 
                                              PROCESS_TERMINATE,
                                          FALSE, Pid);
     if (!Process) {
-        OutError = {EStatus::Error, infra::detail::win32Error("OpenProcess 失败")};
+        OutError = {EStatus::Error, infra::impl::win32Error("OpenProcess 失败")};
         return std::nullopt;
     }
     return ProcessHandle(reinterpret_cast<uint64_t>(Process));
@@ -109,8 +109,8 @@ bool isPidAlive(uint32_t Pid) noexcept {
 }
 
 bool writeProcessMinidump(uint32_t Pid, std::string const& DumpPath, PlatformError& OutError) {
-    using infra::detail::utf8ToWide;
-    using infra::detail::win32Error;
+    using infra::impl::utf8ToWide;
+    using infra::impl::win32Error;
 
     HMODULE const DbgHelp = ::LoadLibraryW(L"dbghelp.dll");
     if (!DbgHelp) {

@@ -27,7 +27,7 @@
 
 #include <infra/common/SIMDControlByte.hpp>
 #include <infra/common/Exception.hpp>
-#include <infra/containers/detail/HashTableCommon.hpp>
+#include <infra/containers/impl/HashTableCommon.hpp>
 
 #include <cstdint>
 #include <functional>

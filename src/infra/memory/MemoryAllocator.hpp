@@ -29,8 +29,8 @@
 #include <typeinfo>
 #include <vector>
 
-#include <infra/memory/detail/MemoryAllocEngine.hpp>
-#include <infra/memory/detail/MemoryVisibility.hpp>
+#include <infra/memory/impl/MemoryAllocEngine.hpp>
+#include <infra/memory/impl/MemoryVisibility.hpp>
 
 namespace infra{
 

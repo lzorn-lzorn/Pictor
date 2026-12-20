@@ -4,7 +4,7 @@
 
 #if defined(_WIN32)
 
-#    include <infra/platform/detail/Win32Utils.hpp>
+#    include <infra/platform/impl/Win32Utils.hpp>
 
 namespace infra {
 
@@ -28,13 +28,13 @@ std::string getExecutableDirectory() {
     Buffer.resize(Length);
     size_t const Pos = Buffer.find_last_of(L"\\/");
     if (Pos == std::wstring::npos) {
-        return infra::detail::wideToUtf8(Buffer);
+        return infra::impl::wideToUtf8(Buffer);
     }
-    return infra::detail::wideToUtf8(Buffer.substr(0, Pos));
+    return infra::impl::wideToUtf8(Buffer.substr(0, Pos));
 }
 
 std::string getProcessCommandLine() {
-    return infra::detail::wideToUtf8(::GetCommandLineW());
+    return infra::impl::wideToUtf8(::GetCommandLineW());
 }
 
 std::string getTempDirectory() {
@@ -47,7 +47,7 @@ std::string getTempDirectory() {
     if (!Path.empty() && (Path.back() == L'\\' || Path.back() == L'/')) {
         Path.pop_back();
     }
-    return infra::detail::wideToUtf8(Path);
+    return infra::impl::wideToUtf8(Path);
 }
 
 std::string appendExecutableSuffix(std::string const& Name) {

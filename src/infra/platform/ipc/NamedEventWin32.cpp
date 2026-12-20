@@ -4,16 +4,16 @@
 
 #if defined(_WIN32)
 
-#    include <infra/platform/detail/Win32Utils.hpp>
+#    include <infra/platform/impl/Win32Utils.hpp>
 #    include <infra/platform/time/Time.hpp>
 
 namespace infra {
 
 std::optional<NamedEvent> createNamedEvent(std::string const& Name, PlatformError& OutError) {
     HANDLE const Event = ::CreateEventW(nullptr, FALSE /*自动重置*/, FALSE,
-                                        infra::detail::utf8ToWide(Name).c_str());
+                                        infra::impl::utf8ToWide(Name).c_str());
     if (!Event) {
-        OutError = {EStatus::Error, infra::detail::win32Error("命名事件创建失败")};
+        OutError = {EStatus::Error, infra::impl::win32Error("命名事件创建失败")};
         return std::nullopt;
     }
     return NamedEvent{reinterpret_cast<uint64_t>(Event), Name};
@@ -21,9 +21,9 @@ std::optional<NamedEvent> createNamedEvent(std::string const& Name, PlatformErro
 
 std::optional<NamedEvent> openNamedEvent(std::string const& Name, PlatformError& OutError) {
     HANDLE const Event = ::OpenEventW(EVENT_MODIFY_STATE | SYNCHRONIZE, FALSE,
-                                      infra::detail::utf8ToWide(Name).c_str());
+                                      infra::impl::utf8ToWide(Name).c_str());
     if (!Event) {
-        OutError = {EStatus::Error, infra::detail::win32Error("命名事件打开失败")};
+        OutError = {EStatus::Error, infra::impl::win32Error("命名事件打开失败")};
         return std::nullopt;
     }
     return NamedEvent{reinterpret_cast<uint64_t>(Event), Name};

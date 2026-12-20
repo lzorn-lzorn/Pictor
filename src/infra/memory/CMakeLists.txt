@@ -4,17 +4,17 @@
 # 依赖 common(Basic/Exception)与 containers(MPMCQueue)。
 # OBJECT 库: 目标文件由伞形目标 Infra(共享库)整体打包, 不再独立归档.
 add_library(InfraMemory OBJECT
-    detail/MemoryAllocEngine.cpp
-    detail/ThreadCache.cpp
-    detail/CentralPool.cpp
-    detail/PageAllocator.cpp
-    detail/VirtualMemory.cpp
-    detail/BootstrapAllocator.cpp
-    detail/FreeList.cpp
-    detail/MemSpan.cpp
-    detail/MemoryVisibility.cpp
-    detail/MetadataBudget.cpp
-    detail/ScratchAllocator.cpp
+    impl/MemoryAllocEngine.cpp
+    impl/ThreadCache.cpp
+    impl/CentralPool.cpp
+    impl/PageAllocator.cpp
+    impl/VirtualMemory.cpp
+    impl/BootstrapAllocator.cpp
+    impl/FreeList.cpp
+    impl/MemSpan.cpp
+    impl/MemoryVisibility.cpp
+    impl/MetadataBudget.cpp
+    impl/ScratchAllocator.cpp
 )
 
 # 用引擎分配器替换全局 operator new/delete(含对齐与 nothrow 变体)。
@@ -23,7 +23,7 @@ add_library(InfraMemory OBJECT
 option(PICTOR_MEM_OVERRIDE_GLOBAL_NEW "Replace global operator new/delete with the engine allocator" ON)
 
 if(PICTOR_MEM_OVERRIDE_GLOBAL_NEW)
-    target_sources(InfraMemory PRIVATE detail/StandardNewDelete.cpp)
+    target_sources(InfraMemory PRIVATE impl/StandardNewDelete.cpp)
     target_compile_definitions(InfraMemory PUBLIC INFRA_MEM_OVERRIDE_GLOBAL_NEW=1)
 endif()
 

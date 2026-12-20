@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-#include <infra/event/detail/TypeName.hpp>
+#include <infra/event/impl/TypeName.hpp>
 
 namespace infra {
 
@@ -132,7 +132,7 @@ struct EventMetaInfo {
     // 运行期确定、但只确定一次;之后每次调用返回同一常量值。
     [[nodiscard]] static uint32_t index() noexcept {
         static const uint32_t Idx = EventTypeRegistry::instance().acquire(
-            detail::stripTypeName(detail::typeName<EventType>()), &destroyPayload<EventType>);
+            impl::stripTypeName(impl::typeName<EventType>()), &destroyPayload<EventType>);
         return Idx;
     }
 };

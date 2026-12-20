@@ -14,7 +14,7 @@ add_library(InfraContainers INTERFACE
         FlatHashTable.hpp
         Any.hpp
         IntrusiveRBTree.hpp
-        detail/HashTableCommon.hpp
+        impl/HashTableCommon.hpp
 )
 
 target_include_directories(InfraContainers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/../..)

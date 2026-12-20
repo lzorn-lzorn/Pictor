@@ -87,7 +87,7 @@ set(PLATFORM_OS_SRC
 
 if(WIN32)
     list(APPEND PLATFORM_OS_SRC
-        detail/Win32Utils.cpp
+        impl/Win32Utils.cpp
         ipc/SharedFileMappingWin32.cpp
         ipc/NamedEventWin32.cpp
         process/ProcessHandleWin32.cpp
