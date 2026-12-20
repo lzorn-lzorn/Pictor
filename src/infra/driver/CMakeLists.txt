@@ -9,7 +9,7 @@ add_library(InfraDriver STATIC
 )
 
 target_include_directories(InfraDriver PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(InfraDriver PUBLIC Infra GenericPlatform Rhi)
+target_link_libraries(InfraDriver PUBLIC Infra GenericPlatform Rhi InfraWatchdogClient)
 target_compile_features(InfraDriver PUBLIC cxx_std_23)
 
 if(MSVC)

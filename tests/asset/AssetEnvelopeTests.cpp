@@ -144,7 +144,8 @@ TEST_CASE(AssetInferTypeFromUrl)
     CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("cube.obj")), EAssetType::Mesh);
     CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("hero.fbx")), EAssetType::Mesh);
     CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("icon.png")), EAssetType::Image);
-    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("albedo.dds")), EAssetType::Texture);
+    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("albedo.dds")), EAssetType::TextureContainer);
+    CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("albedo.ktx2")), EAssetType::TextureContainer);
     CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("panel.uid")), EAssetType::UiDesc);
     CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("main.ttf")), EAssetType::Font);
     CHECK_EQ(Asset::inferTypeFromUrl(Url::parse("noext")), EAssetType::Unknown);

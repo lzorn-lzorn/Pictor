@@ -168,4 +168,106 @@ void registerAssetIntegration(infra::asset::TranslatorRegistry& Translators,
     Translators.add(std::make_unique<UiDescTranslator>());
 }
 
+// ============================ 管线步骤 =======================================
+
+namespace {
+
+inline constexpr size_t MaxWalkDepth = 64;
+
+/**
+ * @brief ui.extract_dependencies: 遍历 UI 描述 ADT, 把 "fontPath" 等引用
+ *        提取为资产依赖(Asset::addDependency → 依赖表 → 数据库失效查询)。
+ *        确定性: 文档序(JSON 对象保持插入顺序); 重复引用幂等去重。
+ */
+class UiDependencyStep final : public infra::asset::IPipelineStep {
+public:
+    [[nodiscard]] std::string_view stepId() const noexcept override
+    {
+        return "ui.extract_dependencies";
+    }
+
+    [[nodiscard]] uint32_t version() const noexcept override { return 1; }
+
+    std::expected<void, infra::asset::ImportError>
+    run(infra::asset::Asset& AssetValue, infra::asset::PipelineContext const& Context) override
+    {
+        if (AssetValue.type() != UiDescAssetType) {
+            return std::unexpected(infra::asset::makeImportError(
+                infra::asset::EImportErrorCode::StepFailed, infra::asset::EImportStage::Pipeline,
+                "ui.extract_dependencies: 类别不适用"));
+        }
+        std::string_view const Text(
+            reinterpret_cast<char const*>(AssetValue.bytes().data()), AssetValue.bytes().size());
+        infra::SerdeADT Adt;
+        try {
+            infra::SerdeJsonEngine Engine;
+            Adt = Engine.parse(Text);
+        } catch (std::exception const& E) {
+            return std::unexpected(infra::asset::makeImportError(
+                infra::asset::EImportErrorCode::StepFailed, infra::asset::EImportStage::Pipeline,
+                std::string("ui.extract_dependencies: JSON 解析失败: ") + E.what()));
+        }
+
+        size_t Extracted = 0;
+        walkValue(Adt, 0, Extracted, AssetValue, Context);
+        Context.Diagnostics.push_back(
+            "ui.extract_dependencies: 提取依赖 " + std::to_string(Extracted) + " 条");
+        return {};
+    }
+
+private:
+    static void walkValue(infra::SerdeADT const& Value, size_t Depth, size_t& Extracted,
+                          infra::asset::Asset& AssetValue,
+                          infra::asset::PipelineContext const& Context)
+    {
+        if (Depth > MaxWalkDepth) {
+            return;
+        }
+        if (Value.isObject()) {
+            for (auto const& [Key, Item] : Value.asObject()) {
+                if (Key == "fontPath" && Item.isString() && !Item.asString().empty()) {
+                    infra::asset::Url const Dependency =
+                        infra::asset::Url::parse(Item.asString());
+                    if (!Dependency.isValid()) {
+                        Context.Diagnostics.push_back(
+                            "ui.extract_dependencies: 无效字体引用已忽略: " + Item.asString());
+                        continue;
+                    }
+                    if (Extracted >= Context.Limits.MaxDependencies) {
+                        Context.Diagnostics.push_back(
+                            "ui.extract_dependencies: 依赖数超过上限, 停止提取");
+                        return;
+                    }
+                    auto const Added = AssetValue.addDependency(Dependency);
+                    if (Added) {
+                        ++Extracted;
+                    } else {
+                        Context.Diagnostics.push_back(
+                            "ui.extract_dependencies: 依赖追加失败: " + Added.error());
+                    }
+                } else {
+                    walkValue(Item, Depth + 1, Extracted, AssetValue, Context);
+                }
+            }
+        } else if (Value.isArray()) {
+            for (infra::SerdeADT const& Item : Value.asArray()) {
+                walkValue(Item, Depth + 1, Extracted, AssetValue, Context);
+            }
+        }
+    }
+};
+
+} // namespace
+
+void registerPipelineSteps(infra::asset::PipelineConfig& Pipelines)
+{
+    if (Pipelines.findFor(UiDescAssetType) != nullptr) {
+        return;   // 首注生效(幂等)
+    }
+    infra::asset::Pipeline UiPipeline;
+    UiPipeline.setPipelineId("ui.v1");
+    UiPipeline.addStep(std::make_unique<UiDependencyStep>());
+    Pipelines.PerType.emplace_back(UiDescAssetType, std::move(UiPipeline));
+}
+
 } // namespace caelum::ui

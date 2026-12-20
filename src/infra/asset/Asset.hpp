@@ -143,6 +143,12 @@ public:
     /** @brief 注入负载字节: Empty→Loaded, 计算/校验哈希, 记录依赖。 */
     std::expected<void, std::string> finishLoad(std::vector<std::byte> Bytes,
                                                 std::vector<Url> Dependencies = {});
+    /**
+     * @brief 追加依赖(仅 Loaded/Ready 态; Empty/Failed 拒绝)。
+     * @note 供管线步骤提取跨资产引用(如 UI 描述内的字体路径)后写入依赖表,
+     *       pack 与数据库记录自动携带。
+     */
+    std::expected<void, std::string> addDependency(Url Dependency);
     /** @brief 置为失败(记录诊断信息, 允许后续重试)。 */
     void fail(std::string Reason);
 

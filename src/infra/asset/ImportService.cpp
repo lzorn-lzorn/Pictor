@@ -4,7 +4,6 @@
 
 #include <infra/asset/ImportService.hpp>
 
-#include <infra/asset/pipeline/ValidateMeshStep.hpp>
 #include <infra/math/Hash.hpp>
 
 #include <chrono>
@@ -75,35 +74,6 @@ CacheKey CacheKey::compute(uint64_t SourceHash, std::string_view TranslatorId,
     AppendU64(SettingsHash);
     AppendU64(PipelineHash);
     return CacheKey{infra::hash::fnv1a64(Canonical.data(), Canonical.size())};
-}
-
-// ============================ PipelineConfig =================================
-
-PipelineConfig PipelineConfig::defaults()
-{
-    PipelineConfig Config;
-
-    Pipeline MeshPipeline;
-    MeshPipeline.setPipelineId("mesh.v1");
-    MeshPipeline.addStep(std::make_unique<ValidateMeshStep>());
-    Config.PerType.emplace_back(EAssetType::Mesh, std::move(MeshPipeline));
-
-    Pipeline ScenePipeline;
-    ScenePipeline.setPipelineId("scene.v1");
-    ScenePipeline.addStep(std::make_unique<ValidateMeshStep>());
-    Config.PerType.emplace_back(EAssetType::Scene, std::move(ScenePipeline));
-
-    return Config;
-}
-
-Pipeline const* PipelineConfig::findFor(EAssetType Type) const noexcept
-{
-    for (auto const& [CandidateType, PipelineValue] : PerType) {
-        if (CandidateType == Type) {
-            return &PipelineValue;
-        }
-    }
-    return nullptr;
 }
 
 // ============================ ImportService ==================================

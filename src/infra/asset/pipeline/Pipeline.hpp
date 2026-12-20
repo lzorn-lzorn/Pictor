@@ -54,4 +54,24 @@ private:
     std::vector<std::unique_ptr<IPipelineStep>> Steps;
 };
 
+/**
+ * @brief 各资产类别的管线组合(v1 代码组装; 数据驱动预设为后续里程碑)。
+ *  单所有者: 不可拷贝, 仅移动(步骤持 unique_ptr)。
+ */
+struct PICTOR_CORE_API PipelineConfig {
+    PipelineConfig() = default;
+    PipelineConfig(PipelineConfig const&) = delete;
+    PipelineConfig& operator=(PipelineConfig const&) = delete;
+    PipelineConfig(PipelineConfig&&) = default;
+    PipelineConfig& operator=(PipelineConfig&&) = default;
+
+    /** @brief 缺省组合(Mesh/Scene 各带校验步骤)。 */
+    [[nodiscard]] static PipelineConfig defaults();
+
+    /** @brief 按类别查管线; 无步骤 = nullptr(直通)。 */
+    [[nodiscard]] Pipeline const* findFor(EAssetType Type) const noexcept;
+
+    std::vector<std::pair<EAssetType, Pipeline>> PerType;
+};
+
 } // namespace infra::asset

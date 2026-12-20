@@ -74,22 +74,7 @@ struct ImportResult {
     [[nodiscard]] bool isOk() const noexcept { return Error.isOk(); }
 };
 
-/** @brief 各资产类别的管线组合(v1 代码组装; 数据驱动预设为后续里程碑)。
- *  单所有者: 不可拷贝, 仅移动(步骤持 unique_ptr)。 */
-struct PICTOR_CORE_API PipelineConfig {
-    PipelineConfig() = default;
-    PipelineConfig(PipelineConfig const&) = delete;
-    PipelineConfig& operator=(PipelineConfig const&) = delete;
-    PipelineConfig(PipelineConfig&&) = default;
-    PipelineConfig& operator=(PipelineConfig&&) = default;
-
-    [[nodiscard]] static PipelineConfig defaults();
-
-    /** @brief 按类别查管线; 无步骤 = nullptr(直通)。 */
-    [[nodiscard]] Pipeline const* findFor(EAssetType Type) const noexcept;
-
-    std::vector<std::pair<EAssetType, Pipeline>> PerType;
-};
+/** @brief 各资产类别的管线组合见 pipeline/Pipeline.hpp 的 PipelineConfig。 */
 
 /** @brief 服务依赖(显式注入; 指针可为空: 无缓存/无数据库/无管线均合法)。 */
 struct ImportServiceConfig {

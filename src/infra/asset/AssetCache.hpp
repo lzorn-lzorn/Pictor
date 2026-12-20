@@ -7,8 +7,8 @@
 //
 // [职责]
 //   按缓存键(ImportService::CacheKey)存/取 PAS1 封装字节。条目不可变:
-//   一旦写入永不改写, 失效只产生新条目, 清理由外部策略(LRU/配额)决定。
-//   写入为原子(临时文件 + 重命名), 失败不产生半截条目。
+//   一旦写入永不改写, 失效只产生新条目, 清理由 pruneUnreferenced(以数据库
+//   记录为存活集合)驱动。写入为原子(临时文件 + 重命名), 失败不产生半截条目。
 //
 // [线程契约] 单所有者(与 AssetManager 一致); 并发场景由调用方加锁。
 //
@@ -24,6 +24,14 @@
 
 namespace infra::asset {
 
+class AssetDatabase;
+
+/** @brief 清理统计(测试/诊断用)。 */
+struct CachePruneStats {
+    size_t RemovedEntries{0};    // 无数据库记录引用的 .pas 条目
+    size_t RemovedTempFiles{0};  // 残留 .tmp 文件
+};
+
 class PICTOR_CORE_API AssetCache {
 public:
     /** @brief 产物目录(缺省 "cache/assets"; 首次 store 前可改)。 */
@@ -36,6 +44,12 @@ public:
     /** @brief 原子写条目; 超 MaxEntryBytes 或 IO 失败返回 CacheIoFailed。 */
     std::expected<void, ImportError> store(uint64_t Key, std::span<std::byte const> Blob,
                                            size_t MaxEntryBytes);
+
+    /**
+     * @brief 清理: 数据库无记录的缓存条目 + 残留临时文件(原子写中断产物)。
+     * @param Database 存活判定来源(其全部记录的 CacheKeyValue 为存活集合)。
+     */
+    [[nodiscard]] CachePruneStats pruneUnreferenced(AssetDatabase const& Database) const;
 
     /** @brief 键 → 文件名(小写 16 位 hex + ".pas")。 */
     [[nodiscard]] static std::string fileNameFor(uint64_t Key) noexcept;

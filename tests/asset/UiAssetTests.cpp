@@ -34,7 +34,7 @@ inline constexpr std::string_view ValidUiDesc = R"({
   }
 })";
 
-/** @brief UI 集成装配(注册 caelum codec/翻译器; 无缓存/数据库)。 */
+/** @brief UI 集成装配(注册 caelum codec/翻译器/管线步骤; 无缓存/数据库)。 */
 struct UiFixture {
     TranslatorRegistry Translators;
     std::unique_ptr<ImportService> Service;
@@ -42,8 +42,10 @@ struct UiFixture {
     UiFixture()
     {
         caelum::ui::registerAssetIntegration(Translators, AssetCodecRegistry::instance());
+        PipelineConfig Pipelines = PipelineConfig::defaults();
+        caelum::ui::registerPipelineSteps(Pipelines);   // 与生产装配一致
         Service = std::make_unique<ImportService>(ImportServiceConfig{
-            &Translators, nullptr, nullptr, PipelineConfig::defaults(), {}});
+            &Translators, nullptr, nullptr, std::move(Pipelines), {}});
     }
 
     [[nodiscard]] std::span<std::byte const> asBytes(std::string_view Text) const

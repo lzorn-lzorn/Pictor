@@ -49,7 +49,7 @@ target_link_libraries(Engine PRIVATE
     MirfakCore MirfakRDG MirfakShaders MirfakMaterial MirfakRender MirfakOffline
     InfraDriver InfraModuleLoader Infra)
 
-foreach(_dep IN ITEMS Caelum InfraImage MirfakScene MirfakUI InfraLogger EngineAsset)
+foreach(_dep IN ITEMS Caelum InfraImage InfraTexture MirfakScene MirfakUI InfraLogger EngineAsset)
     target_link_libraries(Engine PRIVATE $<LINK_LIBRARY:WHOLE_ARCHIVE,${_dep}>)
 endforeach()
 target_compile_features(Engine PUBLIC cxx_std_23)

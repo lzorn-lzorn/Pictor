@@ -1,6 +1,4 @@
 #pragma once
-
-#include <infra/common/Export.hpp>
 // ============================================================================
 // ImportSettings.hpp — 导入设置: 版本化、不可变、可哈希的纯数据(infra/asset)
 // ============================================================================
@@ -11,20 +9,40 @@
 //   新增字段必须: ① Version 递增 ② 加入 contentHash 的规范序列化
 //   ③ 缺省值保持旧行为(旧预设语义不变)。
 //
-// [v1 字段]
-//   Platform        目标平台标签("" = 平台无关); 参与产物隔离
-//   KeepSourceBytes 资产负载保留源字节(Image/Font/UiDesc 语义),
-//                   否则负载为翻译后的中间表示(如 MeshData 二进制)
+// [版本历史]
+//   v1  Platform / KeepSourceBytes
+//   v2  + ETextureImportMode(容器纹理的导入模式)
+
+#include <infra/common/Export.hpp>
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace infra::asset {
 
+/** @brief 容器纹理导入模式(策略层决策; 参与缓存键)。 */
+enum class ETextureImportMode : uint8_t {
+    PassThrough = 0,   // 结构校验后负载透传(缺省; 无损, 运行时直读)
+    TranscodeRgba8,    // KTX2 basis 超压缩 → 非超压缩 RGBA8 KTX2
+                       // (KTX1/DDS/块压缩非 basis → Unsupported)
+};
+
+[[nodiscard]] constexpr std::string_view textureImportModeName(ETextureImportMode Mode) noexcept
+{
+    using namespace std::string_view_literals;
+    switch (Mode) {
+    case ETextureImportMode::PassThrough:    return "passThrough"sv;
+    case ETextureImportMode::TranscodeRgba8: return "transcodeRgba8"sv;
+    default:                                 return "unknown"sv;
+    }
+}
+
 struct PICTOR_CORE_API ImportSettings {
-    uint32_t Version{1};        // 设置 schema 版本(参与哈希)
-    std::string Platform;       // 目标平台标签; "" = 平台无关
+    uint32_t Version{2};       // 设置 schema 版本(参与哈希)
+    std::string Platform;      // 目标平台标签; "" = 平台无关
     bool KeepSourceBytes{false};
+    ETextureImportMode TextureMode{ETextureImportMode::PassThrough};
 
     /** @brief 规范序列化哈希(确定性; 参与缓存键)。 */
     [[nodiscard]] uint64_t contentHash() const noexcept;

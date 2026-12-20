@@ -60,7 +60,12 @@ target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFu
 # GenericPlatform), so they are added after it exists.
 add_subdirectory(platform)
 add_subdirectory(image)
+add_subdirectory(texture)
 add_subdirectory(rhi)
+
+# watchdog — 跨进程游戏线程监控子系统(依赖 platform 的 PlatformOs 叶子目标,
+# 必须后置于 platform 添加).
+add_subdirectory(watchdog)
 
 # host — 宿主基础设施(动态库加载封装 + main 入口); driver — 底层启动框架
 # (依赖 platform/rhi 目标, 必须后置添加).

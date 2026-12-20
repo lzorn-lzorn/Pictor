@@ -28,6 +28,11 @@ namespace pictor::rhi {
 class RhiSystem;
 }
 
+// 前置声明: watchdog 客户端(实现于 infra/watchdog, 经 InfraDriver 启动/心跳/收尾)
+namespace pictor::watchdog {
+class WatchdogClient;
+}
+
 namespace infra {
 
 /**
@@ -122,6 +127,11 @@ private:
     bool                                RhiBooted{false};
     bool                                LoggerStarted{false};
     bool                                IsBooted{false};
+
+    // watchdog(②.5 启动: 日志就绪后立即拉起; 每帧心跳; 关闭时优雅握手).
+    // 指向单例 WatchdogClient::self() —— 游戏侧检查点/策略 API 走同一实例.
+    pictor::watchdog::WatchdogClient* Watchdog{nullptr};
+    uint64_t                           WatchdogSinkId{0};   // 日志转发 sink 句柄(0 = 未注册)
 };
 
 } // namespace infra

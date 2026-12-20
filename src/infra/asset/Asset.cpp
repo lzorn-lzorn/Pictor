@@ -125,6 +125,7 @@ std::string_view assetTypeName(EAssetType Type) noexcept
     case EAssetType::Camera:   return "camera"sv;
     case EAssetType::Image:    return "image"sv;
     case EAssetType::Texture:  return "texture"sv;
+    case EAssetType::TextureContainer: return "container"sv;
     case EAssetType::UiDesc:   return "ui"sv;
     case EAssetType::Font:     return "font"sv;
     case EAssetType::Audio:    return "audio"sv;
@@ -179,10 +180,10 @@ EAssetType Asset::inferTypeFromUrl(Url const& InUrl) noexcept
         {"tga",      EAssetType::Image},
         {"hdr",      EAssetType::Image},
         {"avif",     EAssetType::Image},
-        {"dds",      EAssetType::Texture},
-        {"ktx",      EAssetType::Texture},
-        {"ktx2",     EAssetType::Texture},
-        {"astc",     EAssetType::Texture},
+        {"dds",      EAssetType::TextureContainer},
+        {"ktx",      EAssetType::TextureContainer},
+        {"ktx2",     EAssetType::TextureContainer},
+        {"astc",     EAssetType::TextureContainer},
         {"uid",      EAssetType::UiDesc},
         {"ui",       EAssetType::UiDesc},
         {"ttf",      EAssetType::Font},
@@ -253,6 +254,27 @@ void Asset::fail(std::string Reason)
     auto& Impl = *Impl_;
     Impl.Error = std::move(Reason);
     Impl.State = EAssetState::Failed;
+}
+
+std::expected<void, std::string> Asset::addDependency(Url Dependency)
+{
+    auto& Impl = *Impl_;
+    if (Impl.State != EAssetState::Loaded && Impl.State != EAssetState::Ready) {
+        return std::unexpected("addDependency: asset is not loaded");
+    }
+    if (!Dependency.isValid()) {
+        return std::unexpected("addDependency: invalid url");
+    }
+    for (Url const& Existing : Impl.Dependencies) {
+        if (Existing == Dependency) {
+            return {};   // 幂等: 重复依赖不重复记录
+        }
+    }
+    if (Impl.Dependencies.size() >= 0xFFFF'FFFFull) {
+        return std::unexpected("addDependency: too many dependencies");
+    }
+    Impl.Dependencies.push_back(std::move(Dependency));
+    return {};
 }
 
 bool Asset::decodeCached() const

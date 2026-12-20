@@ -61,6 +61,9 @@ public:
     [[nodiscard]] AssetRecord const* findById(GId const& Id) const noexcept;
     [[nodiscard]] AssetRecord const* findBySource(std::string_view Canonical) const noexcept;
 
+    /** @brief 全部记录的副本(v1 线性; 供缓存清理/诊断遍历)。 */
+    [[nodiscard]] std::vector<AssetRecord> snapshot() const { return Records; }
+
     /** @brief 以导入期消费边依赖该来源的全部记录(v1 线性扫描)。 */
     [[nodiscard]] std::vector<AssetRecord const*>
     findDependents(std::string_view Canonical) const;

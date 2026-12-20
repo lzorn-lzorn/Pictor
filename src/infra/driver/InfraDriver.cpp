@@ -10,6 +10,7 @@
 #include <infra/platform/PlatformEvent.hpp>
 #include <infra/platform/backends/SDL3Backend.hpp>
 #include <infra/rhi/RhiSystem.hpp>
+#include <infra/watchdog/WatchdogClient.hpp>
 
 #include <cstdio>
 #include <utility>
@@ -40,6 +41,27 @@ std::expected<void, TaskError> InfraDriver::boot(DriverConfig const& Config) {
         return std::unexpected(makeScopeFailedError("日志系统启动失败"));
     }
     LoggerStarted = true;
+
+    // ②.5 watchdog —— 日志就绪后立即拉起(引擎/游戏初始化期间崩溃同样被监控).
+    // 失败不阻断启动: 监控是尽力而为服务, 引擎降级运行. 主进程日志经 sink
+    // 转发进共享日志(游戏优先的双写协议, 见 infra/watchdog 模块).
+    Watchdog = &pictor::watchdog::WatchdogClient::self();
+    if (auto const WatchdogError = Watchdog->start(pictor::watchdog::WatchdogClientConfig{})) {
+        LOG_WARNING(LogDriver, "watchdog 启动失败(code={}), 监控降级运行",
+                    static_cast<uint32_t>(*WatchdogError));
+        Watchdog = nullptr;
+    } else {
+        WatchdogSinkId = runtime::Logger::self().registerSink(
+            [](runtime::Message const& Message, std::string_view Formatted) {
+                pictor::watchdog::WatchdogClient::self().forwardLog(Message.LevelPriority,
+                                                                    Formatted);
+            },
+            runtime::LogDestination_t::All);
+        LOG_INFO(LogDriver, "watchdog 已启动(共享日志/崩溃快照由 watchdog 进程收尾)");
+        if (!Watchdog->isSharedLogOpen()) {
+            LOG_WARNING(LogDriver, "共享日志文件打开失败, 崩溃日志镜像不可用");
+        }
+    }
 
     // ③ 任务线程池(之后 Task / TaskScope / Graph 才可用)
     TaskPool = std::make_unique<WorkerPool>(WorkerPoolConfig{
@@ -122,6 +144,9 @@ pictor::rhi::RhiSystem& InfraDriver::getRhi() noexcept {
 }
 
 FrameInputState const& InfraDriver::pollFrameInput() noexcept {
+    if (Watchdog) {
+        Watchdog->heartbeat();   // 游戏线程心跳(每帧): 时间戳 + epoch 回显
+    }
     // 边沿清零: 每次调用只报告本帧新发生的事件
     FrameInput.LeftPressed = false;
     FrameInput.LeftReleased = false;
@@ -206,6 +231,15 @@ void InfraDriver::shutdown() noexcept {
     }
     if (LoggerStarted) {
         LOG_INFO(LogDriver, "底层底座已关闭");
+        if (Watchdog) {
+            if (WatchdogSinkId != 0) {
+                runtime::Logger::self().flush();               // 末批日志仍转发给 watchdog
+                (void)runtime::Logger::self().unregisterSink(WatchdogSinkId);
+                WatchdogSinkId = 0;
+            }
+            Watchdog->stop();   // GracefulStop 握手(≤500ms), watchdog 收尾退出
+            Watchdog = nullptr;
+        }
         runtime::Logger::self().stop();
         LoggerStarted = false;
     }

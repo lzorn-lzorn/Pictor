@@ -7,21 +7,45 @@
 #include <infra/asset/translators/ObjTranslator.hpp>
 #include <infra/asset/translators/PasTranslator.hpp>
 #include <infra/image/AssetBinding.hpp>
+#include <infra/texture/AssetBinding.hpp>
 
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace pictor {
 
-AssetModule::AssetModule()
-    : Importer(infra::asset::ImportServiceConfig{
-          &Translators, &Cache, &Database, infra::asset::PipelineConfig::defaults(), {}})
+namespace {
+
+/**
+ * @brief 组装服务配置: 基础管线 + 各业务模块注册的策略步骤。
+ *        (设置/管线组合归各模块所有: caelum 注册 UI 描述的依赖提取步骤)
+ */
+[[nodiscard]] infra::asset::ImportServiceConfig buildServiceConfig(
+    infra::asset::TranslatorRegistry* Translators, infra::asset::AssetCache* Cache,
+    infra::asset::AssetDatabase* Database)
 {
-    // 显式注册(顺序即询问顺序): 引擎自导入(PAS1 魔数优先) → OBJ → 图像 → UI。
+    infra::asset::PipelineConfig Pipelines = infra::asset::PipelineConfig::defaults();
+    caelum::ui::registerPipelineSteps(Pipelines);
+    return infra::asset::ImportServiceConfig{
+        Translators, Cache, Database, std::move(Pipelines), {}};
+}
+
+} // namespace
+
+AssetModule::AssetModule()
+    : Importer(buildServiceConfig(&Translators, &Cache, &Database))
+{
+    // 显式注册(顺序即询问顺序): 引擎自导入(PAS1 魔数优先) → OBJ → 容器纹理
+    // (KTX/DDS 魔数) → 图像 → UI。
     Translators.add(std::make_unique<infra::asset::PasTranslator>());
     Translators.add(std::make_unique<infra::asset::ObjTranslator>());
-    infra::image::registerAssetIntegration(Translators, infra::asset::AssetCodecRegistry::instance());
-    caelum::ui::registerAssetIntegration(Translators, infra::asset::AssetCodecRegistry::instance());
+    infra::texture::registerAssetIntegration(
+        Translators, infra::asset::AssetCodecRegistry::instance());
+    infra::image::registerAssetIntegration(
+        Translators, infra::asset::AssetCodecRegistry::instance());
+    caelum::ui::registerAssetIntegration(
+        Translators, infra::asset::AssetCodecRegistry::instance());
 }
 
 AssetModule::~AssetModule() = default;

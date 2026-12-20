@@ -4,8 +4,12 @@
 
 #include <infra/asset/AssetCache.hpp>
 
+#include <infra/asset/AssetDatabase.hpp>
+
+#include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <unordered_set>
 
 namespace infra::asset {
 
@@ -95,6 +99,55 @@ std::expected<void, ImportError> AssetCache::store(uint64_t Key,
         return std::unexpected(ioError("cache store: rename failed: " + ErrorCode.message()));
     }
     return {};
+}
+
+CachePruneStats AssetCache::pruneUnreferenced(AssetDatabase const& Database) const
+{
+    CachePruneStats Stats;
+
+    // 存活集合 = 数据库全部记录的缓存键
+    std::unordered_set<uint64_t> AliveKeys;
+    {
+        // 数据库记录访问经公开查询面: 遍历全部(按 Id 索引不可枚举)——
+        // v1 依赖 findAll 式的遍历, 由 AssetDatabase 提供轻量快照接口。
+        std::vector<AssetRecord> const Snapshot = Database.snapshot();
+        for (AssetRecord const& Record : Snapshot) {
+            AliveKeys.insert(Record.CacheKeyValue);
+        }
+    }
+
+    std::error_code ErrorCode;
+    std::filesystem::path const Directory = std::filesystem::path(DirectoryValue);
+    if (!std::filesystem::is_directory(Directory, ErrorCode)) {
+        return Stats;   // 目录不存在 = 无条目可清
+    }
+
+    for (std::filesystem::directory_entry const& Entry :
+         std::filesystem::directory_iterator(Directory, ErrorCode)) {
+        if (ErrorCode) {
+            break;
+        }
+        std::string const FileName = Entry.path().filename().string();
+        if (FileName.size() == 16 + 4 && FileName.ends_with(".pas")) {
+            // "16 位小写 hex.pas" → 键
+            uint64_t Key = 0;
+            auto const Result = std::from_chars(FileName.data(), FileName.data() + 16, Key, 16);
+            if (Result.ec == std::errc{} && !AliveKeys.contains(Key)) {
+                std::filesystem::remove(Entry.path(), ErrorCode);
+                if (!ErrorCode) {
+                    ++Stats.RemovedEntries;
+                }
+                ErrorCode.clear();
+            }
+        } else if (FileName.ends_with(".tmp")) {
+            std::filesystem::remove(Entry.path(), ErrorCode);
+            if (!ErrorCode) {
+                ++Stats.RemovedTempFiles;
+            }
+            ErrorCode.clear();
+        }
+    }
+    return Stats;
 }
 
 } // namespace infra::asset

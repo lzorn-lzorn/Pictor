@@ -26,6 +26,7 @@ enum class EAssetType : uint32_t {
     Camera,        // 相机
     Image,         // 图片(负载 = PNG/JPEG 等原始编码字节, 解码走 infra::image)
     Texture,       // 纹理(v1 解码与 Image 相同: RGBA8; mip/压缩为后续管线步骤)
+    TextureContainer, // 容器纹理 KTX1/KTX2/DDS(负载 = 容器字节; 解码走 infra::texture)
     UiDesc,        // UI 描述(caelum widget 树; 负载 = "pictor.ui/1" JSON 文本)
     Font,          // 字体(负载 = TTF/OTF/TTC/WOFF/WOFF2 原始字节, 见 FontFile.hpp)
     Audio,         // 音频

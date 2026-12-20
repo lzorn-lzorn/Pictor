@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.28)
 
 # Pictor — 宿主程序 + 可选引擎动态库 + 游戏模块(Vulkan 渲染, SDL3 底座).
-project(Pictor LANGUAGES CXX)
+# LANGUAGES 含 C: external/KTX-Software(libktx)为 C 库, 经 add_subdirectory 全源码构建.
+project(Pictor LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -95,6 +96,7 @@ add_custom_command(TARGET Pictor POST_BUILD
             ${PICTOR_RUNTIME_ITEMS}
             $<TARGET_FILE:Game>
             $<TARGET_RUNTIME_DLLS:Game>
+            $<TARGET_FILE:PictorWatchdog>
             $<TARGET_FILE_DIR:Pictor>
     COMMAND_EXPAND_LISTS
     COMMENT "Copying runtime modules next to the host"

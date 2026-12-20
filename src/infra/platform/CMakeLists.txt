@@ -72,8 +72,57 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# PlatformOs — 操作系统原语叶子目标: 时间 / 文件映射 / 命名事件 / 进程句柄 /
+# 系统信息. 不链接 Infra / SDL / 字体 —— watchdog 独立进程与引擎共用同一
+# 实现(文件相关的跨平台操作统一在此封装, 上层一律复用, 不私造平台分支).
+# 时间原语(原 PlatformCore 成员)一并归入: 与其余原语同属"无引擎依赖的
+# OS 底座", 且让 watchdog 进程只链接本目标即可获得完整原语集.
+# ---------------------------------------------------------------------------
+set(PLATFORM_OS_SRC
+    time/TimeGeneric.cpp
+    time/TimeWin32.cpp
+    time/TimeApple.cpp
+    time/TimeLinux.cpp
+)
+
+if(WIN32)
+    list(APPEND PLATFORM_OS_SRC
+        detail/Win32Utils.cpp
+        ipc/SharedFileMappingWin32.cpp
+        ipc/NamedEventWin32.cpp
+        process/ProcessHandleWin32.cpp
+        system/SystemInfoWin32.cpp
+    )
+else()
+    list(APPEND PLATFORM_OS_SRC
+        ipc/SharedFileMappingPosix.cpp
+        ipc/NamedEventPosix.cpp
+        process/ProcessHandlePosix.cpp
+        system/SystemInfoPosix.cpp
+    )
+endif()
+
+add_library(PlatformOs STATIC ${PLATFORM_OS_SRC})
+target_include_directories(PlatformOs PUBLIC . ../..)
+# 钉死 C++20: 本目标代码只用 C++20(引擎全局标准为 C++23, cxx_std_20 只作下限
+# 不会降低 —— 显式 CXX_STANDARD 保证 PlatformOs 长期保持 C++20 可编译).
+set_target_properties(PlatformOs PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED YES
+    CXX_EXTENSIONS NO)
+
+if(MSVC)
+    target_compile_options(PlatformOs PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(PlatformOs PRIVATE -Wall -Wextra)
+    find_package(Threads REQUIRED)
+    target_link_libraries(PlatformOs PUBLIC Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
 # PlatformCore — 平台无关前端 + Null/Mock 后端(字体提供者与文本后端在
-# PlatformFont, 经 PUBLIC 链接带入)
+# PlatformFont, 经 PUBLIC 链接带入; 时间/文件/进程等 OS 原语在 PlatformOs,
+# PUBLIC 链接向引擎侧透出)
 # ---------------------------------------------------------------------------
 add_library(PlatformCore STATIC
     GenericApplication.cpp
@@ -87,16 +136,12 @@ add_library(PlatformCore STATIC
     impl/WindowManagerImpl.cpp
     backends/MockBackend.cpp
     backends/NullBackend.cpp
-    time/TimeGeneric.cpp
-    time/TimeWin32.cpp
-    time/TimeApple.cpp
-    time/TimeLinux.cpp
 )
 
 # PUBLIC 暴露 platform/ 与 src/(模块根)两级, 使模块内部与外部都能以
 # <infra/platform/...> 前缀引用.
 target_include_directories(PlatformCore PUBLIC . ../..)
-target_link_libraries(PlatformCore PUBLIC Infra PlatformFont)
+target_link_libraries(PlatformCore PUBLIC Infra PlatformFont PlatformOs)
 target_compile_features(PlatformCore PUBLIC cxx_std_23)
 
 if(MSVC)

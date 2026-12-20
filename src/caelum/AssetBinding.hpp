@@ -15,6 +15,7 @@
 #include <caelum/Widget.hpp>
 
 #include <infra/asset/AssetCodec.hpp>
+#include <infra/asset/pipeline/Pipeline.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
 
 #include <memory>
@@ -64,6 +65,14 @@ struct UiWidgetTree {
  * @note 重复调用幂等(codec 注册表拒绝同类别二次注册; 翻译器注册表按 id 去重)。
  */
 PICTOR_CORE_API void registerAssetIntegration(infra::asset::TranslatorRegistry& Translators,
-                              infra::asset::AssetCodecRegistry& Codecs);
+                                              infra::asset::AssetCodecRegistry& Codecs);
+
+/**
+ * @brief 把 UI 描述资产的管线步骤注册进 PipelineConfig(引擎/测试引导时调用)。
+ * @note 首注生效: 目标配置中已存在 UiDesc 管线时跳过(幂等)。当前步骤集:
+ *       ui.extract_dependencies —— 提取描述内 "fontPath" 等引用为资产依赖
+ *       (写入依赖表 → 数据库依赖查询/失效自动生效)。
+ */
+PICTOR_CORE_API void registerPipelineSteps(infra::asset::PipelineConfig& Pipelines);
 
 } // namespace caelum::ui

@@ -1,11 +1,13 @@
 // ============================================================================
-// Pipeline.cpp — 步骤栈实现
+// Pipeline.cpp — 步骤栈实现 + 缺省管线组合
 // ============================================================================
 
 #include <infra/asset/pipeline/Pipeline.hpp>
 
+#include <infra/asset/pipeline/ValidateMeshStep.hpp>
 #include <infra/math/Hash.hpp>
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -52,6 +54,33 @@ Pipeline::run(Asset& AssetValue, PipelineContext const& Context) const
         }
     }
     return {};
+}
+
+PipelineConfig PipelineConfig::defaults()
+{
+    PipelineConfig Config;
+
+    Pipeline MeshPipeline;
+    MeshPipeline.setPipelineId("mesh.v1");
+    MeshPipeline.addStep(std::make_unique<ValidateMeshStep>());
+    Config.PerType.emplace_back(EAssetType::Mesh, std::move(MeshPipeline));
+
+    Pipeline ScenePipeline;
+    ScenePipeline.setPipelineId("scene.v1");
+    ScenePipeline.addStep(std::make_unique<ValidateMeshStep>());
+    Config.PerType.emplace_back(EAssetType::Scene, std::move(ScenePipeline));
+
+    return Config;
+}
+
+Pipeline const* PipelineConfig::findFor(EAssetType Type) const noexcept
+{
+    for (auto const& [CandidateType, PipelineValue] : PerType) {
+        if (CandidateType == Type) {
+            return &PipelineValue;
+        }
+    }
+    return nullptr;
 }
 
 } // namespace infra::asset
