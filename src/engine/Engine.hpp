@@ -30,9 +30,15 @@ namespace pictor {
 class Initializer;
 class ModuleManager;
 
+// 游戏模块真实文件名由 CMake 注入(Windows: game.dll; macOS/Linux: libGame.so);
+// 未被注入时(独立包含编译)保留旧默认, 与原先行为一致.
+#ifndef PICTOR_GAME_MODULE_NAME
+#  define PICTOR_GAME_MODULE_NAME "game.dll"
+#endif
+
 // 引擎启动配置(引擎层选项; 窗口/任务池等底层选项在 infra::DriverConfig)
 struct EngineConfig final {
-    std::string GameModule = "game.dll";   // 引擎运行时加载的游戏模块路径
+    std::string GameModule = PICTOR_GAME_MODULE_NAME;   // 引擎运行时加载的游戏模块路径
     // TODO: 模块清单路径 / 日志级别透传 ...
 };
 

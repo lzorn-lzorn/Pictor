@@ -194,8 +194,8 @@ template <typename Ty>
     const uint8_t Bytes[] = {
         static_cast<uint8_t>(Node.Kind),
         Node.Width,
-        Node.IsSigned ? 1u : 0u,
-        Node.IsConst ? 1u : 0u,
+        static_cast<uint8_t>(Node.IsSigned ? 1u : 0u),
+        static_cast<uint8_t>(Node.IsConst ? 1u : 0u),
         static_cast<uint8_t>(Node.Container),
         static_cast<uint8_t>(Node.LeafHash & 0xFFu),
         static_cast<uint8_t>((Node.LeafHash >> 8) & 0xFFu),

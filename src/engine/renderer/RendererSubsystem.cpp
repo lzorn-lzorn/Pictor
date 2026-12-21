@@ -22,6 +22,18 @@ void RendererSubsystem::declare(DependencyBuilder& Deps) {
     // 窗口/RHI 由 InfraDriver 在引擎之前就绪, 本子系统无前置依赖.
 }
 
+render::WindowMetrics RendererSubsystem::windowMetrics() const noexcept {
+    render::WindowMetrics M;
+    infra::WindowState const State =
+        Driver.getApplication().getWindowManager().getState(Driver.getMainWindow());
+    M.LogicalWidth  = static_cast<float>(State.Bounds.Width > 0 ? State.Bounds.Width : 1280);
+    M.LogicalHeight = static_cast<float>(State.Bounds.Height > 0 ? State.Bounds.Height : 720);
+    M.PixelWidth    = State.PixelWidth;
+    M.PixelHeight   = State.PixelHeight;
+    M.DpiScale      = State.DpiScale > 0.0f ? State.DpiScale : 1.0f;
+    return M;
+}
+
 void RendererSubsystem::captureFrameInput(infra::FrameInputState const& Input) noexcept {
     FrameMouse.X        = Input.MouseX;
     FrameMouse.Y        = Input.MouseY;

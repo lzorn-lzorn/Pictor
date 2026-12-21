@@ -17,6 +17,7 @@
 #include <infra/platform/PlatformTypes.hpp>
 
 #include <infra/launcher/watchdog/IpcLayout.hpp>
+#include <infra/launcher/watchdog/LocalWallTime.hpp>
 
 #include <chrono>
 #include <format>
@@ -113,10 +114,9 @@ private:
             using namespace std::chrono;
             system_clock::time_point const Now = system_clock::now();
             // 截断到秒: MSVC 的 %S 会自行输出小数秒, 毫秒由下方 {:03} 单独给出
-            auto const Local = zoned_time(current_zone(), time_point_cast<seconds>(Now));
             auto const Ms = duration_cast<milliseconds>(Now.time_since_epoch()) % 1000;
-            std::string Line = std::format("[{:%Y-%m-%d %H:%M:%S}.{:03}] [{}][{}] {}\n",
-                                           Local, Ms.count(), Tag, Level, Text);
+            std::string Line = std::format("[{}.{:03}] [{}][{}] {}\n",
+                                           localDateTimeString(Now), Ms.count(), Tag, Level, Text);
             std::lock_guard Lock(BufferMutex);
             Buffer += Line;
             if (tryFlushLocked(false)) {   // 空闲窗口: 立即批写

@@ -79,11 +79,14 @@ std::expected<void, infra::TaskError> GameModule::onPostInitialize(ISubsystemReg
 std::expected<void, infra::TaskError> GameModule::tick(float DeltaSeconds) {
     // 帧输入快照 → 引擎外壳注入的 GameInput(渲染模块每帧采集, 这里只读)
     render::MouseState const& Mouse = RendererSub->frameMouse();
+    render::WindowMetrics const Metrics = RendererSub->windowMetrics();
     Gameplay->game().tick(DeltaSeconds, GameInput{
         .MouseX       = Mouse.X,
         .MouseY       = Mouse.Y,
         .LeftPressed  = Mouse.Pressed,
         .LeftHeld     = Mouse.Held,
+        .ScreenWidth  = Metrics.LogicalWidth,
+        .ScreenHeight = Metrics.LogicalHeight,
     });
     return {};
 }

@@ -11,6 +11,8 @@
 //
 
 #include <infra/launcher/driver/InfraDriver.hpp>
+#include <infra/platform/GenericApplication.hpp>
+#include <infra/platform/IWindowManager.hpp>
 #include <infra/rhi/RhiSystem.hpp>
 
 #include <mirfak/core/RenderService.hpp>
@@ -67,11 +69,15 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
         auto const Now = std::chrono::steady_clock::now();
         float const DeltaSeconds = std::chrono::duration<float>(Now - LastTick).count();
         LastTick = Now;
+        auto const WindowState = Driver.getApplication().getWindowManager().getState(
+            Driver.getMainWindow());
         GameInstance.tick(DeltaSeconds, pictor::GameInput{
             .MouseX      = Input.MouseX,
             .MouseY      = Input.MouseY,
             .LeftPressed = Input.LeftPressed,
             .LeftHeld    = Input.LeftHeld,
+            .ScreenWidth  = static_cast<float>(WindowState.Bounds.Width > 0 ? WindowState.Bounds.Width : 1280),
+            .ScreenHeight = static_cast<float>(WindowState.Bounds.Height > 0 ? WindowState.Bounds.Height : 720),
         });
     }
 

@@ -55,9 +55,12 @@ protected:
 private:
     void ensureConfigured() const;
 
+    void syncPixelScale() const;
+
     std::unique_ptr<TextLayoutEngine> Engine;
     std::string FontPath;
     mutable bool IsConfigured{false};
+    bool PixelScaleExplicit{false};   // 显式 setPixelScale 后不再跟随 DPI
 };
 
 } // namespace caelum::ui

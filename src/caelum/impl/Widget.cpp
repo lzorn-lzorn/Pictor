@@ -82,6 +82,18 @@ Widget::~Widget()
     CAELUM_ASSERT(ParentSlot == nullptr, "Widget destroyed while still attached to a slot");
 }
 
+// ============================ DPI ==========================================
+
+float Widget::effectiveDpiScale() const noexcept
+{
+    Widget const* W = this;
+    while (W->parent())
+    {
+        W = W->parent();
+    }
+    return W->dpiScale();
+}
+
 // ============================ 可见性与状态 ================================
 
 void Widget::setVisibility(EVisibility Value) noexcept

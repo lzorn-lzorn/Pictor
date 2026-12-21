@@ -187,8 +187,9 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
         render::FrameView View;
         View.Width = System.swapchainWidth();
         View.Height = System.swapchainHeight();
-        View.LogicalWidth = View.Width;      // DPI = 1: 逻辑 = 像素
-        View.LogicalHeight = View.Height;
+        // UI 逻辑尺寸(逻辑点): 未设置时回退 DPI=1(逻辑 = 像素).
+        View.LogicalWidth = Impl->Settings.UiLogicalWidth > 0 ? Impl->Settings.UiLogicalWidth : View.Width;
+        View.LogicalHeight = Impl->Settings.UiLogicalHeight > 0 ? Impl->Settings.UiLogicalHeight : View.Height;
         View.BackbufferFormat = Swapchain->getFormat();
         View.BackbufferImage = Swapchain->getImage(Slot->ImageIndex);
         View.BackbufferView = Swapchain->getImageView(Slot->ImageIndex);
@@ -255,6 +256,14 @@ EFrameStatus RenderService::renderFrame(scene::SceneSubmission const& Submission
 
     System.submitFrame(*Slot);
     return EFrameStatus::Rendered;
+}
+
+void RenderService::setUiLogicalSize(uint32_t Width, uint32_t Height) noexcept {
+    if (Impl->Settings.UiLogicalWidth == Width && Impl->Settings.UiLogicalHeight == Height) {
+        return;
+    }
+    Impl->Settings.UiLogicalWidth = Width;
+    Impl->Settings.UiLogicalHeight = Height;
 }
 
 void RenderService::setSettings(RenderSettings InSettings)

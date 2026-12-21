@@ -208,10 +208,11 @@ std::expected<void, infra::TaskError> UiModule::tick(float DeltaSeconds) {
     try {
         caelum::ui::UiRoot& Root = Ui->root();
 
-        // ① 逻辑尺寸 = 交换链像素尺寸(窗口未设高 DPI, DPI=1 约定)
-        Root.setLogicalSize({
-            static_cast<float>(rhi::RhiSystem::self().swapchainWidth()),
-            static_cast<float>(rhi::RhiSystem::self().swapchainHeight()) });
+        // ① 逻辑尺寸 = 窗口逻辑点尺寸(高 DPI 下 != 交换链像素; 渲染层按
+        //    DpiScale 做逻辑→像素换算, §3.5). 输入坐标同为逻辑点, 两者一致.
+        render::WindowMetrics const Metrics = RendererSub->windowMetrics();
+        Root.setLogicalSize({ Metrics.LogicalWidth, Metrics.LogicalHeight });
+        Root.setDpiScale(Metrics.DpiScale);
 
         // ② 帧输入翻译(Renderer 快照 → UiPointerEvent; 主键归一化为 0)
         render::MouseState const& Mouse = RendererSub->frameMouse();
@@ -239,11 +240,13 @@ std::expected<void, infra::TaskError> UiModule::tick(float DeltaSeconds) {
         LOG_ERROR(LogUi, "UI tick 未知异常(单帧丢弃, 继续运行)");
     }
 
-    // 首帧绘制统计(诊断: 顶点/命令数; 之后静默避免刷屏).
+    // 临时诊断: 每 60 帧打印一次(排障用; 之后恢复首帧).
     if (++UiModuleFrameIndex <= 3) {
         mirfak::ui::UIDrawList const& List = Ui->retainedDrawList();
-        LOG_INFO(LogUi, "UI 帧统计: 顶点 {}, 命令 {}", List.Vertices.size(),
-                 List.Commands.size());
+        LOG_INFO(LogUi, "UI 帧统计: 顶点 {}, 命令 {}; 逻辑 {:.0f}x{:.0f} dpi {:.1f} 交换链 {}x{}",
+                 List.Vertices.size(), List.Commands.size(),
+                 Ui->root().bounds().W, Ui->root().bounds().H, Ui->root().dpiScale(),
+                 rhi::RhiSystem::self().swapchainWidth(), rhi::RhiSystem::self().swapchainHeight());
     }
     return {};
 }

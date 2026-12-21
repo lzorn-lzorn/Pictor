@@ -8,6 +8,8 @@
 
 #include <infra/rhi/RhiSystem.hpp>
 
+#include <mirfak/core/RenderService.hpp>
+
 #include <memory>
 
 namespace pictor {
@@ -31,6 +33,15 @@ std::expected<void, infra::TaskError> RenderModule::tick(float DeltaSeconds) {
         return std::unexpected(infra::makeQuitRequestedError("用户请求关闭窗口"));
     }
     Subsystem->captureFrameInput(Input);
+
+    // UI 逻辑尺寸(窗口逻辑点)注入渲染服务: 投影按逻辑点, 视口/裁剪按像素,
+    // 高 DPI 下由 UIRenderer 按 像素/逻辑 比例换算.
+    {
+        render::WindowMetrics const Metrics = Subsystem->windowMetrics();
+        mirfak::RenderService::self().setUiLogicalSize(
+            static_cast<uint32_t>(Metrics.LogicalWidth),
+            static_cast<uint32_t>(Metrics.LogicalHeight));
+    }
 
     // ② 窗口像素尺寸变化 -> 交换链重建(RhiThread 内执行)
     if (Input.HasResize) {

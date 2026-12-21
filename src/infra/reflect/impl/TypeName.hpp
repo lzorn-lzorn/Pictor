@@ -34,9 +34,10 @@ template <typename Ty>
     }
     return Signature.substr(NameBegin, NameEnd - NameBegin);
 #elif defined(__clang__) || defined(__GNUC__)
-    // __PRETTY_FUNCTION__: "... typeName() [T = testmath::Vec2; ...]"
+    // __PRETTY_FUNCTION__: Clang "… typeName() [Ty = testmath::Vec2]";
+    // GCC "… typeName() [with Ty = testmath::Vec2; …]"(模板参数名即本函数的 Ty).
     const std::string_view Signature = __PRETTY_FUNCTION__;
-    constexpr std::string_view Marker = "T = ";
+    constexpr std::string_view Marker = "Ty = ";
     const size_t Start = Signature.find(Marker);
     if (Start == std::string_view::npos) {
         return Signature;

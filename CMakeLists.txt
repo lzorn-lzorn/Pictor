@@ -78,7 +78,15 @@ add_executable(Pictor ${CMAKE_CURRENT_SOURCE_DIR}/src/infra/launcher/host/HostMa
 target_include_directories(Pictor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(Pictor PRIVATE InfraModuleLoader)
 target_compile_definitions(Pictor PRIVATE
-    PICTOR_WITH_ENGINE=$<BOOL:${PICTOR_WITH_ENGINE}>)
+    PICTOR_WITH_ENGINE=$<BOOL:${PICTOR_WITH_ENGINE}>
+    # 根/游戏模块的真实文件名由 CMake 注入(Windows: engine.dll/game.dll,
+    # macOS: libEngine.dylib/libGame.so, Linux: libEngine.so/libGame.so),
+    # 宿主与引擎不再硬编码 Windows 后缀.
+    PICTOR_GAME_MODULE_NAME="$<TARGET_FILE_NAME:Game>")
+if(PICTOR_WITH_ENGINE)
+    target_compile_definitions(Pictor PRIVATE
+        PICTOR_ENGINE_MODULE_NAME="$<TARGET_FILE_NAME:Engine>")
+endif()
 
 if(MSVC)
     target_compile_options(Pictor PRIVATE /W4 /utf-8)
@@ -90,14 +98,21 @@ endif()
 # 根目录不感知模块内部依赖: RUNTIME_DLLS 由 CMake 按目标链接图展开.
 if(PICTOR_WITH_ENGINE)
     set(PICTOR_RUNTIME_ITEMS $<TARGET_FILE:Engine> $<TARGET_RUNTIME_DLLS:Engine>)
+    set(PICTOR_RUNTIME_DEPS Engine)
+else()
+    set(PICTOR_RUNTIME_DEPS)
 endif()
-add_custom_command(TARGET Pictor POST_BUILD
+# 运行期模块部署为独立目标(ALL): 只改 engine/game 模块时宿主不重链, 挂在
+# Pictor POST_BUILD 上的拷贝不会触发 → bin/ 留旧模块(改了代码却跑旧逻辑).
+# 独立目标按模块产物做依赖, 每次构建自动刷新 bin/ 下的模块副本.
+add_custom_target(PictorDeploy ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${PICTOR_RUNTIME_ITEMS}
             $<TARGET_FILE:Game>
             $<TARGET_RUNTIME_DLLS:Game>
             $<TARGET_FILE:PictorWatchdog>
             $<TARGET_FILE_DIR:Pictor>
+    DEPENDS ${PICTOR_RUNTIME_DEPS} Game PictorWatchdog Pictor
     COMMAND_EXPAND_LISTS
     COMMENT "Copying runtime modules next to the host"
     VERBATIM)

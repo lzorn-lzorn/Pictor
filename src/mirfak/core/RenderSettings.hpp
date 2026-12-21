@@ -34,6 +34,8 @@ struct RenderSettings
     PostSettings Post;                  // 后处理开关(质量档之上的显式覆盖)
 
     float RenderScale{1.0f};            // 渲染分辨率缩放(动态分辨率钩子)
+    uint32_t UiLogicalWidth{0};         // UI 逻辑尺寸(逻辑点; 0 = 交换链像素 → DPI=1)
+    uint32_t UiLogicalHeight{0};
     uint32_t MaxFramesInFlight{2};      // 在途帧数(须与 RhiSystem 槽位数一致)
     uint32_t ShadowMapSize{2048};
     uint32_t MaxShadowedLights{8};

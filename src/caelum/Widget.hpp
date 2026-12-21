@@ -50,6 +50,11 @@ public:
     // ---- 身份与树 ----
     StringId id() const noexcept { return Id; }
     void setId(StringId Value) noexcept { Id = Value; }
+    // ---- DPI ----
+    // 根携带窗口 DpiScale(§3.5); 控件经父链取有效值(未挂根 = 1).
+    [[nodiscard]] virtual float dpiScale() const noexcept { return 1.0f; }
+    [[nodiscard]] float effectiveDpiScale() const noexcept;
+
     Widget* parent() noexcept { return ParentSlot ? ParentSlot->parent() : nullptr; }
     Widget const* parent() const noexcept { return ParentSlot ? ParentSlot->parent() : nullptr; }
     Slot* slot() noexcept { return ParentSlot; }

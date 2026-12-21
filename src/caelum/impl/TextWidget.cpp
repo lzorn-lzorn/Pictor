@@ -82,8 +82,23 @@ void TextWidget::setPixelScale(float Value)
     {
         throwInvalidArgument("Pixel scale must be finite and positive");
     }
+    PixelScaleExplicit = true;
     Engine->setPixelScale(Value);
     invalidate(EInvalidationReason::IVisual);
+}
+
+void TextWidget::syncPixelScale() const
+{
+    // 高 DPI: 字形按 字号*DpiScale 栅格化(位置仍按逻辑点), 1 逻辑点 = DpiScale 像素.
+    if (PixelScaleExplicit)
+    {
+        return;
+    }
+    const float Dpi = effectiveDpiScale() > 0.0f ? effectiveDpiScale() : 1.0f;
+    if (Engine->pixelScale() != Dpi)
+    {
+        Engine->setPixelScale(Dpi);
+    }
 }
 
 void TextWidget::setMaxWidth(float Value)
@@ -141,12 +156,14 @@ Vec2f TextWidget::onMeasure(MeasureConstraints Constraints) const
 {
     (void)Constraints;
     ensureConfigured();
+    syncPixelScale();
     return Engine->measure();
 }
 
 void TextWidget::onPaint(PaintContext& Context) const
 {
     ensureConfigured();
+    syncPixelScale();
     Engine->paint(Context);
 }
 

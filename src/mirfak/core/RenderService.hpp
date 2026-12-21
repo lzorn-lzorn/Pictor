@@ -66,6 +66,12 @@ public:
     void setSettings(RenderSettings Settings);
     [[nodiscard]] RenderSettings const& settings() const noexcept;
 
+    /**
+     * @brief UI 逻辑尺寸(逻辑点; 0 = 与交换链像素一致 → DPI=1 约定).
+     * @note 每帧可调; 不推进设置版本(不进帧图计划缓存键), 仅影响本帧 View.
+     */
+    void setUiLogicalSize(uint32_t Width, uint32_t Height) noexcept;
+
     /** @brief 设备侧缓存集(网格/材质/着色器等注册入口)。 */
     [[nodiscard]] RenderBackend& backend() noexcept;
 

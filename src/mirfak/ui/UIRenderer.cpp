@@ -278,13 +278,16 @@ void UIRenderer::record(rhi::RCommandList& CommandList, uint32_t Width, uint32_t
             }
         }
 
-        // 裁剪矩形(逻辑 = 像素, DPI=1 约定)clamp 到目标; 无裁剪 → 全屏
+        // 裁剪矩形: 命令里的 Clip 与顶点同为逻辑坐标 → 按 像素/逻辑 比例缩放到
+        // 像素后 clamp 到目标(DPI=1 时比例 1, 与原行为一致); 无裁剪 → 全屏.
         rhi::RenderArea Area = FullScreen;
         if (Command.Clip) {
-            int32_t const X0 = static_cast<int32_t>(std::clamp(Command.Clip->X, 0.0f, static_cast<float>(Width)));
-            int32_t const Y0 = static_cast<int32_t>(std::clamp(Command.Clip->Y, 0.0f, static_cast<float>(Height)));
-            int32_t const X1 = static_cast<int32_t>(std::clamp(Command.Clip->right(), 0.0f, static_cast<float>(Width)));
-            int32_t const Y1 = static_cast<int32_t>(std::clamp(Command.Clip->bottom(), 0.0f, static_cast<float>(Height)));
+            float const ScaleX = Width / LW;
+            float const ScaleY = Height / LH;
+            int32_t const X0 = static_cast<int32_t>(std::clamp(Command.Clip->X * ScaleX, 0.0f, static_cast<float>(Width)));
+            int32_t const Y0 = static_cast<int32_t>(std::clamp(Command.Clip->Y * ScaleY, 0.0f, static_cast<float>(Height)));
+            int32_t const X1 = static_cast<int32_t>(std::clamp(Command.Clip->right() * ScaleX, 0.0f, static_cast<float>(Width)));
+            int32_t const Y1 = static_cast<int32_t>(std::clamp(Command.Clip->bottom() * ScaleY, 0.0f, static_cast<float>(Height)));
             Area = rhi::RenderArea{X0, Y0,
                                    static_cast<uint32_t>(std::max(0, X1 - X0)),
                                    static_cast<uint32_t>(std::max(0, Y1 - Y0))};

@@ -38,15 +38,12 @@ std::string dirOf(std::string const& Path) {
 std::string formatWallTime(std::chrono::system_clock::time_point Now) {
     using namespace std::chrono;
     // 截断到秒: MSVC 的 %S 会自行输出小数秒, 毫秒由下方 {:03} 单独给出
-    auto const Local = zoned_time(current_zone(), time_point_cast<seconds>(Now));
     auto const Ms = duration_cast<milliseconds>(Now.time_since_epoch()) % 1000;
-    return std::format("{:%Y-%m-%d %H:%M:%S}.{:03}", Local, Ms.count());
+    return std::format("{}.{:03}", localDateTimeString(Now), Ms.count());
 }
 
 std::string formatFileStamp(std::chrono::system_clock::time_point Now) {
-    using namespace std::chrono;
-    auto const Local = zoned_time(current_zone(), time_point_cast<seconds>(Now));
-    return std::format("{:%Y%m%d_%H%M%S}", Local);
+    return localFileStampString(Now);
 }
 
 } // namespace
@@ -406,9 +403,14 @@ int Watchdog::run(WatchdogConfig const& InConfig) noexcept {
             LastHeartbeatSequence = HeartbeatSequence;
             MissedBeats = 0;
         }
+        // 竞态防护: 游戏可能在 watchdog 读取 Now 与本行加载之间写入新心跳,
+        // 使 HeartbeatUs 略超前 Now —— 无符号相减会下溢成巨大值, 被误判为
+        // "心跳停更"并立即误杀健康进程(曾致 macOS 上启动数秒内随机被杀).
+        // 超前说明刚写入, 一律视为新鲜.
+        uint64_t const HeartbeatAgeUs = HeartbeatUs <= Now ? Now - HeartbeatUs : 0;
         bool const BeatFresh =
             HeartbeatUs != 0 &&
-            (Now - HeartbeatUs) <= uint64_t(Config.HeartbeatTimeoutMs) * 1000u;
+            HeartbeatAgeUs <= uint64_t(Config.HeartbeatTimeoutMs) * 1000u;
         if (!BeatFresh) {
             ++MissedBeats;
         }

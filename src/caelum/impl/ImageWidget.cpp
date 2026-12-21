@@ -75,7 +75,10 @@ Vec2f ImageWidget::onMeasure(MeasureConstraints) const {
     if (!Source || Source->isEmpty()) {
         return {};
     }
-    return {static_cast<float>(Source->width()), static_cast<float>(Source->height())};
+    // 原生分辨率: 1 纹素 = 1 设备像素 → 自动尺寸(逻辑点) = 像素尺寸 / DpiScale.
+    const float Dpi = effectiveDpiScale() > 0.0f ? effectiveDpiScale() : 1.0f;
+    return {static_cast<float>(Source->width()) / Dpi,
+            static_cast<float>(Source->height()) / Dpi};
 }
 
 void ImageWidget::onPaint(PaintContext& Context) const {
@@ -98,7 +101,10 @@ void ImageWidget::onPaint(PaintContext& Context) const {
         UploadedVersion = SourceVersion;
     }
     const Vec2f Bounds = bounds().sizeOf();
-    const Vec2f ImgSize{static_cast<float>(Source->width()), static_cast<float>(Source->height())};
+    // 图片尺寸换算到逻辑点(1 纹素 = 1 设备像素; 与 measure 同规则).
+    const float Dpi = effectiveDpiScale() > 0.0f ? effectiveDpiScale() : 1.0f;
+    const Vec2f ImgSize{static_cast<float>(Source->width()) / Dpi,
+                        static_cast<float>(Source->height()) / Dpi};
     const Rect Full{0, 0, 1, 1};
     switch (FillMode) {
     case EImageFillMode::Stretch:

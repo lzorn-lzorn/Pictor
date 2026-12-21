@@ -41,6 +41,8 @@ struct GameInput {
     float MouseY{0};
     bool  LeftPressed{false};   // 本帧按下(点击)
     bool  LeftHeld{false};      // 按住(拖拽)
+    float ScreenWidth{0};       // 窗口逻辑点尺寸(0 = 未知 → 回退 UI 根边界/交换链)
+    float ScreenHeight{0};
 };
 
 class Game {

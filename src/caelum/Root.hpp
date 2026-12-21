@@ -29,7 +29,7 @@ public:
     void setLogicalSize(Size LogicalSize);
     [[nodiscard]] Size logicalsize() const noexcept;
     void setDpiScale(float Scale) noexcept;
-    [[nodiscard]] float dpiScale() const noexcept { return DpiScale; }
+    [[nodiscard]] float dpiScale() const noexcept override { return DpiScale; }
 
     // ---- 渲染器(评审 P3: 绘制期可上传纹理) ----
     void setRenderer(IUIRenderer* Renderer) noexcept { this->Renderer = Renderer; }

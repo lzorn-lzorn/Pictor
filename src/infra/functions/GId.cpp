@@ -36,7 +36,7 @@ GId GId::makeGuid() {
     }
     // CoCreateGuid 失败(如 COM 不可用): 落入随机回退, 不返回全零 GUID.
 #endif
-    // 非 Windows / Windows 失败回退: 以 random_device 填充 128 位(无平台
+    // 非 Windows / Windows 失败回退: 以 random_device 填充(无平台
     // uuid_generate 依赖; 熵足够, 碰撞概率可忽略). 后续如需强 UUID 语义
     // 可在此接入各平台的 UUID 库.
     std::random_device Device;
@@ -44,6 +44,12 @@ GId GId::makeGuid() {
     for (uint32_t &Part : Parts) {
         Part = static_cast<uint32_t>(Device());
     }
+    // 文本格式契约: B / C 对应 GUID 的 Data2 / Data3, 只保留低 16 位
+    // (toString / parse 的 8-4-4-4-8 布局), 生成侧必须把高 16 位归零,
+    // 否则随机值经文本往返会丢失高位(Windows 的 CoCreateGuid 路径天然
+    // 满足: Data2/Data3 为 WORD). 其余 96 位熵已足够全局唯一.
+    Parts[1] &= 0xFFFFu;
+    Parts[2] &= 0xFFFFu;
     // 契约兜底: 全零为"无效"哨兵, 单分量强制置位(概率上不可达, 仅为严谨).
     if ((Parts[0] | Parts[1] | Parts[2] | Parts[3]) == 0) {
         Parts[3] = 1u;

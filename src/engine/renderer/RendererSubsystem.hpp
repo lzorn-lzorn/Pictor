@@ -31,6 +31,15 @@ struct MouseState {
     bool  Held{false};      // 左键按住(拖拽)
 };
 
+/** @brief 窗口度量(逻辑点尺寸 / 物理像素尺寸 / 缩放; 主线程读). */
+struct WindowMetrics {
+    float    LogicalWidth{0};
+    float    LogicalHeight{0};
+    uint32_t PixelWidth{0};
+    uint32_t PixelHeight{0};
+    float    DpiScale{1.0f};
+};
+
 } // namespace pictor::render
 
 namespace pictor {
@@ -60,6 +69,12 @@ public:
      * @brief 本帧输入快照(同帧只读; 见文件头约定)
      */
     [[nodiscard]] render::MouseState const& frameMouse() const noexcept { return FrameMouse; }
+
+    /**
+     * @brief 当前窗口度量(逻辑尺寸/像素尺寸/缩放; 每帧实时查询平台状态).
+     * UI 以逻辑点布局, 渲染层按 DpiScale 换算像素(§3.5).
+     */
+    [[nodiscard]] render::WindowMetrics windowMetrics() const noexcept;
 
 private:
     infra::InfraDriver& Driver;

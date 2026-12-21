@@ -416,10 +416,15 @@ void Game::update(float DeltaSeconds) {
 // ====================== 立即模式 UI(保留模式树的可见预览) ====================
 
 mirfak::ui::UISubmission Game::buildUI(GameInput const& Input) {
-    // 逻辑尺寸 = 交换链像素尺寸(窗口未设高 DPI, DPI=1 约定)
+    // 逻辑尺寸 = 窗口逻辑点尺寸(输入同为逻辑点; 高 DPI 由渲染层换算像素).
+    float FrameWidth = Input.ScreenWidth;
+    float FrameHeight = Input.ScreenHeight;
+    if (FrameWidth <= 0 || FrameHeight <= 0) {
+        FrameWidth = static_cast<float>(rhi::RhiSystem::self().swapchainWidth());
+        FrameHeight = static_cast<float>(rhi::RhiSystem::self().swapchainHeight());
+    }
     UI.begin(
-        static_cast<float>(rhi::RhiSystem::self().swapchainWidth()),
-        static_cast<float>(rhi::RhiSystem::self().swapchainHeight()),
+        FrameWidth, FrameHeight,
         mirfak::ui::ImmediateContext::Input{
             Input.MouseX, Input.MouseY, Input.LeftPressed, Input.LeftHeld });
     {

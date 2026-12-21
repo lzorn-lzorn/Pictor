@@ -19,11 +19,13 @@
 extern "C" int PictorRootEntry(int argc, char** argv);
 
 // 默认根模块由编译选项决定(根 CMakeLists 注入 PICTOR_WITH_ENGINE=1/0):
-//   1 → engine.dll(引擎拉起游戏); 0 → game.dll(游戏自驱动).
+//   1 → 引擎模块(engine.dll / libEngine.dylib / libEngine.so);
+//   0 → 游戏模块(game.dll / libGame.so, 游戏自驱动).
+// 文件名经 CMake 以目标实际产物注入(PICTOR_*_MODULE_NAME), 不硬编码平台后缀.
 #if defined(PICTOR_WITH_ENGINE) && PICTOR_WITH_ENGINE
-inline constexpr char const* DefaultRootModule = "engine.dll";
+inline constexpr char const* DefaultRootModule = PICTOR_ENGINE_MODULE_NAME;
 #else
-inline constexpr char const* DefaultRootModule = "game.dll";
+inline constexpr char const* DefaultRootModule = PICTOR_GAME_MODULE_NAME;
 #endif
 
 int main(int argc, char** argv) {

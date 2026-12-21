@@ -138,6 +138,10 @@ void Initializer::shutdownSubsystems() noexcept {
     SubsystemByIndex.clear();
     Run.reset();
     IsInitialized = false;
+    // 子系统对象必须在动态模块卸载前销毁: 其析构函数/虚表位于模块内(game 的
+    // GameplaySubsystem 在 libGame 中), 若拖到 Initializer 析构(模块句柄已释放),
+    // 退出时会在 default_delete<IEngineSubsystem> 里跳进已卸载代码 —— SIGSEGV.
+    static_cast<SubsystemRegistryImpl&>(*Registry).Subsystems.clear();
 }
 
 void Initializer::shutdown() noexcept {

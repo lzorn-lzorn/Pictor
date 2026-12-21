@@ -30,6 +30,10 @@ add_library(Engine SHARED
 
 target_include_directories(Engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+# 游戏模块真实文件名按目标产物注入(不硬编码 Windows 后缀).
+target_compile_definitions(Engine PRIVATE
+    PICTOR_GAME_MODULE_NAME="$<TARGET_FILE_NAME:Game>")
+
 # 同工具链 C++ 消费快路径: Windows 导出全部符号(宿主/游戏经导入库链接)
 set_target_properties(Engine PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 
