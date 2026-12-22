@@ -6,6 +6,7 @@ add_library(InfraCommon INTERFACE
         Basic.hpp
         Exception.hpp
         AtomicShared.hpp
+        Export.hpp
 )
 
 # Expose the src root so consumers include headers with the "infra/" prefix,

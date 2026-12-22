@@ -8,7 +8,6 @@
 
 #ifndef INFRA_SERDE_ADT_HPP
 #define INFRA_SERDE_ADT_HPP
-#pragma once
 
 #include <chrono>
 #include <concepts>
@@ -24,7 +23,7 @@
 #include <variant>
 #include <vector>
 
-#include <infra/common/Exception.hpp>
+#include <infra/common/Common.hpp>
 
 namespace infra{
 
@@ -85,10 +84,12 @@ public:
     template <std::integral T>
         requires (!std::same_as<T, bool>)
     SerdeADT(T V) {
-        if constexpr (std::is_signed_v<T>)
+        if constexpr (std::is_signed_v<T>) {
             Data = static_cast<std::int64_t>(V);
-        else
+        }
+        else {
             Data = static_cast<std::uint64_t>(V);
+        }
     }
 
     SerdeADT(std::string S) : Data(std::move(S)) {
@@ -111,15 +112,13 @@ public:
 
     SerdeADT(const SerdeADT &Other)
         : Data(copyVariant(Other.Data)),
-          Metadata(Other.Metadata ? std::make_unique<SerdeMetadata>(*Other.Metadata)
-                                  : nullptr) {
+          Metadata(Other.Metadata ? std::make_unique<SerdeMetadata>(*Other.Metadata) : nullptr) {
     }
 
     SerdeADT &operator=(const SerdeADT &Other) {
         if (this != &Other) {
             Data     = copyVariant(Other.Data);
-            Metadata = Other.Metadata ? std::make_unique<SerdeMetadata>(*Other.Metadata)
-                                      : nullptr;
+            Metadata = Other.Metadata ? std::make_unique<SerdeMetadata>(*Other.Metadata): nullptr;
         }
         return *this;
     }
@@ -175,9 +174,67 @@ public:
         return std::holds_alternative<std::unique_ptr<SerdeObject> >(Data);
     }
 
+    // @brief: 试试它是不是某类型, 类型不符返回 nullptr, 不抛异常
+    template <typename Ty>
+    [[nodiscard]] const Ty *tryAs() const noexcept {
+        return std::get_if<Ty>(&Data);   //
+    }
+
+    /**
+     *
+     * @usage: 从 SerdeADT A 中获取字符串, 类似 rust 的 match
+     * std::string describe(const SerdeADT &A) {
+     *     return A.match(overloaded{
+     *         [](std::monostate)                    { return std::string{"null"}; },
+     *         [](bool B)                            { return std::string{B ? "true" : "false"}; },
+     *         [](std::int64_t I)                    { return std::to_string(I); },
+     *         [](std::uint64_t U)                   { return std::to_string(U); },
+     *         [](double D)                          { return std::to_string(D); },
+     *         [](const std::string &S)              { return "\"" + S + "\""; },
+     *         [](const SerdeBinary &)               { return std::string{"<binary>"}; },
+     *         [](const std::chrono::system_clock::time_point &) { return std::string{"<datetime>"}; },
+     *         [](const SerdeArray &Arr)             { return "<array(" + std::to_string(Arr.size()) + ")>"; },
+     *         [](const SerdeObject &Obj)            { return "<object(" + std::to_string(Obj.size()) + ")>"; },
+     *     });
+     * }
+     * 使用 [](const auto &)    { return xxx; }, 作为 default.
+     *
+     * std::int64_t sumInts(const SerdeADT &A) {
+     *     return A.match(overloaded{
+     *         [](const SerdeArray &Arr) {
+     *             std::int64_t Total = 0;
+     *             for (const SerdeADT &E : Arr)
+     *                 Total += sumInts(E);
+     *             return Total;
+     *         },
+     *         [](std::int64_t I)  { return I; },
+     *         [](std::uint64_t U) { return static_cast<std::int64_t>(U); },
+     *         [](const auto &)    { return std::int64_t{0}; },   // 兜底
+     *     });
+     * }
+     */
+    template <typename Callable>
+    decltype(auto) match(Callable&& Fn) const {
+        return std::visit(
+            [&](auto const& Arg) -> decltype(auto) {
+                using Ty = std::decay_t<decltype(Arg)>;
+
+                if constexpr (std::is_same_v<Ty, std::unique_ptr<SerdeArray>> || std::is_same_v<Ty, std::unique_ptr<SerdeObject>>) {
+                    if (!Arg) {
+                        throwRuntimeErrorException("SerdeADT::match: null container");
+                    }
+                    return std::invoke(std::forward<Callable>(Fn), *Arg);
+                }
+                else {
+                    return std::invoke(std::forward<Callable>(Fn), Arg);
+                }
+            },
+            Data
+        );
+    }
     // ---------- 取值 ----------
     // 契约: 取值前必须先经 is*() 判型; 违反契约属不可恢复错误 —— 有异常抛
-    // std::bad_variant_access, 关闭异常时终止(绝不返回错误类型的值)。
+    // std::bad_variant_access, 关闭异常时终止(绝不返回错误类型的值)
     [[nodiscard]] bool asBool() const {
         if (const bool *P = std::get_if<bool>(&Data))
             return *P;
@@ -282,19 +339,20 @@ public:
 
 private:
     static Variant copyVariant(const Variant &V) {
-        return std::visit([](const auto &Arg) -> Variant {
-                              using T = std::decay_t<decltype(Arg)>;
-                              if constexpr (std::is_same_v<T, std::unique_ptr<SerdeArray> >) {
-                                  return Arg ? std::make_unique<SerdeArray>(*Arg) : nullptr;
-                              }
-                              else if constexpr (std::is_same_v<T, std::unique_ptr<SerdeObject> >) {
-                                  return Arg ? std::make_unique<SerdeObject>(*Arg) : nullptr;
-                              }
-                              else {
-                                  return Arg;
-                              }
-                          },
-                          V);
+        return std::visit(
+            [](const auto &Arg) -> Variant {
+                      using T = std::decay_t<decltype(Arg)>;
+                      if constexpr (std::is_same_v<T, std::unique_ptr<SerdeArray> >) {
+                          return Arg ? std::make_unique<SerdeArray>(*Arg) : nullptr;
+                      }
+                      else if constexpr (std::is_same_v<T, std::unique_ptr<SerdeObject> >) {
+                          return Arg ? std::make_unique<SerdeObject>(*Arg) : nullptr;
+                      }
+                      else {
+                          return Arg;
+                      }
+                  },
+                  V);
     }
 };
 
