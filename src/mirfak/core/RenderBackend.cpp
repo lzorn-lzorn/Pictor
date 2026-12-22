@@ -2,8 +2,7 @@
 // ============================================================================
 //
 // 按序聚合一台设备上的全部缓存子系统:
-//   Uploads   帧槽位 staging 上传(设备经 UploadManagerBindDevice 绑定,
-//             见 UploadManager.cpp —— 契约缺口绕过)
+//   Uploads   帧槽位 staging 上传(设备经构造注入, 见 UploadManager.hpp)
 //   Shaders   着色器模块缓存(内建清单)
 //   Materials 材质模板/实例库(纯 CPU, 设备无关)
 //   Binder    材质绑定(UBO 打包 + bind group)
@@ -40,12 +39,11 @@ struct RenderBackend::Impl
     ui::UIRenderer             Ui;
 
     Impl(rhi::RDevice& Device, uint32_t FrameSlots)
-        : Uploads(FrameSlots)
+        : Uploads(Device, FrameSlots)
         , Binder(Device)
         , Meshes(Device)
         , Ui(Device)
     {
-        Uploads.bindDevice(Device);
     }
 };
 

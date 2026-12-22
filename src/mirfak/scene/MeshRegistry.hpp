@@ -4,10 +4,20 @@
 // MeshRegistry.hpp — GPU 网格注册表(资产上传)
 // ============================================================================
 //
-// 持久层资源: registerMesh 把 CPU 网格数据经 UploadManager 上传为设备
-// 顶点/索引缓冲并登记; 返回的 MeshHandle 由 Scene 的 MeshComponent 引用。
+// 持久层资源: registerMesh 把 CPU 网格数据上传为设备缓冲并登记; 返回的
+// MeshHandle 由 Scene 的 MeshComponent 引用。B2 起网格共用一对 append-only
+// 顶点/索引池(共享 VB/IB), GpuMesh 只记录池内偏移与数量 —— GPU 剔除
+// indirect 路径只需绑定池一次, DrawIndexedIndirect 的 firstIndex/vertexOffset
+// 由 per-mesh 常量 SSBO(cull compute 读)与 args 缓冲携带。
+//
+// per-mesh 常量 SSBO(Storage, CPUToGPU 持久映射, GPU 侧只读): 按句柄槽位
+// 索引, 元素 uint4{indexCount, firstIndex, vertexOffset, indexed}, 注册时
+// 写入、注销时清零(与 SceneShaderLayout.hpp::SceneMeshConstants 一致)。
+//
 // unregister/clear 以设备侧引用计数交还(deferRelease 语义由调用方帧槽位
 // 退休保证; 本类不等待 GPU —— 关闭路径由 RenderService 先排空帧)。
+// 池扩容(容量倍增)会整体复制旧内容: 已登记偏移在新缓冲中保持有效; 旧池
+// 缓冲由在途命令列表的 retain 保活(与 debug VB 槽位同一约定)。
 
 #include <infra/math/Geometry.hpp>
 #include <infra/rhi/Rhi.hpp>
@@ -24,13 +34,13 @@
 
 namespace pictor::mirfak::scene {
 
-/** @brief GPU 侧网格。 */
+/** @brief GPU 侧网格(共享池内区间 + 本地包围盒)。 */
 struct GpuMesh
 {
-    std::shared_ptr<rhi::RBuffer> VertexBuffer;
-    std::shared_ptr<rhi::RBuffer> IndexBuffer;
     uint32_t VertexCount{0};
     uint32_t IndexCount{0};
+    uint32_t VertexOffset{0};   // 共享顶点池内偏移(顶点数)
+    uint32_t IndexOffset{0};    // 共享索引池内偏移(索引数)
     bool Indexed{true};
     infra::AABB Bounds{};
 };
@@ -54,12 +64,38 @@ public:
     void unregisterMesh(MeshHandle MeshHandleValue) noexcept;
     [[nodiscard]] GpuMesh const* get(MeshHandle MeshHandleValue) const noexcept;
 
-    /** @brief 设备失效: 清空全部 GPU 网格(CPU 源数据由调用方保留)。 */
+    /** @brief 共享顶点池(全部网格共用; B2 间接绘制单次绑定)。 */
+    [[nodiscard]] std::shared_ptr<rhi::RBuffer> const& sharedVertexBuffer() const noexcept;
+    /** @brief 共享索引池(索引网格共用)。 */
+    [[nodiscard]] std::shared_ptr<rhi::RBuffer> const& sharedIndexBuffer() const noexcept;
+
+    /** @brief per-mesh 常量 SSBO(GPU 只读; cull compute set1/binding1)。 */
+    [[nodiscard]] std::shared_ptr<rhi::RBuffer> const& meshConstantsBuffer() const noexcept;
+
+    /** @brief 设备失效: 清空全部 GPU 网格与共享池(CPU 源数据由调用方保留)。 */
     void invalidateDeviceResources() noexcept;
 
 private:
+    struct Pool
+    {
+        std::shared_ptr<rhi::RBuffer> Buffer;
+        uint8_t* Mapped{nullptr};
+        uint64_t Capacity{0};
+        uint64_t Cursor{0};
+    };
+
+    bool ensurePoolCapacity(Pool& In, uint64_t RequiredBytes, rhi::EBufferUsage_t Usage,
+                            char const* DebugName) noexcept;
+    bool ensureMeshConstantsCapacity(uint64_t RequiredBytes) noexcept;
+
     infra::HandlePool<MeshTag, GpuMesh> Meshes;
     rhi::RDevice* Device{nullptr};
+
+    Pool VertexPool;                       // 共享顶点池(Vertex)
+    Pool IndexPool;                        // 共享索引池(Index)
+    std::shared_ptr<rhi::RBuffer> MeshConstants;      // per-mesh 常量 SSBO(Storage)
+    uint8_t* MeshConstantsMapped{nullptr};
+    uint64_t MeshConstantsCapacity{0};
 };
 
 } // namespace pictor::mirfak::scene

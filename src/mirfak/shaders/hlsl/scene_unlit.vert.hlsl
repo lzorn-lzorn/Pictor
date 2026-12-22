@@ -1,25 +1,59 @@
-// scene_unlit.vert.hlsl — 场景无光照材质顶点阶段(内建着色器)。
+// scene_unlit.vert.hlsl — 场景网格顶点阶段(B2: 实例 SSBO + GPU 剔除 indirect)。
 // 输入: location0 = float3 位置, location1 = float3 法线, location2 = float4 颜色。
-// Set0/Binding0 = 帧级 UBO(视图投影/相机/主光); Push = 模型矩阵 + 基色。
+// Set0/Binding0 = 帧级 UBO(视图投影/相机/环境, 256B);
+// Set0/Binding1 = 灯光数组 UBO(7184B, 阴影光 VP 取 Lights[ShadowLightIndex],
+//                 完整列主序 float4x4 —— 与 SceneShaderLayout.hpp 契约一致);
+// Set1/Binding0 = 实例数据 SSBO(RO, 112B/实例): Model 列主序 + BaseColor +
+//                 CenterRadius + Misc; 索引 = SV_InstanceID(= args.firstInstance,
+//                 instanceCount 恒 1 → 恒等于间接绘制的 firstInstance)。
+// 输出: Normal、Color、WorldPos(TEXCOORD1)、LightClip(阴影光裁剪空间, TEXCOORD2)。
 
 struct SceneFrame
 {
     float4x4 ViewProj;
+    float4x4 InvViewProj;
     float4   CameraPos;
-    float4   LightDir;     // xyz = 方向(指向光), w 未用
-    float4   LightColor;   // rgb = 光色(线性), w = 光强
-    float4   Ambient;      // rgb = 环境光
+    float4   ViewParams;    // near, far, width, height
+    float4   FrameParams;   // frameIndex, time, shadowEnabled, ShadowMapSize
+    float4   Ambient;       // rgb, pad
+    float4   PostProcess[4]; // 后处理数值段(64B, W6 占位; M3 填语义); 192B → 256B
+};
+
+struct SceneLightEntry
+{
+    float4     ColorIntensity;     // rgb × 强度, w = Range
+    float4     DirOrPos;           // xyz = dir/pos, w = Type(0 方向, 1 点)
+    float4     ConeParams;         // inner, outer, sourceRadius, bias
+    float4x4   ShadowViewProj;     // 阴影光 VP(完整列主序; 禁用时全零)
+};
+
+struct SceneLights
+{
+    uint    Count;
+    uint    ShadowLightIndex;   // 无 = ~0
+    uint    Pad0;
+    uint    Pad1;
+    SceneLightEntry Lights[64];
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneFrame> Frame : register(b0);
+[[vk::binding(1, 0)]] ConstantBuffer<SceneLights> Lights : register(b1);
 
-struct SceneObject
+struct SceneInstanceData
 {
-    float4x4 Model;
-    float4   BaseColor;
+    // 显式 4 列 float4(列主序), 不用 float4x4: DXC 对"结构化缓冲中的矩阵"
+    // 存在对齐/代码生成差异, 曾导致 VS 读到的 Model 错位(实例 0 读到
+    // BaseColor/索引数据); 手动按列乘等价于 mul(Matrix, v)。
+    float4 Model0;          // 列 0
+    float4 Model1;          // 列 1
+    float4 Model2;          // 列 2
+    float4 Model3;          // 列 3(含平移)
+    float4 BaseColor;
+    float4 CenterRadius;  // xyz = 世界 AABB 中心, w = 半径
+    uint4  Misc;          // x = mesh 注册表槽位, y = castShadow, z/w pad
 };
 
-[[vk::push_constant]] SceneObject Object;
+[[vk::binding(0, 1)]] StructuredBuffer<SceneInstanceData> Instances : register(t0);
 
 struct VSInput
 {
@@ -30,16 +64,33 @@ struct VSInput
 
 struct VSOutput
 {
-    float4 Position : SV_Position;
-    float3 Normal   : NORMAL0;
-    float4 Color    : COLOR0;
+    float4 Position  : SV_Position;
+    float3 Normal    : NORMAL0;
+    float4 Color     : COLOR0;
+    float3 WorldPos  : TEXCOORD1;
+    float4 LightClip : TEXCOORD2;
 };
 
-VSOutput main(VSInput Input)
+VSOutput main(VSInput Input, uint InstanceId : SV_InstanceID)
 {
     VSOutput Out;
-    Out.Position = mul(Frame.ViewProj, mul(Object.Model, float4(Input.Position, 1.0)));
-    Out.Normal   = mul((float3x3)Object.Model, Input.Normal);
-    Out.Color    = Input.Color * Object.BaseColor;
+    // 间接绘制 instanceCount=1 → SV_InstanceID = args.firstInstance(实例 SSBO 槽)。
+    // CPU 直绘路径(非索引网格)以 FirstInstance = 槽位号驱动同一读取。
+    SceneInstanceData Instance = Instances[InstanceId];
+    float4 P = float4(Input.Position, 1.0);
+    // World = Model × P(列主序: World = Σ ModelCol_i × P[i])。
+    float4 World = Instance.Model0 * P.x + Instance.Model1 * P.y
+                 + Instance.Model2 * P.z + Instance.Model3 * P.w;
+    Out.Position  = mul(Frame.ViewProj, World);
+    // 法线变换取左上 3×3(列主序 3×3 的列 = Model0..2 的 xyz)。
+    float3 N3 = float3(Input.Normal.x, Input.Normal.y, Input.Normal.z);
+    Out.Normal    = Instance.Model0.xyz * N3.x + Instance.Model1.xyz * N3.y
+                  + Instance.Model2.xyz * N3.z;
+    Out.Color     = Input.Color * Instance.BaseColor;
+    Out.WorldPos  = World.xyz;
+    // 阴影禁用时 ShadowLightIndex = ~0 → 钳到 63(全零条目 → LightClip = 0,
+    // 片元阶段由 FrameParams.z 门控, 不会被采样)。
+    uint ShadowIdx = min(Lights.ShadowLightIndex, 63u);
+    Out.LightClip = mul(Lights.Lights[ShadowIdx].ShadowViewProj, World);
     return Out;
 }

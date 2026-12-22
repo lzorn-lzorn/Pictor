@@ -17,6 +17,7 @@
 
 #include <array>
 #include <fstream>
+#include <optional>
 #include <sstream>
 
 namespace caelum::ui {
@@ -262,6 +263,48 @@ fromAdt<caelum::ui::LayoutPreset>(SerdeADT const& Value) {
 namespace caelum::ui {
 namespace {
 
+// "tooltip": 悬停提示文本 → 驻留句柄(补充方案 §2.3).
+std::string applyTooltip(void* Base, infra::SerdeADT const& Value) {
+    if (!Value.isString()) return "期望字符串";
+    static_cast<Widget*>(Base)->setTooltip(intern(Value.asString()));
+    return {};
+}
+
+// "cursor": 悬停光标名(补充方案 §2.3; 与 ECursorShape 映射).
+std::string applyCursor(void* Base, infra::SerdeADT const& Value) {
+    if (!Value.isString()) return "期望枚举名字符串";
+    struct Entry { std::string_view Name; ECursorShape Shape; };
+    static constexpr Entry Table[] = {
+        {"arrow", ECursorShape::Arrow},      {"default", ECursorShape::Arrow},
+        {"ibeam", ECursorShape::IBeam},      {"text", ECursorShape::IBeam},
+        {"hand", ECursorShape::Hand},        {"pointer", ECursorShape::Hand},
+        {"resizeX", ECursorShape::ResizeX},  {"resizeH", ECursorShape::ResizeX},
+        {"resizeY", ECursorShape::ResizeY},  {"resizeV", ECursorShape::ResizeY},
+        {"move", ECursorShape::Move},        {"wait", ECursorShape::Wait},
+        {"notAllowed", ECursorShape::NotAllowed}, {"none", ECursorShape::Arrow},
+    };
+    for (Entry const& E : Table) {
+        if (E.Name == Value.asString()) {
+            static_cast<Widget*>(Base)->setCursorShapeOverride(E.Shape);
+            return {};
+        }
+    }
+    return "未知光标名: " + Value.asString();
+}
+
+// "events": { "on_click": "handler_id", ... } → 控件事件处理器(补充方案 §2.3).
+std::string applyWidgetEvents(void* Base, infra::SerdeADT const& Value) {
+    if (!Value.isObject()) return "期望 events 对象";
+    auto* WidgetPtr = static_cast<Widget*>(Base);
+    for (auto const& [Key, Item] : Value.asObject()) {
+        std::optional<EWidgetEvent> Event = widgetEventFromName(Key);
+        if (!Event) return "未知控件事件 \"" + std::string(Key) + "\"";
+        if (!Item.isString()) return "事件 \"" + std::string(Key) + "\" 的值须为处理器 id 字符串";
+        WidgetPtr->setWidgetHandler(*Event, intern(Item.asString()));
+    }
+    return {};
+}
+
 // 通用 Widget 字段(任意类型先应用; 与注册表的具体表互补).
 inline constexpr std::array CommonWidgetFields = {
     field<Widget, &Widget::setVisibility>("visibility"),
@@ -271,6 +314,9 @@ inline constexpr std::array CommonWidgetFields = {
     fieldValue<Widget, &Widget::setFocusable>("focusable"),
     fieldValue<Widget, &Widget::setEnableOuterRender>("enableOuterRender"),
     fieldValue<Widget, &Widget::setRenderTransform>("renderTransform"),
+    FieldSpec{"tooltip", &applyTooltip},
+    FieldSpec{"cursor", &applyCursor},
+    FieldSpec{"events", &applyWidgetEvents},
 };
 
 // ============================ 建树执行链 =====================================
@@ -398,9 +444,10 @@ std::expected<UiLoadResult, std::string> UiLoader::load(infra::SerdeADT const& A
         return std::unexpected("缺少 \"root\" 对象");
     }
     if (infra::SerdeADT const* Schema = objectKey(Adt, "schema")) {
-        if (!Schema->isString() || Schema->asString() != "pictor.ui/1") {
-            State.Warnings.push_back("schema: 未知版本 \"" +
-                (Schema->isString() ? std::string(Schema->asString()) : std::string("?")) + "\"");
+        // 对象 = 窗口元数据(补充方案 §4): 由 UiWindowLoader 解析, 这里放行;
+        // 字符串 = 旧版版本号(兼容 AssetBinding 的 "pictor.ui/1").
+        if (Schema->isString() && Schema->asString() != "pictor.ui/1") {
+            State.Warnings.push_back("schema: 未知版本 \"" + Schema->asString() + "\"");
         }
     }
     Result.Root = buildNode(*RootValue, "root", 0, State);

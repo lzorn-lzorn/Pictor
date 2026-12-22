@@ -2,8 +2,8 @@
 // Game.cpp — 游戏模块实现: 场景数据提供者 + 演示逻辑。
 //
 // 帧流程: Game::tick 更新场景(立方体自旋 + 卫星环绕)→ 构建 UI(立即模式,
-// 输入驱动)→ 提交 mirfak::RenderService::renderFrame(场景交换包 + UI)。
-// 全部渲染执行(RDG 构图/录制/提交)在渲染服务内完成, Game 不触碰 RHI。
+// 输入驱动)→ 投递 mirfak::RenderService::submitFrame(场景交换包 + UI,
+// 非阻塞帧包; 录制在渲染线程)。Game 不触碰 RHI。
 //
 
 #include <game/Game.hpp>
@@ -347,7 +347,8 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
         updateUi(DeltaSeconds);   // 保留模式 UI 状态推进(旋转动画等)
 
         // 提交: 保留模式(caelum→mirfak 平移后的列表) + 原控制窗口(立即模式)
-        // 合并进同一张绘制列表 —— renderFrame 只消费第一张列表(v1).
+        // 合并进同一张绘制列表 —— UiSub 为本帧游戏线程构建的拷贝, 可整体
+        // move 进帧包(渲染线程独占消费; 不引用游戏线程持有的 caelum 列表)。
         mirfak::ui::UISubmission UiSub;
         if (RetainedList && UiReady) {
             mirfak::ui::UIDrawList Merged = *RetainedList;
@@ -359,8 +360,14 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
 
         mirfak::scene::SceneSubmission Submission = mirfak::scene::SceneSubmission::fromScene(Scene);
         Submission.DebugLines = Debug;
-        auto const Status = mirfak::RenderService::self().renderFrame(Submission, &UiSub, FrameIndex++);
-        switch (Status) {
+        // W4: 非阻塞投递(帧包三槽轮转); 队列满/线程未运行返回 false 时丢帧
+        // 且不打日志刷屏 —— 渲染线程滞后不得阻塞主线程事件泵/watchdog 心跳。
+        if (!mirfak::RenderService::self().submitFrame(
+                std::move(Submission), std::move(UiSub), FrameIndex++)) {
+            // 丢帧(渲染线程滞后或关闭中): 刻意静默, 下一帧继续投递。
+        }
+        // 最近完成帧状态(渲染线程异步回传): DeviceLost 等语义保留。
+        switch (mirfak::RenderService::self().lastFrameStatus()) {
             case mirfak::EFrameStatus::DeviceLost:
                 LOG_ERROR(LogGame, "设备丢失, 渲染中止(需整体重建)");
                 break;

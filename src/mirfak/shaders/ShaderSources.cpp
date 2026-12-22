@@ -19,10 +19,18 @@
 // 构建期生成头(build-engine/src/mirfak/shaders/generated/shaders 在 include path)。
 #include "scene_unlit_vert_spv.h"
 #include "scene_unlit_frag_spv.h"
+#include "scene_line_vert_spv.h"
+#include "scene_line_frag_spv.h"
+#include "scene_depth_vert_spv.h"
 #include "ui_rect_vert_spv.h"
 #include "ui_rect_frag_spv.h"
 #include "fullscreen_vert_spv.h"
 #include "blit_frag_spv.h"
+#include "bloom_bright_frag_spv.h"
+#include "bloom_blur_frag_spv.h"
+#include "bloom_composite_frag_spv.h"
+#include "cull_comp_spv.h"
+#include "cluster_comp_spv.h"
 
 namespace pictor::mirfak::shaders {
 
@@ -36,14 +44,25 @@ std::span<std::byte const> SpvSpan(unsigned char const (&Bytes)[N]) noexcept
 }
 
 // 内建着色器登记表: { 名称, 阶段, 嵌入字节 }。
-// "blit" 管线的顶点阶段复用 fullscreen.vert, 片元阶段为 blit.frag。
+// "blit" 与 bloom_* 管线的顶点阶段复用 fullscreen.vert, 片元阶段各用自身。
 BuiltinShader const GBuiltinShaders[] = {
-    { SceneUnlitShader, rhi::EShaderStage_t::Vertex, SpvSpan(scene_unlit_vert_spv) },
-    { SceneUnlitShader, rhi::EShaderStage_t::Pixel,  SpvSpan(scene_unlit_frag_spv) },
-    { UIRectShader,     rhi::EShaderStage_t::Vertex, SpvSpan(ui_rect_vert_spv) },
-    { UIRectShader,     rhi::EShaderStage_t::Pixel,  SpvSpan(ui_rect_frag_spv) },
-    { BlitShader,       rhi::EShaderStage_t::Vertex, SpvSpan(fullscreen_vert_spv) },
-    { BlitShader,       rhi::EShaderStage_t::Pixel,  SpvSpan(blit_frag_spv) },
+    { SceneUnlitShader,     rhi::EShaderStage_t::Vertex, SpvSpan(scene_unlit_vert_spv) },
+    { SceneUnlitShader,     rhi::EShaderStage_t::Pixel,  SpvSpan(scene_unlit_frag_spv) },
+    { SceneLineShader,      rhi::EShaderStage_t::Vertex, SpvSpan(scene_line_vert_spv) },
+    { SceneLineShader,      rhi::EShaderStage_t::Pixel,  SpvSpan(scene_line_frag_spv) },
+    { SceneDepthShader,     rhi::EShaderStage_t::Vertex, SpvSpan(scene_depth_vert_spv) },
+    { UIRectShader,         rhi::EShaderStage_t::Vertex, SpvSpan(ui_rect_vert_spv) },
+    { UIRectShader,         rhi::EShaderStage_t::Pixel,  SpvSpan(ui_rect_frag_spv) },
+    { BlitShader,           rhi::EShaderStage_t::Vertex, SpvSpan(fullscreen_vert_spv) },
+    { BlitShader,           rhi::EShaderStage_t::Pixel,  SpvSpan(blit_frag_spv) },
+    { BloomBrightShader,    rhi::EShaderStage_t::Vertex, SpvSpan(fullscreen_vert_spv) },
+    { BloomBrightShader,    rhi::EShaderStage_t::Pixel,  SpvSpan(bloom_bright_frag_spv) },
+    { BloomBlurShader,      rhi::EShaderStage_t::Vertex, SpvSpan(fullscreen_vert_spv) },
+    { BloomBlurShader,      rhi::EShaderStage_t::Pixel,  SpvSpan(bloom_blur_frag_spv) },
+    { BloomCompositeShader, rhi::EShaderStage_t::Vertex, SpvSpan(fullscreen_vert_spv) },
+    { BloomCompositeShader, rhi::EShaderStage_t::Pixel,  SpvSpan(bloom_composite_frag_spv) },
+    { CullShader,           rhi::EShaderStage_t::Compute, SpvSpan(cull_comp_spv) },
+    { ClusterShader,        rhi::EShaderStage_t::Compute, SpvSpan(cluster_comp_spv) },
 };
 
 } // namespace

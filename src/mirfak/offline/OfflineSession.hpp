@@ -18,6 +18,7 @@
 #include <span>
 #include <vector>
 
+#include <mirfak/core/RenderSettings.hpp>
 #include <mirfak/offline/ImageSink.hpp>
 
 namespace pictor::mirfak {
@@ -34,6 +35,7 @@ struct OfflineSettings
     uint32_t Width{640}, Height{480};
     rhi::EFormat Format{rhi::EFormat::RGBA8_UNorm};   // 渲染目标格式
     uint32_t MaxFramesInFlight{1};
+    RenderSettings Render{};                           // 渲染质量档(阴影/后处理开关)
 };
 
 class OfflineSession
@@ -68,6 +70,9 @@ public:
 
     /** @brief 读回并写出(需要 readback 未过期的结果; 便捷路径内部重读)。 */
     bool save(std::string_view Path, IImageSink& Sink);
+
+    /** @brief 更新渲染设置(质量档/后处理开关; 帧图计划缓存按版本失效)。 */
+    void setSettings(RenderSettings Settings);
 
     [[nodiscard]] uint32_t width() const noexcept;
     [[nodiscard]] uint32_t height() const noexcept;

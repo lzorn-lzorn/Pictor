@@ -8,8 +8,8 @@
 // 职责边界(与渲染器分工):
 //   * Game 提供场景数据: 网格实例 / 灯光 / 相机 / 天空 / 调试线 + 每帧逻辑
 //     更新与 UI 绘制数据(立即模式);
-//   * 渲染由 mirfak::RenderService 执行(RDG 构图 → 录制 → RhiThread 提交),
-//     Game 只在帧末提交一次;
+//   * 渲染由 mirfak::RenderService 执行(独立渲染线程: RDG 构图 → 录制 →
+//     RhiThread 提交), Game 只在帧末非阻塞投递一次(submitFrame);
 //   * 输入经引擎外壳(Initializer)以 GameInput 传入。
 //
 //   initialize(): 注册演示网格, 组装场景;

@@ -49,6 +49,13 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
         Driver.shutdown();
         return 1;
     }
+    // W4: initialize(主线程)完成后启动独立渲染线程; 录制不再发生在主循环。
+    if (!pictor::mirfak::RenderService::self().startRenderThread()) {
+        std::fprintf(stderr, "[pictor] mirfak 渲染线程启动失败\n");
+        pictor::mirfak::RenderService::self().shutdown();
+        Driver.shutdown();
+        return 1;
+    }
 
     pictor::Game GameInstance;
     if (!GameInstance.initialize()) {
@@ -64,7 +71,8 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
             break;
         }
         if (Input.HasResize) {
-            pictor::rhi::RhiSystem::self().onResize(Input.ResizeWidth, Input.ResizeHeight);
+            // W4: resize 投递渲染线程(帧首消费并重建交换链), 主线程不再直调。
+            pictor::mirfak::RenderService::self().enqueueResize(Input.ResizeWidth, Input.ResizeHeight);
         }
         auto const Now = std::chrono::steady_clock::now();
         float const DeltaSeconds = std::chrono::duration<float>(Now - LastTick).count();
@@ -82,6 +90,9 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
     }
 
     GameInstance.shutdown();
+    // W4: 停渲染线程(哨兵 → join, 之后无新录制)再排空在途帧(槽位 fence),
+    // 然后释放渲染服务缓存; RHI 归底座逆序关闭。
+    pictor::mirfak::RenderService::self().stopRenderThread();
     if (pictor::rhi::RhiSystem::self().isInitialized()) {
         pictor::rhi::RhiSystem::self().waitForAllFrames();
     }

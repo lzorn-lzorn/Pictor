@@ -6,29 +6,102 @@
 //   packedSizeOf / packedAlignOf:
 //     Float/Int/UInt/Bool = (4, 4); Vec2 = (8, 8); Vec3 = (12, 16);
 //     Vec4 = (16, 16); Mat4 = (64, 16);
-//     纹理/采样器/StorageBuffer 不参与 UBO 打包 → (0, 0)。
-//   createTemplate 按 Desc.Params 声明序打包:
+//     绑定类参数(纹理/采样器/StorageBuffer)不参与 UBO 打包 → (0, 0)。
+//   createTemplate 按 Desc.Params 声明序打包值类参数:
 //     offset = alignUp(当前, alignOf) → 记录 ParamOffset[i] → offset += sizeOf。
-//     未通过清单校验(名字缺失/类型不符/不可打包)的参数记哨兵 ParamOffsetInvalid。
+//     未通过清单校验(名字缺失/类型不符)的参数记哨兵 ParamOffsetInvalid。
+//     绑定类参数通过清单校验后同样记哨兵(不进 UBO), 其 Set/Binding 由
+//     MaterialBinder 按清单解析为组合图像采样器条目写入。
 //
-// v1 限制: Values 每参数只有 array<float, 4> 值槽, Mat4 无值槽语义 —
-//   MaterialBinder 打包时对 Mat4 槽写 0(默认值未提供); setFloat/setVec4 拒绝 Mat4。
+// P1 值槽语义: Values 每参数为 std::array<float,16>(64B = 打包尺寸上限),
+//   有效字节 = packedSizeOf(Type); Mat4 为列主序 16 分量, Binder 按 64B
+//   整段拷贝(每列 16B 对齐, std140 矩阵布局)。setFloat/setVec4 写前导分量,
+//   setMat4 写 16 分量; setTexture/getTexture 操作纹理槽(仅纹理类参数)。
+//
+// W5 线程归属(报告 §5.2 方案 A, 与方案 B 不混用): 待定通道启用时 set*
+//   仅入队(PendingMaterialParams, 游戏/逻辑线程调用), applyPending 渲染
+//   线程帧首排空全部实例队列、按入队序落地值槽/纹理槽并标 Dirty/
+//   TexturesDirty; 通道未启用(单线程离线路径)时 set* 直接落地 —— 既有
+//   同步调用语义不变。
+//
+// 线程安全论证(逐条):
+//   1. 队列是唯一跨线程共享点: 生产端(游戏线程)只调 tryPush, 消费端(渲染
+//      线程)只调 tryPop; MPMCQueue 槽位序号协议(acquire/release)保证发布
+//      与认领互斥, 单元格一经认领即归消费者独占 —— 无撕裂读写。
+//   2. 值槽/纹理槽/脏标记/版本仅渲染线程写: 装配期单线程写默认值, 稳态由
+//      applyPending 落地 + MaterialBinder 消费; 游戏线程不写这些字段
+//      (getTexture 只读已落地槽位, 与落地并发时返回值未定义)。
+//   3. Templates/Instances 池: 装配期单线程 create/destroy/clear, 稳态两
+//      线程只读 get; 世代句柄使陈旧句柄返回 nullptr, 无悬垂访问。
+//   4. PendingChannelEnabled 开关与实例 Pending 指针: 装配期写、之后跨
+//      线程只读, 无并发写。
+//   5. 队满策略: 丢新命令(返回值 false 即契约), 不降级为直写值槽 —— 直写
+//      会引入游戏线程对值槽的并发写竞态; 参数保持上一落地值, 语义安全。
+//   6. 同参数多条命令: 单消费者按 FIFO 排空, 按序应用、末条生效; 契约生产
+//      端为单一逻辑线程, 多生产者入队顺序未定义(MPMC 语义)。
 
 #include <mirfak/material/Material.hpp>
 
+#include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace pictor::mirfak::material {
 
 namespace {
 
 // 未通过清单校验的参数在 ParamOffset 中记录的哨兵值(与 MaterialBinder.cpp 约定一致)。
+// 绑定类参数(纹理等)通过清单校验后同样记哨兵 —— 不进 UBO, 绑定位置见清单 Set/Binding。
 constexpr uint32_t ParamOffsetInvalid = ~0u;
 
 // 2 的幂对齐(对齐值均为 2 的幂, 等价于向上取整除法)。
 constexpr uint32_t AlignUp(uint32_t Value, uint32_t Alignment) noexcept
 {
     return (Value + Alignment - 1) & ~(Alignment - 1);
+}
+
+// 落地一条待定命令到实例槽位(仅渲染线程调用; applyPending 与同步路径共用
+// 同一套落地语义): 值类命令按写入宽度写 Values 并置 Dirty, 纹理命令整槽
+// 替换 Textures 并置 TexturesDirty; 版本号统一 +1。越界命令(模板/实例数据
+// 不应出现的不一致)防御性丢弃。
+void LandPendingCommand(MaterialInstance& Instance, PendingParamCommand& Command) noexcept
+{
+    switch (Command.Kind) {
+    case EPendingParamKind::Float:
+        if (Command.ParamIndex >= Instance.Values.size()) {
+            return;
+        }
+        Instance.Values[Command.ParamIndex][0] = Command.Value[0];  // 标量写 x
+        Instance.Dirty = true;
+        ++Instance.Version;
+        break;
+    case EPendingParamKind::Vec4: {
+        if (Command.ParamIndex >= Instance.Values.size()) {
+            return;
+        }
+        // Vec4 写前 4 分量(xyzw), 其余分量保持原值(与同步路径一致)。
+        std::copy_n(Command.Value.begin(), 4, Instance.Values[Command.ParamIndex].begin());
+        Instance.Dirty = true;
+        ++Instance.Version;
+        break;
+    }
+    case EPendingParamKind::Mat4:
+        if (Command.ParamIndex >= Instance.Values.size()) {
+            return;
+        }
+        Instance.Values[Command.ParamIndex] = Command.Value;  // 列主序 64B 整段
+        Instance.Dirty = true;
+        ++Instance.Version;
+        break;
+    case EPendingParamKind::Texture:
+        if (Command.ParamIndex >= Instance.Textures.size()) {
+            return;
+        }
+        Instance.Textures[Command.ParamIndex] = std::move(Command.Texture);  // nullptr = 清空
+        Instance.TexturesDirty = true;
+        ++Instance.Version;
+        break;
+    }
 }
 
 } // namespace
@@ -98,6 +171,16 @@ MaterialTemplateHandle MaterialLibrary::createTemplate(MaterialTemplateDesc cons
     Tmpl.Manifest = Manifest;
     Tmpl.ParamOffset.reserve(Desc.Params.size());
 
+    // 绑定类参数的布局覆盖检查(契约: P1 仅管理 set0; LayoutEntries 无 Set 字段)。
+    auto HasLayoutEntry = [Manifest](uint32_t Binding) {
+        for (rhi::BindGroupLayoutEntry const& Entry : Manifest->LayoutEntries) {
+            if (Entry.Binding == Binding) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     uint32_t Offset = 0;
     for (ParamDefault const& Param : Desc.Params) {
         // 按名找清单参数并校验类型; 未通过 → 警告并跳过(记哨兵)。
@@ -107,6 +190,23 @@ MaterialTemplateHandle MaterialLibrary::createTemplate(MaterialTemplateDesc cons
                          "[MaterialLibrary] 模板 '%s': 参数 '%s' 未通过清单校验"
                          "(名字不存在或类型不符), 跳过\n",
                          Desc.Name.c_str(), Param.Name.c_str());
+            Tmpl.ParamOffset.push_back(ParamOffsetInvalid);
+            continue;
+        }
+        if (shaders::isBindingParam(Param.Type)) {
+            // 绑定类参数: 不进 UBO(记哨兵); 校验其绑定点覆盖, 否则 Binder 无法写入。
+            if (ManifestParam->Set != 0) {
+                std::fprintf(stderr,
+                             "[MaterialLibrary] 模板 '%s': 纹理/绑定参数 '%s' 位于 set%u"
+                             "(binding %u), P1 Binder 仅管理 set0, 该槽不会被写入\n",
+                             Desc.Name.c_str(), Param.Name.c_str(),
+                             ManifestParam->Set, ManifestParam->Binding);
+            } else if (!HasLayoutEntry(ManifestParam->Binding)) {
+                std::fprintf(stderr,
+                             "[MaterialLibrary] 模板 '%s': 纹理/绑定参数 '%s' 的 binding %u"
+                             "未被清单 LayoutEntries 覆盖, 该槽不会被写入\n",
+                             Desc.Name.c_str(), Param.Name.c_str(), ManifestParam->Binding);
+            }
             Tmpl.ParamOffset.push_back(ParamOffsetInvalid);
             continue;
         }
@@ -136,10 +236,17 @@ MaterialInstanceHandle MaterialLibrary::createInstance(MaterialTemplateHandle Te
     MaterialInstance Inst;
     Inst.Template = Template;
     Inst.Values.reserve(Tmpl->Desc.Params.size());
+    Inst.Textures.reserve(Tmpl->Desc.Params.size());
     for (ParamDefault const& Param : Tmpl->Desc.Params) {
-        Inst.Values.push_back(Param.Value);   // 复制模板默认值
+        Inst.Values.push_back(Param.Value);      // 复制值槽默认(64B 槽)
+        Inst.Textures.push_back(Param.Texture);  // 复制纹理槽默认(可能 nullptr)
     }
     Inst.Dirty = true;
+    // 待定参数通道(报告 §5.2 方案 A): 通道启用时装配期一次性创建队列,
+    // 之后指针不可变(两线程只读); 未启用则保持同步落地路径(nullptr)。
+    if (PendingChannelEnabled) {
+        Inst.Pending = std::make_unique<PendingMaterialParams>();
+    }
     return Instances.create(std::move(Inst));
 }
 
@@ -173,7 +280,7 @@ uint32_t MaterialLibrary::paramIndex(MaterialInstanceHandle InstanceHandle, std:
     if (!Template) {
         return infra::HandleInvalidIndex;
     }
-    // 模板参数表(Desc.Params)线性查找; 表即实例 Values 的索引空间。
+    // 模板参数表(Desc.Params)线性查找; 表即实例 Values/Textures 的索引空间。
     for (uint32_t I = 0; I < Template->Desc.Params.size(); ++I) {
         if (Template->Desc.Params[I].Name == Name) {
             return I;
@@ -192,12 +299,17 @@ bool MaterialLibrary::setFloat(MaterialInstanceHandle InstanceHandle, std::strin
     MaterialTemplate* Template = Templates.get(Instance->Template);
     if (!Instance || !Template || Index >= Template->ParamOffset.size()
         || Template->ParamOffset[Index] == ParamOffsetInvalid) {
-        return false;                    // 参数在模板创建时被跳过
+        return false;                    // 参数在模板创建时被跳过(含全部绑定类参数)
     }
-    if (Template->Desc.Params[Index].Type == shaders::EParamType::Mat4) {
-        return false;                    // v1: Mat4 无值槽语义(绑定层写 0)
+    if (Instance->Pending) {
+        // 待定通道: 仅入队(游戏/逻辑线程), 渲染线程帧首 applyPending 落地。
+        PendingParamCommand Command;
+        Command.ParamIndex = Index;
+        Command.Kind = EPendingParamKind::Float;
+        Command.Value[0] = Value;        // 标量写 x 分量
+        return Instance->Pending->tryEnqueue(Command);
     }
-    Instance->Values[Index][0] = Value;  // 标量写 x 分量
+    Instance->Values[Index][0] = Value;  // 同步路径(通道未启用): 直接落地
     Instance->Dirty = true;
     ++Instance->Version;
     return true;
@@ -216,18 +328,141 @@ bool MaterialLibrary::setVec4(MaterialInstanceHandle InstanceHandle, std::string
         || Template->ParamOffset[Index] == ParamOffsetInvalid) {
         return false;
     }
-    if (Template->Desc.Params[Index].Type == shaders::EParamType::Mat4) {
-        return false;                    // v1: Mat4 无值槽语义(绑定层写 0)
+    if (Instance->Pending) {
+        // 待定通道: 仅入队。
+        PendingParamCommand Command;
+        Command.ParamIndex = Index;
+        Command.Kind = EPendingParamKind::Vec4;
+        std::copy(Value.begin(), Value.end(), Command.Value.begin());
+        return Instance->Pending->tryEnqueue(Command);
     }
-    Instance->Values[Index] = Value;
+    // Vec4 写前 4 分量(xyzw), 其余分量保持原值(Mat4 请用 setMat4)。
+    std::copy(Value.begin(), Value.end(), Instance->Values[Index].begin());
     Instance->Dirty = true;
     ++Instance->Version;
     return true;
 }
 
+bool MaterialLibrary::setMat4(MaterialInstanceHandle InstanceHandle, std::string_view Name,
+                              std::array<float, 16> const& Value)
+{
+    uint32_t const Index = paramIndex(InstanceHandle, Name);
+    if (Index == infra::HandleInvalidIndex) {
+        return false;
+    }
+    MaterialInstance* Instance = Instances.get(InstanceHandle);
+    MaterialTemplate* Template = Templates.get(Instance->Template);
+    if (!Instance || !Template || Index >= Template->ParamOffset.size()
+        || Template->ParamOffset[Index] == ParamOffsetInvalid) {
+        return false;
+    }
+    if (Template->Desc.Params[Index].Type != shaders::EParamType::Mat4) {
+        return false;                    // 仅 Mat4 参数接受 16 分量值槽
+    }
+    if (Instance->Pending) {
+        // 待定通道: 仅入队(列主序 64B)。
+        PendingParamCommand Command;
+        Command.ParamIndex = Index;
+        Command.Kind = EPendingParamKind::Mat4;
+        Command.Value = Value;
+        return Instance->Pending->tryEnqueue(Command);
+    }
+    Instance->Values[Index] = Value;     // 列主序 64B(4 列 × 16B), std140 直接拷贝
+    Instance->Dirty = true;
+    ++Instance->Version;
+    return true;
+}
+
+bool MaterialLibrary::setMat4(MaterialInstanceHandle InstanceHandle, std::string_view Name,
+                              infra::Mat4f const& Value)
+{
+    // 行主序 infra::Mat4f → 列主序 16 分量
+    // (与 render::SceneShaderLayout::storeMat4ColumnMajor 同约定)。
+    std::array<float, 16> ColumnMajor{};
+    for (int Col = 0; Col < 4; ++Col) {
+        for (int Row = 0; Row < 4; ++Row) {
+            ColumnMajor[static_cast<size_t>(Col) * 4 + static_cast<size_t>(Row)] = Value[Row][Col];
+        }
+    }
+    return setMat4(InstanceHandle, Name, ColumnMajor);
+}
+
+bool MaterialLibrary::setTexture(MaterialInstanceHandle InstanceHandle, std::string_view Name,
+                                 std::shared_ptr<rhi::RTexture> Texture)
+{
+    uint32_t const Index = paramIndex(InstanceHandle, Name);
+    if (Index == infra::HandleInvalidIndex) {
+        return false;
+    }
+    MaterialInstance* Instance = Instances.get(InstanceHandle);
+    MaterialTemplate* Template = Templates.get(Instance->Template);
+    if (!Instance || !Template || Index >= Template->ParamOffset.size()) {
+        return false;
+    }
+    if (!shaders::isTextureParam(Template->Desc.Params[Index].Type)) {
+        return false;                    // 仅 Texture2D/TextureCube 参数接受纹理槽
+    }
+    if (Index >= Instance->Textures.size()) {
+        return false;                    // 防御: 纹理槽与参数表对齐
+    }
+    if (Instance->Pending) {
+        // 待定通道: 仅入队(纹理载荷所有权随队列槽位移交)。
+        PendingParamCommand Command;
+        Command.ParamIndex = Index;
+        Command.Kind = EPendingParamKind::Texture;
+        Command.Texture = std::move(Texture);
+        return Instance->Pending->tryEnqueue(Command);
+    }
+    Instance->Textures[Index] = std::move(Texture);  // nullptr 允许: 清空槽位
+    Instance->TexturesDirty = true;
+    ++Instance->Version;
+    return true;
+}
+
+std::shared_ptr<rhi::RTexture> MaterialLibrary::getTexture(MaterialInstanceHandle InstanceHandle,
+                                                           std::string_view Name) const
+{
+    uint32_t const Index = paramIndex(InstanceHandle, Name);
+    if (Index == infra::HandleInvalidIndex) {
+        return nullptr;
+    }
+    MaterialInstance const* Instance = Instances.get(InstanceHandle);
+    MaterialTemplate const* Template = Templates.get(Instance->Template);
+    if (!Instance || !Template || Index >= Instance->Textures.size()
+        || !shaders::isTextureParam(Template->Desc.Params[Index].Type)) {
+        return nullptr;
+    }
+    return Instance->Textures[Index];
+}
+
+void MaterialLibrary::enablePendingChannel() noexcept
+{
+    // 装配期单线程调用(先于 createInstance); 之后开关跨线程只读。
+    PendingChannelEnabled = true;
+}
+
+size_t MaterialLibrary::applyPending() noexcept
+{
+    size_t Landed = 0;
+    // 遍历全部存活实例(池稳态只读, 见文件头线程安全论证第 3 条)。
+    Instances.doForEachAlive([&](MaterialInstance& Instance) {
+        if (!Instance.Pending) {
+            return;                      // 通道未启用: set* 走同步路径, 无积压
+        }
+        // 排空队列: 单消费者 FIFO, 同一实例同一参数多条命令按序应用、末条生效;
+        // 与游戏线程并发入队安全(MPMCQueue 槽位序号协议, 无撕裂)。
+        while (std::optional<PendingParamCommand> Command = Instance.Pending->tryDequeue()) {
+            LandPendingCommand(Instance, *Command);
+            ++Landed;
+        }
+    });
+    return Landed;
+}
+
 void MaterialLibrary::clear() noexcept
 {
-    // 清空模板与实例池(GPU 侧缓存由 MaterialBinder::invalidateDeviceResources 负责)。
+    // 清空模板与实例池(实例待定队列随实例销毁, GPU 侧缓存由
+    // MaterialBinder::invalidateDeviceResources 负责)。
     Templates.clear();
     Instances.clear();
 }

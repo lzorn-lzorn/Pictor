@@ -180,6 +180,7 @@ bool OfflineSession::initialize(OfflineSettings const& Settings)
         // 6) 帧编排(与实时共用 SceneRenderGraph)
         Impl->Executor = std::make_unique<rdg::RdgExecutor>(*Impl->Device);
         Impl->Graph    = std::make_unique<render::SceneRenderGraph>(*Impl->Backend);
+        Impl->Graph->setSettings(Settings.Render);
 
         Impl->BytesPerPixel = *Bpp;
         Impl->Initialized   = true;
@@ -206,6 +207,9 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         scene::SceneSubmission Copy = Submission;
         Impl->Scene.apply(std::move(Copy));
 
+        // W5: 离线路径未启用待定通道时为 0 成本 no-op; 启用后帧首落地。
+        Impl->Backend->materials().applyPending();
+
         Impl->CommandList->reset();
         Impl->CommandList->begin();
 
@@ -222,10 +226,16 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         View.FrameSlot = 0;
         View.FrameIndex = static_cast<uint32_t>(FrameIndex);
 
-        // 构图 + 编译 + 执行(计划按构图哈希缓存)
+        // 构图 + 编译 + 执行(计划按构图哈希缓存)。
+        // UI: 单列表包一层 UISubmission 走多列表统一路径(与实时一致)。
+        ui::UISubmission UiSubmission;
+        if (UiDrawList != nullptr) {
+            UiSubmission.DrawLists.push_back(*UiDrawList);
+        }
         rdg::RDG G("offline");
         G.setDefaultSize(View.Width, View.Height);
-        Impl->Graph->build(G, View, Impl->Scene, nullptr, UiDrawList, false);
+        Impl->Graph->build(G, View, Impl->Scene, nullptr,
+                           UiDrawList != nullptr ? &UiSubmission : nullptr);
         rdg::RdgPlan const Plan = G.compile(Impl->PlanCache);
         Impl->Executor->execute(Plan, *Impl->CommandList, Impl->ExecCtx);
 
@@ -298,6 +308,15 @@ std::vector<std::byte> OfflineSession::readback()
     Impl->Fence->reset();
     Impl->Pending = false;
     return Bytes;
+}
+
+void OfflineSession::setSettings(RenderSettings Settings)
+{
+    Settings.bump();   // 版本推进 → 帧图计划缓存失效重编
+    Impl->Settings.Render = Settings;
+    if (Impl->Graph) {
+        Impl->Graph->setSettings(Settings);
+    }
 }
 
 bool OfflineSession::save(std::string_view Path, IImageSink& Sink)

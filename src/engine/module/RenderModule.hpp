@@ -6,9 +6,9 @@
 // 生命周期角色:
 //   * registerSubsystems: 注册 RendererSubsystem(mirfak 渲染服务), 所有权
 //     转移给引擎; 窗口/事件/RHI 已由 InfraDriver 就绪;
-//   * tick: 帧输入采集(底座事件泵)→ 退出请求经值通道带出 → 交换链重建.
-//     本模块是帧驱动链的第一环 —— ui / game 依赖本模块的帧输入与交换链状态
-//     (经注册表 find("renderer") 跨模块接线).
+//   * tick: 帧输入采集(底座事件泵)→ 退出请求经值通道带出 → resize 投递
+//     渲染线程(W4: 帧首消费重建交换链)。本模块是帧驱动链的第一环 —— ui /
+//     game 依赖本模块的帧输入与交换链状态(经注册表 find("renderer") 跨模块接线)。
 
 #include <expected>
 
@@ -37,7 +37,9 @@ public:
 
     std::expected<void, infra::TaskError> tick(float DeltaSeconds) override;
 
-    void onPreShutdown() noexcept override {}
+    // W4: 全局关闭前广播(先于子系统逆拓扑关闭)即停渲染线程 —— ui 子系统
+    // 关闭时拆纹理(UIRenderer 属渲染线程), 必须保证渲染线程已 join, 无并发录制。
+    void onPreShutdown() noexcept override;
     void onShutdown() noexcept override {}
 
 private:

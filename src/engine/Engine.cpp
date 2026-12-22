@@ -83,11 +83,19 @@ std::expected<int, infra::TaskError> Engine::loop() noexcept {
 void Engine::shutdown() noexcept {
     if (ModuleManagerPtr) {
         ModuleManagerPtr->shutdown();   // 模块 ⑦⑧ + 子系统逆拓扑(幂等)
+    }
+    if (InitializerPtr) {
+        // 子系统逆拓扑关闭 + 注册表析构(子系统对象随注册表释放)。
+        // 顺序约束: 注册表析构必须发生在 ModuleManager 析构(game.dll 卸载)
+        // 之前 —— GameplaySubsystem 的代码位于 game.dll, 库卸载后析构会
+        // 跳入已卸载地址(default_delete<IEngineSubsystem> → 0xC0000005)。
+        InitializerPtr->shutdown();
+    }
+    if (ModuleManagerPtr) {
         ModuleManagerPtr.reset();       // 模块实例析构 → 动态库句柄随管理器中释放
     }
     if (InitializerPtr) {
-        InitializerPtr->shutdown();     // 子系统对象析构(任务池/日志归底座)
-        InitializerPtr.reset();
+        InitializerPtr.reset();         // Initializer 对象析构(幂等兜底)
     }
     DriverPtr = nullptr;
 }

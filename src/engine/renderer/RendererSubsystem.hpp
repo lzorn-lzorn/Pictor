@@ -5,7 +5,9 @@
 //
 // 重构后职责: 窗口 / 事件 / RHI 由 InfraDriver 提供(见
 // infra/launcher/driver/InfraDriver.hpp, 引擎启动前即已就绪), 本子系统只负责:
-//   * mirfak 渲染服务(RDG/材质/场景/UI)的启动与逆拓扑关闭;
+//   * mirfak 渲染服务(RDG/材质/场景/UI)的启动与逆拓扑关闭 —— W4 起含独立
+//     渲染线程(initialize 后 startRenderThread; 关闭先 stopRenderThread
+//     再排空在途帧与缓存);
 //   * 把底座的帧输入快照(infra::FrameInputState)翻译为引擎帧输入
 //     (MouseState), ui / game 模块同帧只读, 保证边沿一致可见.
 //

@@ -69,8 +69,9 @@ public:
     [[nodiscard]] vk::Buffer vkBuffer() const noexcept { return *Handle; }
 
 private:
-    void releasePlaced() noexcept;
-
+    // 注: placed 子分配的释放权归 RDG 执行器(RdgExecutor 在资源 LastPass /
+    // releaseTransient 时交还堆区间); 缓冲析构不得再次释放, 否则堆自由区间
+    // 表被双重释放污染, 后续帧出现重叠子分配(资源内存别名 → 渲染错乱)。
     VulkanDevice *Device = nullptr;
     BufferDescriptor Desc;
     vk::raii::Buffer Handle{nullptr};
@@ -115,7 +116,7 @@ public:
     VulkanImage(VulkanDevice *Device, const ImageDescriptor &Desc, bool EnableAliasing, bool BindMemory);
 
 private:
-    void releasePlaced() noexcept;
+    // 注: placed 子分配释放权归 RDG 执行器, 图像析构不得二次释放(同 VulkanBuffer)。
     VulkanDevice *Device = nullptr;
     ImageDescriptor Desc;
     std::optional<vk::raii::Image> Owned;

@@ -6,8 +6,8 @@
 // 退休(RhiSystem 保证)后该槽位内存可安全覆写; 容量不足时分配新缓冲, 旧
 // 缓冲以 shared_ptr 引用计数交还设备。
 //
-// 设备来源: 构造后经 bindDevice() 绑定(实时路径由 RenderBackend 完成);
-// 未绑定时 stage() 安全 no-op(返回空 Buffer 区间, 调用方按空跳过)。
+// 设备来源: 构造时经 Device 引用注入(调用方为 RenderBackend, 实时与离线
+// 路径各持一份); 引用与设备同生命周期, 不存在"未绑定"状态, stage() 恒可用。
 //
 // 线程契约: beginFrame / stage / copy* 同线程(录制线程)。
 
@@ -23,8 +23,9 @@ namespace pictor::mirfak {
 
 DECLARE_LOG_CATEGORY(LogUploadManager, "#16A085");
 
-UploadManager::UploadManager(uint32_t InFrameSlots)
-    : FrameSlots(std::max(1u, InFrameSlots))
+UploadManager::UploadManager(rhi::RDevice& InDevice, uint32_t InFrameSlots)
+    : Device(InDevice)
+    , FrameSlots(std::max(1u, InFrameSlots))
 {
     Slots.resize(FrameSlots);
 }
@@ -72,10 +73,6 @@ void UploadManager::ensureCapacity(Slot& In, uint64_t Required) noexcept
     if (In.Buffer && In.Capacity >= Required) {
         return;
     }
-    if (!BoundDevice) {
-        return;   // 设备未绑定: 保持空, 调用方按空跳过
-    }
-    rhi::RDevice* Device = BoundDevice;
     try {
         // 容量策略: max(旧容量×2, 需要 + 16MB 余量)。
         uint64_t const NewCapacity = std::max<uint64_t>(In.Capacity * 2, Required + 16ull * 1024ull * 1024ull);
@@ -86,7 +83,7 @@ void UploadManager::ensureCapacity(Slot& In, uint64_t Required) noexcept
         Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
         Desc.PersistentlyMapped = true;
         Desc.DebugName = "upload_staging";
-        auto NewBuffer = Device->createBuffer(Desc);
+        auto NewBuffer = Device.createBuffer(Desc);
         if (!NewBuffer) {
             LOG_ERROR(LogUploadManager, "staging 缓冲创建失败({} 字节)", NewCapacity);
             return;
@@ -144,7 +141,6 @@ void UploadManager::clear() noexcept
         S.Capacity = 0;
         S.Cursor = 0;
     }
-    BoundDevice = nullptr;
 }
 
 } // namespace pictor::mirfak

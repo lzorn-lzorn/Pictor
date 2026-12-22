@@ -150,6 +150,10 @@ void Initializer::shutdown() noexcept {
     }
     ShutdownDone = true;
     shutdownSubsystems();
+    // 注册表析构: 子系统对象在此释放(而非 ~Initializer 的成员逆序)。顺序约束
+    // 见 Engine::shutdown —— GameplaySubsystem 代码位于 game.dll, 必须在该库
+    // 卸载(ModuleManager 析构)之前析构, 否则 delete 跳入已卸载库(0xC0000005)。
+    Registry.reset();
     // 任务池 / 日志归 InfraDriver 所有, 由其逆序关闭 —— 引擎层不越权.
     LOG_INFO(LogEngine, "引擎已关闭");
 }

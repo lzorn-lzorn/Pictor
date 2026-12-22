@@ -38,6 +38,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace pictor::mirfak::rdg {
@@ -265,6 +266,7 @@ struct RdgPlan
         uint32_t    FirstPass{InvalidId};      // 拓扑序号(编译期)
         uint32_t    LastPass{InvalidId};
         uint64_t    AliasOffset{~0ull};        // 瞬态别名槽(执行期回填)
+        uint64_t    SizeEstimate{0};           // 编译期占位尺寸: 纹理=按描述估算, 缓冲=声明字节数
     };
 
     std::vector<PassPlan> Passes;          // 拓扑序
@@ -363,6 +365,11 @@ private:
     std::vector<Resource> Resources;
     std::vector<Pass> Passes;
     uint32_t DefaultWidth{0}, DefaultHeight{0};
+
+    // 声明期挂起访问暂存区: read()/write() 先写入, 下一个 add*Pass 一次性
+    // 冲刷进该 Pass 的访问列表. 实例成员随图隔离, 同线程交错构建多张图互不
+    // 干扰(曾用 thread_local 承载, 交错构建时会互相顶掉).
+    std::vector<std::tuple<ResourceId, ERdgState, EAccess>> PendingAccesses;
 };
 
 // ============================================================================

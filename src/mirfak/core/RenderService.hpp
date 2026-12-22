@@ -5,14 +5,22 @@
 // ============================================================================
 //
 // RenderService 是 mirfak 面向引擎/游戏层的唯一入口(实时窗口渲染):
-//   initialize()  须在 rhi::RhiSystem 就绪后调用(引擎 RendererSubsystem
-//                 负责窗口 + RhiSystem; 本服务只消费其设备/交换链/槽位);
-//   renderFrame() 一帧全流程: beginFrame(RhiSystem 槽位)→ 构建 + 执行
-//                 RDG(场景 + UI)→ 呈现屏障 → submitFrame;
-//   shutdown()    逆序释放设备侧缓存(RHI 仍由引擎关闭)。
+//   initialize()       须在 rhi::RhiSystem 就绪后调用(引擎 RendererSubsystem
+//                      负责窗口 + RhiSystem; 本服务只消费其设备/交换链/槽位),
+//                      创建设备侧缓存与帧编排;
+//   startRenderThread() 启动独立渲染线程(initialize 之后、首帧提交之前);
+//   submitFrame()      游戏线程投递帧包(SceneSubmission move + UI + 设置
+//                      快照 + 帧号; 非阻塞, 队列满返回 false 丢帧);
+//   lastFrameStatus()  最近完成帧状态(渲染线程写, 游戏线程可读);
+//   enqueueResize()    游戏线程投递尺寸变化(渲染线程帧首消费并调
+//                      RhiSystem::onResize);
+//   stopRenderThread() 投递哨兵帧并 join(幂等; shutdown 内部亦调用);
+//   shutdown()         逆序释放设备侧缓存(RHI 仍由引擎关闭)。
 //
-// 帧编排当前在调用线程上顺序执行; RenderThread 迁移(游戏线程 → 渲染
-// 线程的双缓冲提交)是后续里程碑, 接口保持线程无关。
+// 线程模型(W4): 录制已从游戏线程迁到专用渲染线程(RenderThread)。渲染线程
+// 是 RhiSystem 全部帧接口(beginFrame / commandList / submitFrame / onResize)
+// 的唯一使用者; 主线程只投递帧包/resize/读状态, 事件泵与 watchdog 心跳不受
+// 影响。离线/单线程路径(OfflineSession)不经过本服务。
 
 #include <infra/rhi/Rhi.hpp>
 
@@ -20,11 +28,13 @@
 #include <memory>
 #include <optional>
 
+#include <mirfak/core/FramePacket.hpp>
 #include <mirfak/core/RenderSettings.hpp>
 
 namespace pictor::mirfak {
 
 class RenderBackend;
+class RenderThread;
 
 namespace scene { struct SceneSubmission; }
 namespace ui { struct UISubmission; }
@@ -48,20 +58,46 @@ public:
     /** @brief 初始化设备侧缓存(要求 rhi::RhiSystem 已初始化)。 */
     bool initialize(RenderSettings const& Settings);
 
-    /** @brief 逆序释放缓存; 幂等。 */
+    /** @brief 停渲染线程并逆序释放缓存; 幂等。 */
     void shutdown() noexcept;
 
     [[nodiscard]] bool isInitialized() const noexcept;
 
     /**
-     * @brief 录制并提交一帧(场景 + 可选 UI)。
-     * @param Submission 场景帧交换包(会被移动进渲染场景投影)
-     * @param Ui         可选 UI 提交(绘制列表集合)
-     * @param FrameIndex 全局帧号(上传槽位取模)
+     * @brief 启动独立渲染线程(initialize 之后调用; 幂等)。
+     * @return 成功(或已在运行)为 true; 未初始化/启动失败为 false
      */
-    EFrameStatus renderFrame(scene::SceneSubmission const& Submission,
-                             ui::UISubmission const* UiSubmission,
-                             uint64_t FrameIndex);
+    bool startRenderThread();
+
+    /**
+     * @brief 投递哨兵帧并 join 渲染线程(幂等; 之后无新录制)。
+     * @note 必须在 RhiSystem::shutdown 之前、且主线程触碰任何 GPU 资源之前
+     *       调用(shutdown 内部亦会调用, 供省略场景兜底)。
+     */
+    void stopRenderThread() noexcept;
+
+    /**
+     * @brief 游戏线程投递一帧(非阻塞; 移动消费)。
+     * @param Submission 场景帧交换包(move 进帧包, 渲染线程独占)
+     * @param Ui         本帧 UI 提交(move 进帧包; 须为游戏线程构建的拷贝)
+     * @param FrameNumber 全局帧号(上传槽位取模)
+     * @return true = 已入队; false = 帧包队列满(丢帧)或渲染线程未运行
+     */
+    [[nodiscard]] bool submitFrame(scene::SceneSubmission Submission,
+                                   ui::UISubmission Ui,
+                                   uint64_t FrameNumber);
+
+    /**
+     * @brief 最近完成帧状态(渲染线程写, 游戏线程可读)。
+     * @note 异步语义: 反映上一完成帧而非本帧提交; 线程未启动时为 Skipped。
+     */
+    [[nodiscard]] EFrameStatus lastFrameStatus() const noexcept;
+
+    /**
+     * @brief 游戏线程投递窗口尺寸变化(渲染线程帧首消费并调 RhiSystem::onResize;
+     *        多次投递合并为最新尺寸)。
+     */
+    void enqueueResize(uint32_t Width, uint32_t Height);
 
     void setSettings(RenderSettings Settings);
     [[nodiscard]] RenderSettings const& settings() const noexcept;
@@ -75,12 +111,20 @@ public:
     /** @brief 设备侧缓存集(网格/材质/着色器等注册入口)。 */
     [[nodiscard]] RenderBackend& backend() noexcept;
 
-    /** @brief 最近完成帧的 GPU 时长(时间戳查询; 不支持时为 nullopt)。 */
+    /** @brief 最近读回帧的 GPU 时长(时间戳 copyQueryResults 异步读回; 尚无数据/不支持/设备丢失时为 nullopt)。 */
     [[nodiscard]] std::optional<double> lastGpuFrameTimeNs() const noexcept;
 
 private:
     RenderService();
     ~RenderService();
+
+    friend class RenderThread;
+
+    /**
+     * @brief 渲染线程一帧录制(RhiSystem 全流程 + resize 消费 + 帧首维护;
+     *        仅 RenderThread::run 调用, 任意其他线程禁止)。
+     */
+    EFrameStatus recordFrame(FramePacket Packet);
 
     struct Impl;
     std::unique_ptr<Impl> Impl;

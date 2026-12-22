@@ -11,13 +11,15 @@
 //   1. FNV-1a 64 位构图哈希(缓存键; 命中直接返回缓存计划)
 //   2. 依赖边: 按资源收集全部访问(声明序), 相邻访问判定 RAW/WAR/WAW
 //      (写判定以 isWriteState 为主、访问模式为辅), 边去重
-//   3. Kahn 拓扑: 最小堆保证稳定序(声明索引小的先出); 有环时剩余节点按
-//      声明序补齐 —— 不报错, 保证计划可执行
+//   3. Kahn 拓扑: 最小堆保证稳定序(声明索引小的先出); 有环时对剩余子图
+//      求强连通分量并输出环上 Pass 名称警告, 剩余节点仍按声明序补齐保证
+//      计划可执行
 //   4. 裁剪: External 资源驱动(根 = 读外部, 汇 = 写外部), 保留根→汇路径;
 //      无 External 或根/汇为空 → 整图保留
 //   5. 生命周期: 仅统计保留 pass, FirstPass/LastPass 为拓扑序号
-//   6. 别名: 图像/缓冲两个独立虚拟堆上的贪心区间分配器(编译期占位尺寸,
-//      真实尺寸由执行器经 MemoryRequirements 决定)
+//   6. 别名: 图像/缓冲两个独立虚拟堆上的贪心区间分配器(编译期占位尺寸:
+//      缓冲=声明字节数, 纹理=按描述估算; 真实尺寸由执行器经 MemoryRequirements
+//      决定)
 //   7. 屏障: 状态机按拓扑序推进; 同 pass 内读写合并, 最终取首个写状态
 // ============================================================================
 
@@ -92,46 +94,6 @@ struct HashState
     return (static_cast<uint8_t>(Mode) & static_cast<uint8_t>(EAccess::Read)) != 0;
 }
 
-// ---- 声明期挂起访问 ----
-// 头文件 RDG 没有挂起访问成员(公共契约已冻结, 不可增字段), 这里用线程局部
-// 暂存区承载"声明早于首个 pass / 两个 pass 之间 → 归入下一个 add*Pass"的约定:
-// read/write 先写入暂存区, 下一个 add*Pass 一次性冲刷进该 pass 的访问列表.
-// 已知代价: 同一线程上交错构建两张图时, 后一张图的声明会顶掉前一张图的挂起
-// 访问 —— 帧图一次构建一张, 实际使用不受影响.
-struct PendingAccesses
-{
-    RDG const* Owner{nullptr};
-    std::vector<std::tuple<ResourceId, ERdgState, EAccess>> Accesses;
-};
-
-thread_local PendingAccesses GPendingAccesses;
-
-void appendPendingAccess(RDG const* Graph, ResourceId Resource, ERdgState State, EAccess Mode)
-{
-    if (GPendingAccesses.Owner != Graph)
-    {
-        GPendingAccesses.Owner = Graph;
-        GPendingAccesses.Accesses.clear();
-    }
-    // 同一资源同状态同模式的重复声明去重
-    for (auto const& [Id, St, Md] : GPendingAccesses.Accesses)
-        if (Id == Resource && St == State && Md == Mode)
-            return;
-    GPendingAccesses.Accesses.emplace_back(Resource, State, Mode);
-}
-
-[[nodiscard]] std::vector<std::tuple<ResourceId, ERdgState, EAccess>>
-takePendingAccesses(RDG const* Graph)
-{
-    if (GPendingAccesses.Owner != Graph)
-        return {};
-    std::vector<std::tuple<ResourceId, ERdgState, EAccess>> Result =
-        std::move(GPendingAccesses.Accesses);
-    GPendingAccesses.Accesses.clear();
-    GPendingAccesses.Owner = nullptr;
-    return Result;
-}
-
 // ---- 区间分配器工具 ----
 // 空闲区间表(有序、互不相交、无零长): 插入一段回收区间后重排合并.
 void insertFreeInterval(std::vector<std::pair<uint64_t, uint64_t>>& Free,
@@ -153,6 +115,74 @@ void insertFreeInterval(std::vector<std::pair<uint64_t, uint64_t>>& Free,
     Free.swap(Merged);
 }
 
+// ---- 纹理占位尺寸估算(编译期区间分配器用) ----
+// EFormat → 每像素字节数局部表(与 Rhi.hpp EFormat 枚举同步); 未知格式保守
+// 取 16B/px. BC 压缩格式按 4×4 块摊薄取 1B/px 上界. 估算仅影响编译期分组
+// 顺序, 执行期仍以 MemoryRequirements 为准.
+[[nodiscard]] uint64_t formatBytesPerPixel(rhi::EFormat Format) noexcept
+{
+    switch (Format)
+    {
+        case rhi::EFormat::R8_UNorm:               return 1;
+        case rhi::EFormat::RG8_UNorm:              return 2;
+        case rhi::EFormat::RGBA8_UNorm:
+        case rhi::EFormat::BGRA8_UNorm:
+        case rhi::EFormat::RGBA8_sRGB:
+        case rhi::EFormat::BGRA8_sRGB:             return 4;
+        case rhi::EFormat::R16_UNorm:
+        case rhi::EFormat::R16_SNorm:
+        case rhi::EFormat::R16_UInt:
+        case rhi::EFormat::R16_SInt:
+        case rhi::EFormat::R16_Float:              return 2;
+        case rhi::EFormat::RG16_Float:             return 4;
+        case rhi::EFormat::RGBA16_Float:
+        case rhi::EFormat::RGBA16_UNorm:           return 8;
+        case rhi::EFormat::R32_UInt:
+        case rhi::EFormat::R32_SInt:
+        case rhi::EFormat::R32_Float:              return 4;
+        case rhi::EFormat::RG32_Float:             return 8;
+        case rhi::EFormat::RGBA32_Float:           return 16;
+        case rhi::EFormat::RGB10A2_UNorm:          return 4;
+        case rhi::EFormat::R11G11B10_Float:        return 4;
+        case rhi::EFormat::D16_UNorm:              return 2;
+        case rhi::EFormat::D32_Float:              return 4;
+        case rhi::EFormat::D24_UNorm_S8_UInt:      return 4;
+        case rhi::EFormat::D32_Float_S8_UInt:      return 8;
+        case rhi::EFormat::S8_UInt:                return 1;
+        case rhi::EFormat::BC1_RGBA_UNorm:
+        case rhi::EFormat::BC1_RGBA_sRGB:
+        case rhi::EFormat::BC2_UNorm:
+        case rhi::EFormat::BC2_sRGB:
+        case rhi::EFormat::BC3_UNorm:
+        case rhi::EFormat::BC3_sRGB:
+        case rhi::EFormat::BC4_UNorm:
+        case rhi::EFormat::BC5_UNorm:
+        case rhi::EFormat::BC6H_UFloat:
+        case rhi::EFormat::BC7_UNorm:
+        case rhi::EFormat::BC7_sRGB:               return 1;
+        default:                                   return 16;   // 未知格式保守取 16B/px
+    }
+}
+
+// 每像素字节数 × Width × Height × Depth × ArrayLayers × mip 因子
+// (Σ(1/4)^i 上限 4/3, 简单取 ×4/3; 单级时为 1). 结果仅为编译期分组决策的
+// 占位尺寸, 执行期真实尺寸由 MemoryRequirements 决定.
+[[nodiscard]] uint64_t estimateTextureBytes(TextureDesc const& Desc) noexcept
+{
+    // 饱和乘: 病理尺寸不溢出, 顶到 UINT64_MAX 即可(区间分配器只比较大小)
+    auto Mul = [](uint64_t A, uint64_t B) noexcept -> uint64_t
+    {
+        return (B != 0 && A > std::numeric_limits<uint64_t>::max() / B)
+                   ? std::numeric_limits<uint64_t>::max()
+                   : A * B;
+    };
+
+    uint64_t Bytes = formatBytesPerPixel(Desc.Format);
+    Bytes = Mul(Bytes, Mul(Mul(Mul(Desc.Width, Desc.Height), Desc.Depth), Desc.ArrayLayers));
+    Bytes = Desc.MipLevels <= 1 ? Bytes : Mul(Bytes, 4) / 3;
+    return std::max<uint64_t>(1, Bytes);
+}
+
 } // namespace
 
 // ============================================================================
@@ -169,13 +199,14 @@ private:
     using Edge = std::pair<uint32_t, uint32_t>;   // (FromPass, ToPass) 均为声明索引
 
     [[nodiscard]] static std::vector<Edge> buildDependencyEdges(RDG const& Graph);
-    [[nodiscard]] static std::vector<uint32_t> topologicalSort(uint32_t PassCount,
+    [[nodiscard]] static std::vector<uint32_t> topologicalSort(RDG const& Graph,
                                                                std::vector<Edge> const& Edges);
     [[nodiscard]] static std::vector<uint8_t> cullPasses(RDG const& Graph,
                                                          std::vector<Edge> const& Edges);
     static void computeAliasOffsets(RDG const& Graph,
                                     std::vector<uint32_t> const& FirstUse,
                                     std::vector<uint32_t> const& LastUse,
+                                    std::vector<uint64_t> const& SizeEstimates,
                                     std::vector<uint64_t>& OutOffsets);
     [[nodiscard]] static std::vector<RdgPlan::Transition>
     deriveBarriers(RDG const& Graph, RDG::Pass const& Pass,
@@ -213,6 +244,11 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(static_cast<uint32_t>(Resource.Texture.Format));
             Hash.addValue(Resource.Texture.Width);
             Hash.addValue(Resource.Texture.Height);
+            // 别名分组依赖 Depth/MipLevels/ArrayLayers(见 estimateTextureBytes),
+            // 一并入哈希, 避免这些维度变化时命中携带旧分组顺序的缓存计划
+            Hash.addValue(Resource.Texture.Depth);
+            Hash.addValue(Resource.Texture.MipLevels);
+            Hash.addValue(Resource.Texture.ArrayLayers);
             Hash.addValue(static_cast<uint32_t>(Resource.Texture.Samples));
             Hash.addValue(static_cast<uint8_t>(Resource.Texture.Transient ? 1 : 0));
             Hash.addValue(static_cast<uint8_t>(Resource.Texture.External ? 1 : 0));
@@ -314,9 +350,10 @@ std::vector<RDGInternal::Edge> RDGInternal::buildDependencyEdges(RDG const& Grap
 
 // ---- Kahn 拓扑 ----
 
-std::vector<uint32_t> RDGInternal::topologicalSort(uint32_t PassCount,
+std::vector<uint32_t> RDGInternal::topologicalSort(RDG const& Graph,
                                                    std::vector<Edge> const& Edges)
 {
+    uint32_t const PassCount = static_cast<uint32_t>(Graph.Passes.size());
     std::vector<std::vector<uint32_t>> Successors(PassCount);
     std::vector<uint32_t> Indegree(PassCount, 0);
     for (auto const& [From, To] : Edges)
@@ -345,13 +382,99 @@ std::vector<uint32_t> RDGInternal::topologicalSort(uint32_t PassCount,
                 Ready.push(Next);
     }
 
-    // 有环: 优先队列耗尽仍有节点 → 按声明序追加剩余节点, 不报错 —— RDG 编译
-    // 必须产出可执行计划; 环通常来自用户声明错误, 顺序上尽力而为, 环的诊断
-    // 交由上层工具完成.
+    // 有环: Kahn 耗尽后仍有点未发射. 先对剩余子图求强连通分量, 对每个含
+    // ≥2 节点(或含自环)的分量输出环上 Pass 名称警告; 随后仍按声明序补齐
+    // 剩余节点 —— 编译必须产出可执行计划, 环内顺序尽力而为.
     if (Order.size() != PassCount)
+    {
+        // 已发射节点不可能再参与环(否则其环上前驱会挡住它发射), 环只存在于
+        // 剩余子图内 → 只保留两端均未发射的边; 自环单独标记.
+        std::vector<std::vector<uint32_t>> Forward(PassCount), Reverse(PassCount);
+        std::vector<uint8_t> HasSelfLoop(PassCount, 0);
+        for (auto const& [From, To] : Edges)
+        {
+            if (Emitted[From] || Emitted[To])
+                continue;
+            if (From == To)
+            {
+                HasSelfLoop[From] = 1;
+                continue;
+            }
+            Forward[From].push_back(To);
+            Reverse[To].push_back(From);
+        }
+
+        // Kosaraju(迭代 + 显式栈, 避免深图递归): 第一遍正向 DFS 求完成序
+        std::vector<uint32_t> FinishOrder;
+        std::vector<uint8_t> Visited(PassCount, 0);
+        for (uint32_t S = 0; S < PassCount; ++S)
+        {
+            if (Emitted[S] || Visited[S])
+                continue;
+            Visited[S] = 1;
+            std::vector<std::pair<uint32_t, uint32_t>> Stack;
+            Stack.emplace_back(S, 0);
+            while (!Stack.empty())
+            {
+                auto& [Node, Next] = Stack.back();
+                if (Next < Forward[Node].size())
+                {
+                    uint32_t const Child = Forward[Node][Next++];
+                    if (!Visited[Child])
+                    {
+                        Visited[Child] = 1;
+                        Stack.emplace_back(Child, 0);
+                    }
+                }
+                else
+                {
+                    FinishOrder.push_back(Node);
+                    Stack.pop_back();
+                }
+            }
+        }
+
+        // 第二遍: 反图按完成序逆序归组 → 各强连通分量
+        std::fill(Visited.begin(), Visited.end(), 0);
+        for (auto It = FinishOrder.rbegin(); It != FinishOrder.rend(); ++It)
+        {
+            uint32_t const S = *It;
+            if (Visited[S])
+                continue;
+            Visited[S] = 1;
+            std::vector<uint32_t> Component{S};
+            std::vector<uint32_t> Stack{S};
+            while (!Stack.empty())
+            {
+                uint32_t const Node = Stack.back();
+                Stack.pop_back();
+                for (uint32_t const Child : Reverse[Node])
+                    if (!Visited[Child])
+                    {
+                        Visited[Child] = 1;
+                        Component.push_back(Child);
+                        Stack.push_back(Child);
+                    }
+            }
+
+            bool const SelfLoopOnly =
+                Component.size() == 1 && HasSelfLoop[Component.front()] != 0;
+            if (Component.size() < 2 && !SelfLoopOnly)
+                continue;   // 平凡单点且无自环: 不构成环
+
+            // 与文件内既有的 stderr 诊断保持一致(Logger 未启动时 LOG_* 静默,
+            // 编译期诊断必须无条件可见)
+            std::fprintf(stderr, "RDG: 图 '%s' 检测到依赖环, 环上 Pass(%zu 个):",
+                         Graph.Name.c_str(), Component.size());
+            for (uint32_t const N : Component)
+                std::fprintf(stderr, " '%s'", Graph.Passes[N].Name.c_str());
+            std::fprintf(stderr, "; 环内顺序按声明序补齐, 计划保持可执行\n");
+        }
+
         for (uint32_t I = 0; I < PassCount; ++I)
             if (!Emitted[I])
                 Order.push_back(I);
+    }
     return Order;
 }
 
@@ -450,6 +573,7 @@ std::vector<uint8_t> RDGInternal::cullPasses(RDG const& Graph, std::vector<Edge>
 void RDGInternal::computeAliasOffsets(RDG const& Graph,
                                       std::vector<uint32_t> const& FirstUse,
                                       std::vector<uint32_t> const& LastUse,
+                                      std::vector<uint64_t> const& SizeEstimates,
                                       std::vector<uint64_t>& OutOffsets)
 {
     // 图像与缓冲两个独立虚拟堆(IsBuffer 分组), 互不影响
@@ -492,11 +616,10 @@ void RDGInternal::computeAliasOffsets(RDG const& Graph,
         for (OrderEntry const& Entry : Order)
         {
             uint32_t const I = Entry.Resource;
-            // 纹理在编译期用占位尺寸 1(真实尺寸由执行器经 MemoryRequirements 决定),
-            // 缓冲用声明字节数 —— 这里只保证区间不重叠(别名资格与先后次序).
-            uint64_t const Size = Graph.Resources[I].IsBuffer
-                                      ? std::max<uint64_t>(1, Graph.Resources[I].Buffer.Size)
-                                      : 1ull;
+            // 编译期占位尺寸: 缓冲=声明字节数(≥1), 纹理=estimateTextureBytes
+            // 按描述估算 —— 估算仅影响编译期分组顺序(保证区间不重叠、别名
+            // 资格与先后次序), 执行期仍以 MemoryRequirements 为准.
+            uint64_t const Size = SizeEstimates[I];
 
             // 末次使用早于本次首次使用的区间全部回收(模拟执行序)
             for (size_t A = 0; A < Actives.size();)
@@ -629,8 +752,8 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
     // 1. 依赖边(RAW/WAR/WAW, 已去重)
     std::vector<Edge> const Edges = buildDependencyEdges(Graph);
 
-    // 2. Kahn 拓扑(稳定序; 有环时按声明序补齐)
-    std::vector<uint32_t> const Topo = topologicalSort(PassCount, Edges);
+    // 2. Kahn 拓扑(稳定序; 有环时告警并按声明序补齐)
+    std::vector<uint32_t> const Topo = topologicalSort(Graph, Edges);
 
     // 3. 裁剪(External 驱动)
     std::vector<uint8_t> const Kept = cullPasses(Graph, Edges);
@@ -660,11 +783,22 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
         }
     }
 
-    // 5. 瞬态别名: 图像/缓冲两个独立虚拟堆上的贪心区间分配器
-    std::vector<uint64_t> AliasOffsets(ResCount, ~0ull);
-    computeAliasOffsets(Graph, FirstUse, LastUse, AliasOffsets);
+    // 5. 编译期占位尺寸: 缓冲=声明字节数(≥1), 纹理=按描述估算. 仅影响
+    //    区间分配器的贪心分组顺序, 执行期仍以 MemoryRequirements 为准.
+    std::vector<uint64_t> SizeEstimates(ResCount, 0);
+    for (uint32_t I = 0; I < ResCount; ++I)
+    {
+        RDG::Resource const& Resource = Graph.Resources[I];
+        SizeEstimates[I] = Resource.IsBuffer
+                               ? std::max<uint64_t>(1, Resource.Buffer.Size)
+                               : estimateTextureBytes(Resource.Texture);
+    }
 
-    // 6. 屏障状态机: 逐 pass 逐资源推进状态
+    // 6. 瞬态别名: 图像/缓冲两个独立虚拟堆上的贪心区间分配器
+    std::vector<uint64_t> AliasOffsets(ResCount, ~0ull);
+    computeAliasOffsets(Graph, FirstUse, LastUse, SizeEstimates, AliasOffsets);
+
+    // 7. 屏障状态机: 逐 pass 逐资源推进状态
     std::vector<RdgPlan::PassPlan> PassPlans;
     PassPlans.reserve(KeptTopo.size());
     // 初始 Undefined; External 亦从 Undefined 起, 首屏障由执行器负责插入
@@ -675,20 +809,21 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
         PassPlans.push_back(makePassPlan(Pass, deriveBarriers(Graph, Pass, CurrentStates)));
     }
 
-    // 7. 资源计划(含被裁 pass 独用资源: 其生命周期保持 InvalidId)
+    // 8. 资源计划(含被裁 pass 独用资源: 其生命周期保持 InvalidId)
     Plan.Resources.reserve(ResCount);
     for (uint32_t I = 0; I < ResCount; ++I)
     {
         RDG::Resource const& Resource = Graph.Resources[I];
         RdgPlan::ResourcePlan RP;
-        RP.Texture     = Resource.Texture;
-        RP.Buffer      = Resource.Buffer;
-        RP.IsBuffer    = Resource.IsBuffer;
-        RP.External    = Resource.IsBuffer ? Resource.Buffer.External : Resource.Texture.External;
-        RP.Transient   = Resource.IsBuffer ? Resource.Buffer.Transient : Resource.Texture.Transient;
-        RP.FirstPass   = FirstUse[I];
-        RP.LastPass    = LastUse[I];
-        RP.AliasOffset = AliasOffsets[I];
+        RP.Texture      = Resource.Texture;
+        RP.Buffer       = Resource.Buffer;
+        RP.IsBuffer     = Resource.IsBuffer;
+        RP.External     = Resource.IsBuffer ? Resource.Buffer.External : Resource.Texture.External;
+        RP.Transient    = Resource.IsBuffer ? Resource.Buffer.Transient : Resource.Texture.Transient;
+        RP.FirstPass    = FirstUse[I];
+        RP.LastPass     = LastUse[I];
+        RP.AliasOffset  = AliasOffsets[I];
+        RP.SizeEstimate = SizeEstimates[I];
         Plan.Resources.push_back(std::move(RP));
     }
 
@@ -727,56 +862,67 @@ void RDG::read(ResourceId Resource, ERdgState State)
     // 无效句柄直接忽略(图算法不抛异常)
     if (!Resource.isValid() || Resource.Value >= Resources.size())
         return;
-    appendPendingAccess(this, Resource, State, EAccess::Read);
+    // 同一资源同状态同模式的重复声明去重; 暂存区为实例成员, 同线程交错
+    // 构建多张图互不干扰
+    for (auto const& [Id, St, Md] : PendingAccesses)
+        if (Id == Resource && St == State && Md == EAccess::Read)
+            return;
+    PendingAccesses.emplace_back(Resource, State, EAccess::Read);
 }
 
 void RDG::write(ResourceId Resource, ERdgState State)
 {
     if (!Resource.isValid() || Resource.Value >= Resources.size())
         return;
-    appendPendingAccess(this, Resource, State, EAccess::Write);
+    for (auto const& [Id, St, Md] : PendingAccesses)
+        if (Id == Resource && St == State && Md == EAccess::Write)
+            return;
+    PendingAccesses.emplace_back(Resource, State, EAccess::Write);
 }
 
-PassId RDG::addComputePass(std::string_view Name, PassExecutor Exec)
+PassId RDG::addComputePass(std::string_view InName, PassExecutor Exec)
 {
     Pass Pass;
     Pass.Id   = PassId{static_cast<uint32_t>(Passes.size())};
-    Pass.Name = std::string(Name);
+    Pass.Name = std::string(InName);
     Pass.Kind = RdgPlan::PassPlan::EKind::Compute;
     Pass.Exec = std::move(Exec);
     // 声明期挂起访问(早于首个 pass / 两个 pass 之间)归入本 pass
-    for (auto const& [Id, St, Md] : takePendingAccesses(this))
+    for (auto const& [Id, St, Md] : PendingAccesses)
         Pass.Accesses.emplace_back(Id, Access{Pass.Id, St, Md});
+    PendingAccesses.clear();
     Passes.push_back(std::move(Pass));
     return Passes.back().Id;
 }
 
-PassId RDG::addCopyPass(std::string_view Name, PassExecutor Exec)
+PassId RDG::addCopyPass(std::string_view InName, PassExecutor Exec)
 {
     Pass Pass;
     Pass.Id   = PassId{static_cast<uint32_t>(Passes.size())};
-    Pass.Name = std::string(Name);
+    Pass.Name = std::string(InName);
     Pass.Kind = RdgPlan::PassPlan::EKind::Copy;
     Pass.Exec = std::move(Exec);
-    for (auto const& [Id, St, Md] : takePendingAccesses(this))
+    for (auto const& [Id, St, Md] : PendingAccesses)
         Pass.Accesses.emplace_back(Id, Access{Pass.Id, St, Md});
+    PendingAccesses.clear();
     Passes.push_back(std::move(Pass));
     return Passes.back().Id;
 }
 
-PassId RDG::addRenderPass(std::string_view Name, std::span<RenderTargetDesc const> Colors,
+PassId RDG::addRenderPass(std::string_view InName, std::span<RenderTargetDesc const> Colors,
                           std::optional<DepthTargetDesc> Depth, PassExecutor Exec)
 {
     Pass Pass;
     Pass.Id   = PassId{static_cast<uint32_t>(Passes.size())};
-    Pass.Name = std::string(Name);
+    Pass.Name = std::string(InName);
     Pass.Kind = RdgPlan::PassPlan::EKind::Render;
     Pass.Exec = std::move(Exec);
     Pass.Colors.assign(Colors.begin(), Colors.end());
     Pass.Depth = std::move(Depth);
 
-    for (auto const& [Id, St, Md] : takePendingAccesses(this))
+    for (auto const& [Id, St, Md] : PendingAccesses)
         Pass.Accesses.emplace_back(Id, Access{Pass.Id, St, Md});
+    PendingAccesses.clear();
 
     // 自动附件访问: 颜色目标 → write(ColorAttachment); 深度目标 → write(ReadOnly ?
     // DepthRead : DepthWrite). 与用户显式声明重复时去重(同资源同状态同模式).

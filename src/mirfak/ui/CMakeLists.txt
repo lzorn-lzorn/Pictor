@@ -3,6 +3,7 @@ add_library(MirfakUI STATIC
     UI.cpp
     Immediate.cpp
     UIRenderer.cpp
+    RuFrame.cpp
 )
 add_library(mirfak::MirfakUI ALIAS MirfakUI)
 target_include_directories(MirfakUI PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)

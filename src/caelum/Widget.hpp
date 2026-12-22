@@ -18,9 +18,11 @@
 #include <caelum/Layout.hpp>
 #include <caelum/PaintContext.hpp>
 #include <caelum/Slot.hpp>
+#include <caelum/UiEventBinding.hpp>
 
 #include <caelum/StringId.hpp>
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -83,6 +85,28 @@ public:
     bool isAcceptEvents() const noexcept { return AcceptEvents; }
     void setFocusable(bool Value) noexcept;
     virtual bool isFocusable() const noexcept { return Focusable; }
+
+    // ---- JSON 事件处理器(补充方案 §2.3; 经 UiHandlerRegistry 反射调用) ----
+    // 绑定 "events" 对象声明的处理器 id; 路由层虚拟钩子未消费后调用.
+    void setWidgetHandler(EWidgetEvent Event, StringId HandlerId) noexcept
+    {
+        WidgetHandlers[static_cast<size_t>(Event)] = HandlerId;
+    }
+    [[nodiscard]] StringId widgetHandler(EWidgetEvent Event) const noexcept
+    {
+        return WidgetHandlers[static_cast<size_t>(Event)];
+    }
+
+    // ---- 悬停提示(补充方案 §2.3; 主题侧绘制) ----
+    void setTooltip(StringId Value) noexcept { TooltipText = Value; }
+    [[nodiscard]] StringId tooltip() const noexcept { return TooltipText; }
+
+    // ---- 光标覆盖(补充方案 §2.3; json "cursor" 字段) ----
+    void setCursorShapeOverride(ECursorShape Shape) noexcept { CursorOverride = Shape; }
+    [[nodiscard]] ECursorShape cursorShapeOverride() const noexcept
+    {
+        return CursorOverride.value_or(ECursorShape::Arrow);
+    }
 
     // ---- 透明度 / 渲染变换(仅影响渲染与命中, §2.1) ----
     void setOpacity(float Value);
@@ -165,7 +189,10 @@ public:
     virtual void onFocusLost() {}
     virtual ITextInputHandler* asTextInputHandler() noexcept { return nullptr; }
     virtual void describe(AccessibilityNode&) const {}
-    [[nodiscard]] virtual ECursorShape cursorShape() const noexcept { return ECursorShape::Arrow; }
+    [[nodiscard]] virtual ECursorShape cursorShape() const noexcept
+    {
+        return CursorOverride.value_or(ECursorShape::Arrow);
+    }
     [[nodiscard]] virtual bool paintsFocusRing() const noexcept { return false; }
 
     // 半开区间命中判定(父坐标系下的自身矩形; 面板子遍历的门槛, §5.2).
@@ -241,6 +268,9 @@ private:
     float Opacity{1.0f};
     RenderTransform RenderTransform{};
     StringId Id{};
+    StringId TooltipText{};
+    std::array<StringId, WidgetEventCount> WidgetHandlers{};
+    std::optional<ECursorShape> CursorOverride{};
     uint32_t measureVersion{0};   // 布局相关失效 +1 → 测量缓存作废(§3.1)
     mutable EInvalidationReason Invalidation{EInvalidationReason::All};
     mutable MeasureCacheEntry measureCache{};

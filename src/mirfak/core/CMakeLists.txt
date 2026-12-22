@@ -1,8 +1,11 @@
-# MirfakCore — 设备侧缓存集 / 上传 / 设置 / 渲染服务门面
+# MirfakCore — 设备侧缓存集 / 上传 / 设置 / 渲染服务门面 / 独立渲染线程(W4)
 add_library(MirfakCore STATIC
     UploadManager.cpp
     RenderBackend.cpp
     RenderService.cpp
+    RenderThread.cpp
+    FramePacket.hpp
+    RenderThread.hpp
 )
 add_library(mirfak::MirfakCore ALIAS MirfakCore)
 target_include_directories(MirfakCore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)

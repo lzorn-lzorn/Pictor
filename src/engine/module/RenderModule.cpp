@@ -6,8 +6,6 @@
 
 #include <engine/renderer/RendererSubsystem.hpp>
 
-#include <infra/rhi/RhiSystem.hpp>
-
 #include <mirfak/core/RenderService.hpp>
 
 #include <memory>
@@ -34,20 +32,21 @@ std::expected<void, infra::TaskError> RenderModule::tick(float DeltaSeconds) {
     }
     Subsystem->captureFrameInput(Input);
 
-    // UI 逻辑尺寸(窗口逻辑点)注入渲染服务: 投影按逻辑点, 视口/裁剪按像素,
-    // 高 DPI 下由 UIRenderer 按 像素/逻辑 比例换算.
-    {
-        render::WindowMetrics const Metrics = Subsystem->windowMetrics();
-        mirfak::RenderService::self().setUiLogicalSize(
-            static_cast<uint32_t>(Metrics.LogicalWidth),
-            static_cast<uint32_t>(Metrics.LogicalHeight));
-    }
-
-    // ② 窗口像素尺寸变化 -> 交换链重建(RhiThread 内执行)
+    // ② 窗口像素尺寸变化 -> 投递渲染线程(W4: 帧首消费并重建交换链,
+    //    重建在 RhiThread 内执行; 主线程不再直调 RhiSystem)。
     if (Input.HasResize) {
-        pictor::rhi::RhiSystem::self().onResize(Input.ResizeWidth, Input.ResizeHeight);
+        pictor::mirfak::RenderService::self().enqueueResize(Input.ResizeWidth, Input.ResizeHeight);
     }
     return {};
+}
+
+void RenderModule::onPreShutdown() noexcept {
+    // W4: 在子系统逆拓扑关闭之前停渲染线程(哨兵 → join)。关闭顺序约束:
+    // ui 子系统先于 renderer 关闭, 其纹理注销(UIRenderer::unregisterTexture)
+    // 会触碰渲染线程独占的 UI 渲染器 —— 必须先 join 渲染线程, 消除最后一帧
+    // 录制与纹理拆除的竞态。RendererSubsystem::onShutdown 的 stopRenderThread
+    // 幂等兜底, 此处提前执行即覆盖全程。
+    pictor::mirfak::RenderService::self().stopRenderThread();
 }
 
 } // namespace pictor

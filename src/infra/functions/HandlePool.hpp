@@ -35,6 +35,7 @@
 
 #include <infra/functions/Handle.hpp>
 
+#include <concepts>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -134,6 +135,23 @@ public:
     }
 
     [[nodiscard]] bool empty() const noexcept { return size() == 0; }
+
+    /** @brief 逐存活对象回调遍历(非 const; 回调可修改对象)。
+     *  @tparam Callback 接受 T& 的可调用对象
+     *  @note 遍历期间不得调用本池的 create/destroy/clear(结构变更会破坏
+     *        遍历前提); 池的线程契约不变(仅单所有者调用, 回调内容由调用方
+     *        自行保证线程安全)。
+     */
+    template <typename Callback>
+        requires std::invocable<Callback, T&>
+    void doForEachAlive(Callback&& CallbackValue)
+    {
+        for (Slot& SlotValue : Slots) {
+            if (SlotValue.Value.has_value()) {
+                CallbackValue(*SlotValue.Value);
+            }
+        }
+    }
 
 private:
     Storage Slots;

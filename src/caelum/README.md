@@ -22,6 +22,49 @@ Caelum 是项目使用的 UI 框架, 其依赖于 infra 中提供的 `GenericPla
 
 ## UI 描述文件
 
+窗口文件 = 一个 json = 一个窗口的完整描述, 顶层三字段:
+
+```json
+{ "version": 1, "schema": {...窗口元数据}, "root": {...控件树} }
+```
+
+* `version` 数值格式版本(缺省按 1, 未知告警降级);
+* `schema` 窗口描述(标题/几何/Z 序/焦点策略/音频配置/子窗口声明/事件
+  处理器 id), 字段表见 `impl/UiWindowLoader.cpp` 的 `UiWindowSchemaFields`,
+  枚举名字串(PascalCase)与事件名(snake_case `on_*`)必须与代码名称表一致
+  —— 反射按名字串建对象、调处理器;
+* `root` 复用 UiLoader 的控件树格式(类型名见 UiWidgetRegistry)。
+
+跨窗口信息(窗口注册表/路由表/快捷键/音频总线)集中在工作区清单文件,
+  顶层 `"kind": "manifest"` 与窗口文件区分(UiManifest)。
+
+## 多窗口 / 焦点 / 路由子系统(补充方案)
+
+* `UiWindow` / `UiWindowManager` — 窗口注册表(key 决议 §1.3)、生命周期
+  状态机(Created→Shown⇄Hidden/Minimized/Maximized→Closing→Closed)、
+  Z 序三元组 (Layer, ZOrder, CreateSeq)、子窗口/持有窗口级联、独占
+  最小化恢复、会话布局缓存;
+* `UiHandlerRegistry` — 窗口/控件/命令处理器按名字串注册与反射调用
+  (on_close 返回 false 阻止关闭; on_audio_focus_loss 返回 false 阻止默认
+  暂停); 控件级 `events` 由 Dispatcher 在虚拟钩子未消费后调用;
+* `UiApplication` — 门面: 跨窗口命中(窗口级 (Layer, ZOrder, CreateSeq)
+  命中测试)、全局激活仲裁(Always/Auto/Never + 同帧冲突顺序)、键盘路由
+  (活跃窗口 → 未消费按键 → 快捷键表)、内置命令(window.*/route.*/
+  media.*/focus.*/app.quit)、窗口拖动(moveable);
+* `UiRouter` — 路由表("/settings/:tab" 参数段 / "*rest" 通配)、最长前缀
+  优先、参数注入、历史栈 back/forward、深链 caelum://path?query;
+* `UiMediaRouter` — 音频总线树(音量级联, 仲裁域 = 总线):
+  Concurrent/Auto/DuckOthers/Exclusive 四策略 + priority 仲裁、全屏组
+  互斥、媒体键目标路由;
+* `UiWindowBus` — publish(topic) 广播 + send(key/group/tag/broadcast)
+  定向投递; 内置 topic window.opened/closed/focused/route.changed 等;
+* `UiShortcutManager` — "Ctrl+Shift+O" 键串解析, scope 优先级
+  Widget > Window > Workspace > Global, 同 scope 同键位注册即拒绝;
+* `UiManifest` — 清单解析(kind=manifest): workspace/startup_windows/
+  windows/routes/shortcuts/buses。
+
+测试: `tests/caelum`(CaelumTests, 25 用例, 需 -DPICTOR_BUILD_TESTS=ON)。
+
 ## UI控件属性注册
 
 ## 反射流程

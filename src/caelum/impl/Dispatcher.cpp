@@ -16,6 +16,7 @@
 #include <caelum/Dispatcher.hpp>
 
 #include <caelum/Error.hpp>
+#include <caelum/UiHandlerRegistry.hpp>
 
 #include <caelum/impl/DestroyQueue.hpp>
 
@@ -44,6 +45,8 @@ void FocusManager::requestFocus(Widget* W)
     {
         Focused->onFocusLost();   // 失焦复位按压态(与按钮状态机兼容, §5.4)
         Focused->setStateBits(EWidgetState::Focused, false);
+        // JSON 事件处理器(补充方案 §2.3; 焦点事件无位置语义, 局部点取原点).
+        invokeWidgetHandler(*Focused, EWidgetEvent::Blur, Point{});
     }
     Focused = W;
     if (W)
@@ -51,6 +54,7 @@ void FocusManager::requestFocus(Widget* W)
         // 评审 P3: 状态位先于回调, onFocusGained 内查询 isFocused() 得新值.
         W->setStateBits(EWidgetState::Focused, true);
         W->onFocusGained();
+        invokeWidgetHandler(*W, EWidgetEvent::Focus, Point{});
     }
 }
 
@@ -387,12 +391,14 @@ void Dispatcher::updateHover(Widget* NewTarget, UiPointerEvent const& SourceEven
         Widget* W = Old[I - 1];
         W->setStateBits(EWidgetState::Hovered, false);
         W->onPointerLeave(E, W->localizePoint({E.X, E.Y}));
+        invokeWidgetHandler(*W, EWidgetEvent::HoverLeave, W->localizePoint({E.X, E.Y}));
     }
     for (size_t I = Common; I < NewN; ++I)   // Enter 浅→深
     {
         Widget* W = New[I];
         W->setStateBits(EWidgetState::Hovered, true);
         W->onPointerEnter(E, W->localizePoint({E.X, E.Y}));
+        invokeWidgetHandler(*W, EWidgetEvent::HoverEnter, W->localizePoint({E.X, E.Y}));
     }
     Hover = NewTarget;
 }
@@ -506,7 +512,12 @@ void Dispatcher::processPointerEvent(UiPointerEvent Event)
             }
             Primary = {Target, Target, {Event.X, Event.Y}, false, Event.Button, Event.Sequence};
             updateHover(Target, Event);   // 悬停钉在 Target
-            dispatchPointer(Target, /*Bubble*/ true, Event, &Widget::onPointerDown);
+            if (!dispatchPointer(Target, /*Bubble*/ true, Event, &Widget::onPointerDown).Handled)
+            {
+                // JSON 处理器(补充方案 §2.3): 虚拟钩子未消费后调用.
+                invokeWidgetHandler(*Target, EWidgetEvent::Pressed,
+                                    Target->localizePoint({Event.X, Event.Y}));
+            }
             break;
         }
     case EPointerAction::Up:
@@ -517,11 +528,23 @@ void Dispatcher::processPointerEvent(UiPointerEvent Event)
             }
             Widget* Current = hitTest({Event.X, Event.Y});
             // 捕获者优先: 拖出控件也能复位按压态(§5.3).
-            dispatchPointer(Primary.Capture, /*Bubble*/ false, Event, &Widget::onPointerUp);
+            if (!dispatchPointer(Primary.Capture, /*Bubble*/ false, Event,
+                                 &Widget::onPointerUp).Handled)
+            {
+                invokeWidgetHandler(*Primary.Capture, EWidgetEvent::Up,
+                                    Primary.Capture->localizePoint({Event.X, Event.Y}));
+            }
             if (Current && Current == Primary.Source)
             {
                 // 按下释放同目标 → Clicked(参考语义).
-                dispatchPointer(Current, /*Bubble*/ true, Event, &Widget::onPointerClicked);
+                if (!dispatchPointer(Current, /*Bubble*/ true, Event,
+                                     &Widget::onPointerClicked).Handled)
+                {
+                    EWidgetEvent const ClickEvent =
+                        Event.Clicks >= 2 ? EWidgetEvent::DoubleClick : EWidgetEvent::Click;
+                    invokeWidgetHandler(*Current, ClickEvent,
+                                        Current->localizePoint({Event.X, Event.Y}));
+                }
             }
             clearPress();
             // 回调可能重建/移除控件(点击关闭对话框): 重新命中后再重建悬停,

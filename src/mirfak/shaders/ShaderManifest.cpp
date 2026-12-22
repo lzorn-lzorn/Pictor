@@ -2,16 +2,23 @@
 // ShaderManifest.cpp — 内建着色器清单注册表与查找
 // ============================================================================
 //
-// 清单数据在此手写, 与 shaders/hlsl/ 下的 HLSL 源严格一致:
-//   * Params           —— uniform 参数表(名字 → 类型/偏移/大小/set/binding/阶段)
-//   * LayoutEntries    —— 绑定布局条目(直接映射 rhi::BindGroupLayoutEntry)
-//   * PushConstantSize —— push constant 字节数(与 render::SceneObjectPush /
-//                         ui::UiPushConstants 对齐)
+// 清单数据不再手写: 由构建期工具 ShaderReflect 从 HLSL 经 DXC 编译出的
+// SPIR-V 反射生成(ShaderManifest.generated.inc, 接线见 cmake/MirfakShaders.cmake),
+// 消除清单与 HLSL 源的人工同步漂移。本文件只保留:
+//   * 生成清单的包含点与注册表(键 = 内建着色器名);
+//   * findParam / findBuiltinManifest 查找实现。
 //
-// 契约缺口说明: rhi::BindGroupLayoutEntry 无 Set 字段(头文件已冻结),
-// 因此 LayoutEntries 只登记 set0 —— 材质系统(v1)只管理 set0 的实例 UBO;
-// ui_rect 的 set1 合成图像采样器由 UI Pass 直接绑定(见 Material.hpp v1 范围),
-// 故不在本清单的 LayoutEntries 中出现, 仅在注释中记录对应关系。
+// 生成规则(见 ShaderReflect.cpp 文件头):
+//   * Params           —— 全部 UBO 成员(名字/类型/偏移/大小/set/binding);
+//                        可见阶段 = 成员被使用的阶段, 无使用则回退声明阶段;
+//   * LayoutEntries    —— 仅 set0 绑定(rhi::BindGroupLayoutEntry 无 Set 字段,
+//                        头文件已冻结); set≠0 由所属 Pass 直接绑定(生成文件
+//                        注释记录, 如 ui_rect 的 set1 合成图像采样器);
+//   * PushConstantSize —— push constant 结构大小(与 render::SceneObjectPush /
+//                        ui::UiPushConstants 对齐, 由反射保证一致)。
+//
+// 契约缺口说明: 材质系统(v1)只管理 set0 的实例 UBO; ui_rect 的 set1 采样器
+// 由 UI Pass 按 UIShaderLayout 契约直接绑定, 故不在 LayoutEntries 中出现。
 
 #include <mirfak/shaders/ShaderManifest.hpp>
 
@@ -19,61 +26,18 @@ namespace pictor::mirfak::shaders {
 
 namespace {
 
-// ---- 阶段可见性简写 ----
-constexpr rhi::EShaderStage VertexStage = rhi::EShaderStage(rhi::EShaderStage_t::Vertex);
-constexpr rhi::EShaderStage PixelStage  = rhi::EShaderStage(rhi::EShaderStage_t::Pixel);
-constexpr rhi::EShaderStage VertexPixel = VertexStage | rhi::EShaderStage_t::Pixel;
-
-// ---- scene_unlit ----
-// HLSL: ConstantBuffer<SceneFrame> @ set0/binding0(vert + frag);
-//       push_constant SceneObject{ float4x4 Model; float4 BaseColor; } = 80 字节(Vertex)。
-// 参数偏移与 SceneFrame 的 std140 布局一致:
-//   ViewProj(64) + CameraPos(16) + LightDir(16) + LightColor(16) + Ambient(16) = 128。
-ShaderManifest MakeSceneUnlitManifest()
-{
-    ShaderManifest M;
-    M.Params = {
-        { "ViewProj",   EParamType::Mat4, 0,   64, 0, 0, VertexStage },
-        { "CameraPos",  EParamType::Vec4, 64,  16, 0, 0, VertexPixel },
-        { "LightDir",   EParamType::Vec4, 80,  16, 0, 0, PixelStage  },
-        { "LightColor", EParamType::Vec4, 96,  16, 0, 0, PixelStage  },
-        { "Ambient",    EParamType::Vec4, 112, 16, 0, 0, PixelStage  },
-    };
-    // set0/binding0: 帧级 UBO(Vertex | Pixel 可见)
-    M.LayoutEntries = { { 0, rhi::EDescriptorType::UniformBuffer, 1, VertexPixel } };
-    M.PushConstantSize   = 80;          // 对齐 render::SceneObjectPush
-    M.PushConstantStages = VertexStage;
-    return M;
-}
-
-// ---- ui_rect ----
-// HLSL: ConstantBuffer<UIViewport> @ set0/binding0(vert);
-//       [[vk::combinedImageSampler]] @ set1/binding0(frag, 由 UI Pass 直接绑定);
-//       push_constant UiPush{ float4 Params; float4 Rect; } = 32 字节(Pixel)。
-ShaderManifest MakeUIRectManifest()
-{
-    ShaderManifest M;
-    M.Params = {
-        { "Projection", EParamType::Mat4, 0, 64, 0, 0, VertexStage },
-    };
-    // set0/binding0: UI 视口 UBO(Vertex 可见)。
-    // set1/binding0 的合成图像采样器因 rhi::BindGroupLayoutEntry 无 Set 字段而不在此登记,
-    // 由 UI Pass 按 UIShaderLayout 契约直接绑定。
-    M.LayoutEntries = { { 0, rhi::EDescriptorType::UniformBuffer, 1, VertexStage } };
-    M.PushConstantSize   = 32;          // 对齐 ui::UiPushConstants
-    M.PushConstantStages = PixelStage;
-    return M;
-}
-
-// ---- blit ----
-// HLSL: blit.frag 使用 [[vk::combinedImageSampler]] @ set0/binding0(采样源纹理);
-//       与 fullscreen.vert(无绑定、无 push constant)配对。无 uniform 参数、无 push。
-ShaderManifest MakeBlitManifest()
-{
-    ShaderManifest M;                   // Params 为空; PushConstantSize = 0
-    M.LayoutEntries = { { 0, rhi::EDescriptorType::CombinedImageSampler, 1, PixelStage } };
-    return M;
-}
+// ---------------------------------------------------------------------------
+// 本段已由 ShaderReflect 生成维护, 手工修改会被覆盖!
+// 提供 GeneratedSceneUnlitManifest() / GeneratedUiRectManifest() /
+// GeneratedBlitManifest() / GeneratedSceneDepthManifest() /
+// GeneratedBloomBrightManifest() / GeneratedBloomBlurManifest() /
+// GeneratedBloomCompositeManifest() / GeneratedCullManifest() /
+// GeneratedClusterManifest() / GeneratedSceneLineManifest() 十条清单(内容 =
+// HLSL 源经 DXC 编译出的 SPIR-V 的反射结果, 每条函数头注释含入口点/绑定/
+// 接口/push constant 汇总)。
+// 需要调整清单请修改 shaders/hlsl/ 源或 ShaderReflect 生成规则。
+// ---------------------------------------------------------------------------
+#include "ShaderManifest.generated.inc"
 
 } // namespace
 
@@ -96,9 +60,16 @@ ShaderManifest const* findBuiltinManifest(std::string_view Name)
         ShaderManifest   Manifest;
     };
     static Entry const Entries[] = {
-        { SceneUnlitShader, MakeSceneUnlitManifest() },
-        { UIRectShader,     MakeUIRectManifest() },
-        { BlitShader,       MakeBlitManifest() },
+        { SceneUnlitShader,     GeneratedSceneUnlitManifest() },
+        { SceneLineShader,      GeneratedSceneLineManifest() },
+        { UIRectShader,         GeneratedUiRectManifest() },
+        { BlitShader,           GeneratedBlitManifest() },
+        { SceneDepthShader,     GeneratedSceneDepthManifest() },
+        { BloomBrightShader,    GeneratedBloomBrightManifest() },
+        { BloomBlurShader,      GeneratedBloomBlurManifest() },
+        { BloomCompositeShader, GeneratedBloomCompositeManifest() },
+        { CullShader,           GeneratedCullManifest() },
+        { ClusterShader,        GeneratedClusterManifest() },
     };
     for (Entry const& E : Entries) {
         if (E.Name == Name) {

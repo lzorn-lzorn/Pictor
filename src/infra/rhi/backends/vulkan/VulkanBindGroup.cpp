@@ -113,6 +113,11 @@ std::shared_ptr<RBindGroup> createVulkanBindGroup(VulkanDevice &Device, const Bi
     std::vector<vk::WriteDescriptorSet> Writes;
     std::vector<vk::DescriptorImageInfo> ImageInfos;
     std::vector<vk::DescriptorBufferInfo> BufferInfos;
+    // vulkan.hpp 的 setBufferInfo/setImageInfo 只存元素指针(不内联拷贝):
+    // 预先 reserve 防止 push_back 扩容后先前 Write 的 pBufferInfo/pImageInfo
+    // 悬空(同类别 ≥2 个条目的绑定组会触发; B1 场景 set0 = 2×UBO + 1×CIS)。
+    ImageInfos.reserve(Desc.Entries.size());
+    BufferInfos.reserve(Desc.Entries.size());
     std::vector<vk::raii::BufferView> TexelBufferViews;
     std::vector<std::shared_ptr<RBuffer>> KeepAliveBuffers;
     std::vector<std::shared_ptr<RImageView>> KeepAliveViews;

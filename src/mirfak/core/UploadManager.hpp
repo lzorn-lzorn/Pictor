@@ -10,6 +10,9 @@
 //
 // 线程契约: stage() 与 copy* 必须同线程(录制线程), beginFrame 亦同。
 // 内存不足时自动扩容(旧缓冲以 deferRelease 语义交还设备)。
+//
+// 设备绑定: 构造时经 Device 引用注入, 与设备同生命周期(不存在"未绑定"
+// 状态; 旧 bindDevice 契约缺口已闭合)。
 
 #include <infra/rhi/Rhi.hpp>
 
@@ -31,14 +34,11 @@ public:
         uint64_t Size{0};
     };
 
-    explicit UploadManager(uint32_t FrameSlots);
+    explicit UploadManager(rhi::RDevice& Device, uint32_t FrameSlots = 2);
     ~UploadManager();
 
     UploadManager(UploadManager const&) = delete;
     UploadManager& operator=(UploadManager const&) = delete;
-
-    /** @brief 绑定设备(构造后必须调用一次; 未绑定时 stage 安全 no-op)。 */
-    void bindDevice(rhi::RDevice& Device) noexcept { BoundDevice = &Device; }
 
     /** @brief 帧初重置槽位游标(槽位 fence 已退休, 可安全覆写)。 */
     void beginFrame(uint32_t SlotIndex);
@@ -76,7 +76,7 @@ private:
 
     void ensureCapacity(Slot& In, uint64_t Required) noexcept;
 
-    rhi::RDevice* BoundDevice{nullptr};   // bindDevice 登记; 单录制线程无锁
+    rhi::RDevice& Device;                 // 构造绑定; 与设备同生命周期(单录制线程无锁)
     uint32_t ActiveSlot{0};               // beginFrame 写入, stage 读取
     uint32_t FrameSlots{2};
     std::vector<Slot> Slots;

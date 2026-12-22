@@ -101,6 +101,16 @@ public:
 
     [[nodiscard]] vk::raii::Queue &queue() noexcept { return Handle; }
 
+    // 独占队列窗口(defrag 等内部一次性提交): 全程持 Mutex, 回调获得原始队列
+    // 引用 —— 与 submit() 串行化, 防止"拷贝完成 → 缓冲重绑"窗口内提交线程
+    // 插入新的 vkQueueSubmit(其命令可能引用正被重绑的缓冲). 回调内等待 GPU
+    // 时其他提交仅阻塞在本锁上; 队列侧从不在持锁状态下获取其他锁, 无死锁.
+    template <typename Fn>
+    void withExclusiveQueue(Fn &&Callback) {
+        std::lock_guard Lock(Mutex);
+        Callback(Handle);
+    }
+
 private:
     struct PendingSubmission {
         vk::raii::Fence InternalFence{nullptr};          // 无外部 fence 时自建

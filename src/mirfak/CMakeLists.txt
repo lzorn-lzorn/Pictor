@@ -17,6 +17,13 @@ add_subdirectory(scene)
 add_subdirectory(render)
 add_subdirectory(ui)
 add_subdirectory(offline)
+add_subdirectory(tools)
+
+# W2/W3 纯 CPU 单测(命令流/槽位表/BVH/剔除): 仅在 PICTOR_BUILD_TESTS 下加入,
+# 目标 MirfakTests(EXCLUDE_FROM_ALL, 不进入默认构建)。
+if(PICTOR_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()
 
 add_library(Mirfak INTERFACE)
 add_library(mirfak::Mirfak ALIAS Mirfak)

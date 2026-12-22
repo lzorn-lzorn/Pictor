@@ -38,6 +38,17 @@ add_library(Caelum STATIC
     impl/FlexibleBox.cpp
     impl/Button.cpp
     impl/Panel.cpp
+    # 多窗口 / 焦点 / 路由(补充方案)
+    impl/UiWindow.cpp
+    impl/UiWindowLoader.cpp
+    impl/UiWindowManager.cpp
+    impl/UiHandlerRegistry.cpp
+    impl/UiRouter.cpp
+    impl/UiMediaRouter.cpp
+    impl/UiWindowBus.cpp
+    impl/UiShortcut.cpp
+    impl/UiManifest.cpp
+    impl/UiApplication.cpp
 )
 
 # 对外头以 <caelum/...> 前缀包含: 对外 include 根为本目录的上一级.

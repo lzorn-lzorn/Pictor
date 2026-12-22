@@ -245,16 +245,7 @@ VulkanBuffer::VulkanBuffer(VulkanDevice *InDevice, const BufferDescriptor &InDes
     NativeHandle = toVoidHandle(static_cast<VkBuffer>(*Handle));
 }
 
-VulkanBuffer::~VulkanBuffer() {
-    releasePlaced();
-}
-
-void VulkanBuffer::releasePlaced() noexcept {
-    if (PlacedHeap) {
-        PlacedHeap->releaseSuballocation(PlacedOffset, PlacedSize);
-        PlacedHeap.reset();
-    }
-}
+VulkanBuffer::~VulkanBuffer() = default;
 
 void *VulkanBuffer::map(DeviceSizeType Offset, DeviceSizeType Size) {
     if (Memory) {
@@ -307,6 +298,9 @@ std::shared_ptr<RBuffer> VulkanDevice::createBuffer(const BufferDescriptor &Desc
     auto Memory = MemoryAllocator->allocate(TypeIndex, Reqs.size, Reqs.alignment, Properties,
                                             Limits.NonCoherentAtomSize, false);
     Buffer.bindMemory(Memory->vkMemory(), Memory->offset());
+    // defrag 登记(仅 createBuffer 子分配路径; placed 缓冲不经分配器, 无本对象):
+    // 记录 VkBuffer 句柄/用途位/实际大小, 供 defrag 搬移时拷贝与重绑判定.
+    Memory->attachBuffer(*Buffer, Usage, Desc.Size);
     return std::make_shared<VulkanBuffer>(this, Desc, std::move(Buffer), std::move(Memory));
 }
 
@@ -413,16 +407,7 @@ std::shared_ptr<VulkanImage> VulkanImage::wrapExternal(VulkanDevice *Device, con
     return Result;
 }
 
-VulkanImage::~VulkanImage() {
-    releasePlaced();
-}
-
-void VulkanImage::releasePlaced() noexcept {
-    if (PlacedHeap) {
-        PlacedHeap->releaseSuballocation(PlacedOffset, PlacedSize);
-        PlacedHeap.reset();
-    }
-}
+VulkanImage::~VulkanImage() = default;
 
 void VulkanImage::bindPlacedMemory(const std::shared_ptr<RTransientHeap> &Heap, DeviceSizeType Offset) {
     if (isMemoryBound()) {
@@ -665,6 +650,13 @@ void VulkanDevice::waitIdle() {
             Queue->poll();
         }
     }
+    // 末尾触发一次 defrag(内部含廉价快速路径, 碎片量不足直接返回). 此时
+    // GPU 已空闲、延迟释放已结清、空页已回收, 满足 defrag 前置条件; 其独占
+    // 队列提交/等待位于既有释放逻辑之后, 不影响它们. shutdown 路径同样经
+    // 此处触发: 彼时设备仍有效(Device.reset() 在 waitIdle 返回之后), 且
+    // RhiSystem::shutdown 已先停提交线程, 无并发队列提交; 整理出的内存页
+    // 随后随设备正常析构.
+    (void)MemoryAllocator->defragment();
 }
 
 // ===========================================================================

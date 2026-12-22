@@ -1,16 +1,22 @@
 #pragma once
 // ============================================================================
-// SceneRenderGraph.hpp — 帧图编排(几何 + 调试 + UI → backbuffer)
+// SceneRenderGraph.hpp — 帧图编排(Pass 注册表 + 场景级共享资源 → backbuffer)
 // ============================================================================
 //
-// 把一帧拆成 RDG Pass:
-//   GeometryPass  场景网格(scene_unlit, 深度附件) + 调试线(LineList)
-//   UiPass        UI 绘制列表(ui_rect, 无深度, alpha 混合)
+// 把一帧拆成 RDG Pass(注册表见 IScenePass.hpp, 注册序):
+//   ShadowPass    1 级联方向光阴影(scene_depth, D16)
+//   GeometryPass  场景网格(scene_unlit, SceneColor RGBA16F + Depth D32)
+//   DebugLinesPass 调试线(LineList, 同 SceneColor/Depth Load=Load)
+//   AtmospherePass/ParticlePass  渲染实现挂点 stub(注册但不产出 Pass)
+//   BloomPass    bright → 9-tap H/V 模糊(半分辨率 ping-pong)→ composite
+//   UiPass       UI 绘制列表(ui_rect, backbuffer, alpha 混合)
 // backbuffer 为外部导入(实时 = 交换链图像; 离线 = 离屏纹理), Present 屏障
 // 由调用方(RenderService / OfflineSession)在 execute 之后自行插入。
 //
-// Pass 注册表(IScenePass)为阴影/大气/粒子/后处理等后续里程碑预留挂点;
-// v1 内置几何 + UI 两条, 光照走 scene_unlit 的帧级 UBO(单主光近似)。
+// 场景级共享 UBO: set0 = { 帧常量 256B, 灯光数组 7184B, 阴影组合采样器 }
+// (布局契约见 SceneShaderLayout.hpp), 每对象 push 80B 不变。
+// composite 输出到 backbuffer(场景色 RGBA16F → backbuffer, ClearBackbuffer
+// 时 Load=Clear); UI Pass 仍在 backbuffer(多列表经 Backend->ui().prepare)。
 
 #include <infra/rhi/Rhi.hpp>
 
@@ -29,7 +35,7 @@ class RenderScene;
 class DebugDrawList;
 }
 
-namespace ui { struct UIDrawList; }
+namespace ui { struct UISubmission; }
 
 namespace render {
 
@@ -59,14 +65,15 @@ public:
     void setSettings(RenderSettings const& Settings) noexcept;
 
     /**
-     * @brief 向 RDG 声明整帧 Pass(几何 + 调试 + UI)。
-     * @param Ui 可选 UI 绘制列表(空则跳过 UI Pass)
-     * @param ReuseUiBuffers 保留模式提示(Changed=false 时复用缓冲)
+     * @brief 向 RDG 声明整帧 Pass(阴影 + 几何 + 调试 + 后处理 + UI)。
+     * @param Ui 可选 UI 提交(nullptr 或全空列表 = 跳过 UI Pass); 多列表经
+     *            Backend->ui().prepare(span) 合并, ReuseUiBuffers =
+     *            所有列表 !Changed(内部判定)。
      */
     void build(rdg::RDG& Graph, FrameView const& View,
                scene::RenderScene const& Scene,
                scene::DebugDrawList const* DebugLines,
-               ui::UIDrawList const* UiDrawList, bool ReuseUiBuffers);
+               ui::UISubmission const* UiSubmission);
 
     /** @brief 设备失效: 清空管线缓存(着色器/网格/材质经 RenderBackend)。 */
     void invalidateDeviceResources() noexcept;

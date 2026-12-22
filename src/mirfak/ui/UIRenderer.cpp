@@ -2,8 +2,21 @@
 // ============================================================================
 //
 // 两条模式路径的唯一 GPU 下沉点:
-//   prepare(List, ReuseBuffers) —— 上传顶点/索引(保留模式且未变则跳过);
-//   record(CommandList, W, H, LW, LH)   —— 在 UI Pass 渲染作用域内录制。
+//   prepare(List(s), ReuseBuffers) —— 上传顶点/索引(保留模式且未变则跳过);
+//   record(CommandList, W, H, LW, LH, Format) —— 在 UI Pass 渲染作用域内录制。
+//
+// 多列表: prepare(std::span<UIDrawList const>) 把一帧内多张绘制列表按序紧密
+//   拼接进同一 VB/IB(容量按总尺寸倍增), 每条 UIDrawCommand 的 FirstVertex/
+//   FirstIndex 加上该列表在合并中的基偏移; record 依次录制合并后的全部命令。
+//   单列表 prepare 为 span 长度 1 的兼容重载, 委托多列表版本。
+//
+// 渲染目标格式: record() 的 BackbufferFormat 参数(SceneRenderGraph 以
+//   View.BackbufferFormat 传入真实目标格式)即管线签名格式 —— 实时 = 交换链
+//   BGRA8_sRGB, 离线 = OfflineSession 设置格式(RGBA8_UNorm / RGBA32_Float)。
+//   管线在 ensurePipeline 按格式缓存, 无任何硬编码格式假设。色彩语义与
+//   scene 路径保持一致: 着色器输出线性值, BGRA8_sRGB 目标由硬件在写入时
+//   编码为 sRGB, UNorm 目标原样量化存储 —— UI 自身不做颜色空间转换,
+//   离线与实时共享同一份 ui_rect 着色器(混合在线性空间进行, 两目标一致)。
 //
 // 资源策略(全部懒建, 首次 record 时完成):
 //   白图    1x1 RGBA8 + CPUToGPU staging, 一次性屏障拷贝(Undefined→CopyDst
@@ -14,11 +27,6 @@
 //   Set0   视口 UBO(64B 正交投影, CPUToGPU 持久映射);
 //   Set1   白图合成采样器;
 //   push    32B 每命令参数(圆角/纹理开关/矩形)。
-//
-// 已知接口缺口(契约冻结, 无法改头文件):
-//   record() 的 BackbufferFormat 参数即管线签名格式(默认 BGRA8_sRGB, 由
-//   SceneRenderGraph 传入当前渲染目标格式; 离线 RGBA8_UNorm
-//   目标当前会因签名不匹配而失效, 集成时需主代理定夺)。
 
 #include <mirfak/ui/UIRenderer.hpp>
 
@@ -73,6 +81,11 @@ struct UIRenderer::Impl
     std::vector<Rect> CommandRects; // 命令矩形(由顶点区间推导, 供 push constants)
     size_t VertexCount{0}, IndexCount{0};
 
+    // ---- 上一帧各列表顶点/索引数(多列表复用校验: 列表组成与逐列表尺寸
+    //      序列必须与上一帧一致才能复用, 防止列表增删/重排后误用旧缓冲) ----
+    std::vector<size_t> UploadedListVertexCounts;
+    std::vector<size_t> UploadedListIndexCounts;
+
     // ---- 注册纹理(槽位 1..N; 0 = 白图) ----
     std::vector<RegisteredTexture> Textures;
     uint32_t BoundTextureSlot{0};   // record() 内当前绑定的 Set1 槽位
@@ -93,8 +106,11 @@ struct UIRenderer::Impl
     // ---- 管线缓存(按渲染目标格式; key = static_cast<uint32_t>(格式)) ----
     std::unordered_map<uint32_t, std::shared_ptr<rhi::RPipeline>> Pipelines;
 
-    // 目标格式(见文件头接口缺口说明): 默认引擎交换链格式
-    rhi::EFormat TargetFormat{rhi::EFormat::BGRA8_sRGB};
+    // 目标格式: 由 record() 每帧以真实渲染目标格式写入(实时 = 交换链
+    // BGRA8_sRGB, 离线 = OfflineSession 设置格式如 RGBA8_UNorm);
+    // 未写入前为 Undefined —— ensurePipeline 拒绝以 Undefined 建管线,
+    // 不留任何硬编码格式兜底。
+    rhi::EFormat TargetFormat{rhi::EFormat::Undefined};
 
     explicit Impl(rhi::RDevice& InDevice) : Device(&InDevice) {}
 
@@ -120,22 +136,62 @@ UIRenderer::~UIRenderer()
     Device = nullptr;
 }
 
-bool UIRenderer::prepare(UIDrawList const& List, bool ReuseBuffers)
+bool UIRenderer::prepare(std::span<UIDrawList const> Lists, bool ReuseBuffers)
 {
-    if (List.Commands.empty()) {
+    // ---- 1) 预扫描: 总尺寸与活跃列表数(空命令列表不参与合并) ----
+    uint64_t TotalVertices = 0;
+    uint64_t TotalIndices  = 0;
+    size_t   ActiveCount   = 0;
+    for (UIDrawList const& List : Lists) {
+        if (List.Commands.empty()) {
+            continue;   // 无命令的列表不贡献顶点/索引, 直接跳过
+        }
+        ++ActiveCount;
+        TotalVertices += List.Vertices.size();
+        TotalIndices  += List.Indices.size();
+    }
+    if (ActiveCount == 0) {
         return false;
     }
     Impl->ensureWhiteTexture();   // 一次性白图上传(渲染通道外, 见实现注释)
 
-    // 复用条件: 保留模式提示 + 内容未变 + 缓冲里恰是本列表数据 + 容量足够
-    bool const Reuse = ReuseBuffers && !List.Changed
-        && List.Vertices.size() == Impl->VertexCount
-        && List.Indices.size() == Impl->IndexCount
-        && uint64_t(List.Vertices.size()) * sizeof(UIVertex) <= Impl->VBCapacity
-        && uint64_t(List.Indices.size()) * sizeof(uint32_t) <= Impl->IBCapacity;
+    // ---- 2) 复用判定(保留模式): ReuseBuffers && 全部列表未变更 && 列表组成
+    //        与逐列表尺寸序列同上一帧 && 容量足够。组成检查严格于"总尺寸
+    //        相符"(列表增删/重排但总量相同也重建), 确保复用永不错位。----
+    bool Reuse = ReuseBuffers;
+    if (Reuse) {
+        for (UIDrawList const& List : Lists) {
+            if (List.Changed) {
+                Reuse = false;
+                break;
+            }
+        }
+    }
+    if (Reuse && ActiveCount != Impl->UploadedListVertexCounts.size()) {
+        Reuse = false;
+    }
+    if (Reuse) {
+        size_t Slot = 0;
+        for (UIDrawList const& List : Lists) {
+            if (List.Commands.empty()) {
+                continue;
+            }
+            if (List.Vertices.size() != Impl->UploadedListVertexCounts[Slot]
+                || List.Indices.size() != Impl->UploadedListIndexCounts[Slot]) {
+                Reuse = false;
+                break;
+            }
+            ++Slot;
+        }
+    }
+    uint64_t const VNeed = TotalVertices * sizeof(UIVertex);
+    uint64_t const INeed = TotalIndices * sizeof(uint32_t);
+    if (Reuse && (VNeed > Impl->VBCapacity || INeed > Impl->IBCapacity)) {
+        Reuse = false;
+    }
 
     if (!Reuse) {
-        uint64_t const VNeed = uint64_t(List.Vertices.size()) * sizeof(UIVertex);
+        // ---- 3) 容量按总尺寸倍增(旧缓冲直接 reset 交还设备) ----
         if (Impl->VBCapacity < VNeed) {
             uint64_t const NewCap = std::max(Impl->VBCapacity * 2, VNeed);
             rhi::BufferDescriptor Desc;
@@ -144,13 +200,12 @@ bool UIRenderer::prepare(UIDrawList const& List, bool ReuseBuffers)
             Desc.MemoryUsage        = rhi::EMemoryUsage::CPUToGPU;
             Desc.PersistentlyMapped = true;
             Desc.DebugName          = "UI_VertexBuffer";
-            Impl->VB = Impl->Device->createBuffer(Desc); // 旧缓冲直接 reset 交还设备
+            Impl->VB = Impl->Device->createBuffer(Desc);
             if (!Impl->VB) {
                 return false;
             }
             Impl->VBCapacity = NewCap;
         }
-        uint64_t const INeed = uint64_t(List.Indices.size()) * sizeof(uint32_t);
         if (Impl->IBCapacity < INeed) {
             uint64_t const NewCap = std::max(Impl->IBCapacity * 2, INeed);
             rhi::BufferDescriptor Desc;
@@ -165,50 +220,110 @@ bool UIRenderer::prepare(UIDrawList const& List, bool ReuseBuffers)
             }
             Impl->IBCapacity = NewCap;
         }
-        // 上传顶点
-        if (!List.Vertices.empty()) {
+
+        // ---- 4) 上传: 各列表按序紧密拼接进共享 VB/IB(单次映射) ----
+        if (VNeed > 0) {
             void* Mapped = Impl->VB->map();
             if (!Mapped) {
                 return false;
             }
-            std::memcpy(Mapped, List.Vertices.data(), VNeed);
+            uint64_t VertexOffset = 0;
+            for (UIDrawList const& List : Lists) {
+                if (List.Commands.empty() || List.Vertices.empty()) {
+                    continue;
+                }
+                uint64_t const Bytes = uint64_t(List.Vertices.size()) * sizeof(UIVertex);
+                std::memcpy(static_cast<std::byte*>(Mapped) + VertexOffset, List.Vertices.data(), Bytes);
+                VertexOffset += Bytes;
+            }
             Impl->VB->unmap();
         }
-        // 上传索引
-        if (!List.Indices.empty()) {
+        if (INeed > 0) {
             void* Mapped = Impl->IB->map();
             if (!Mapped) {
                 return false;
             }
-            std::memcpy(Mapped, List.Indices.data(), INeed);
+            uint64_t IndexOffset = 0;
+            for (UIDrawList const& List : Lists) {
+                if (List.Commands.empty() || List.Indices.empty()) {
+                    continue;
+                }
+                uint64_t const Bytes = uint64_t(List.Indices.size()) * sizeof(uint32_t);
+                std::memcpy(static_cast<std::byte*>(Mapped) + IndexOffset, List.Indices.data(), Bytes);
+                IndexOffset += Bytes;
+            }
             Impl->IB->unmap();
         }
     }
 
-    // 命令元数据(轻量拷贝; 保留模式下也同步, record 依赖)
-    Impl->Commands = List.Commands;
+    // ---- 5) 命令元数据合并(复用与重建路径都执行, record 依赖): 每条命令
+    //        加本列表基偏移; 命令矩形用偏移前的源区间从源列表顶点推导 ----
+    Impl->Commands.clear();
     Impl->CommandRects.clear();
-    Impl->CommandRects.reserve(List.Commands.size());
-    for (UIDrawCommand const& CommandList : List.Commands) {
-        Rect CommandBounds{0.0f, 0.0f, 0.0f, 0.0f};
-        if (CommandList.VertexCount > 0
-            && uint64_t(CommandList.FirstVertex) + CommandList.VertexCount <= List.Vertices.size()) {
-            UIVertex const& First = List.Vertices[CommandList.FirstVertex];
-            float MinX = First.X, MinY = First.Y, MaxX = First.X, MaxY = First.Y;
-            for (uint32_t I = 1; I < CommandList.VertexCount; ++I) {
-                UIVertex const& V = List.Vertices[CommandList.FirstVertex + I];
-                MinX = std::min(MinX, V.X);
-                MinY = std::min(MinY, V.Y);
-                MaxX = std::max(MaxX, V.X);
-                MaxY = std::max(MaxY, V.Y);
-            }
-            CommandBounds = Rect{MinX, MinY, std::max(0.0f, MaxX - MinX), std::max(0.0f, MaxY - MinY)};
+    size_t CommandTotal = 0;
+    for (UIDrawList const& List : Lists) {
+        if (!List.Commands.empty()) {
+            CommandTotal += List.Commands.size();
         }
-        Impl->CommandRects.push_back(CommandBounds);
     }
-    Impl->VertexCount = List.Vertices.size();
-    Impl->IndexCount  = List.Indices.size();
+    Impl->Commands.reserve(CommandTotal);
+    Impl->CommandRects.reserve(CommandTotal);
+
+    uint32_t VertexBase = 0;   // 本列表在合并 VB 中的顶点基偏移
+    uint32_t IndexBase  = 0;   // 本列表在合并 IB 中的索引基偏移
+    for (UIDrawList const& List : Lists) {
+        if (List.Commands.empty()) {
+            continue;
+        }
+        for (UIDrawCommand const& Command : List.Commands) {
+            UIDrawCommand Merged = Command;
+            Merged.FirstVertex += VertexBase;
+            Merged.FirstIndex  += IndexBase;
+            Impl->Commands.push_back(Merged);
+
+            Rect CommandBounds{0.0f, 0.0f, 0.0f, 0.0f};
+            if (Command.VertexCount > 0
+                && uint64_t(Command.FirstVertex) + Command.VertexCount <= List.Vertices.size()) {
+                UIVertex const& First = List.Vertices[Command.FirstVertex];
+                float MinX = First.X, MinY = First.Y, MaxX = First.X, MaxY = First.Y;
+                for (uint32_t I = 1; I < Command.VertexCount; ++I) {
+                    UIVertex const& V = List.Vertices[Command.FirstVertex + I];
+                    MinX = std::min(MinX, V.X);
+                    MinY = std::min(MinY, V.Y);
+                    MaxX = std::max(MaxX, V.X);
+                    MaxY = std::max(MaxY, V.Y);
+                }
+                CommandBounds = Rect{MinX, MinY, std::max(0.0f, MaxX - MinX), std::max(0.0f, MaxY - MinY)};
+            }
+            Impl->CommandRects.push_back(CommandBounds);
+        }
+        VertexBase += static_cast<uint32_t>(List.Vertices.size());
+        IndexBase  += static_cast<uint32_t>(List.Indices.size());
+    }
+
+    // ---- 6) 帧末状态: 总计数 + 逐列表尺寸序列(供下帧复用校验) ----
+    // 注: Changed 标志只读不写 —— record 后由调用方负责清 Changed(现有约定)。
+    Impl->VertexCount = TotalVertices;
+    Impl->IndexCount  = TotalIndices;
+    Impl->UploadedListVertexCounts.clear();
+    Impl->UploadedListIndexCounts.clear();
+    Impl->UploadedListVertexCounts.reserve(ActiveCount);
+    Impl->UploadedListIndexCounts.reserve(ActiveCount);
+    for (UIDrawList const& List : Lists) {
+        if (List.Commands.empty()) {
+            continue;
+        }
+        Impl->UploadedListVertexCounts.push_back(List.Vertices.size());
+        Impl->UploadedListIndexCounts.push_back(List.Indices.size());
+    }
     return true;
+}
+
+bool UIRenderer::prepare(UIDrawList const& List, bool ReuseBuffers)
+{
+    // 单列表兼容重载: 委托多列表版本(span 长度 1), 行为与旧 API 完全一致。
+    std::span<UIDrawList const> const Lists{&List, 1};
+    return prepare(Lists, ReuseBuffers);
 }
 
 void UIRenderer::record(rhi::RCommandList& CommandList, uint32_t Width, uint32_t Height,
@@ -217,7 +332,7 @@ void UIRenderer::record(rhi::RCommandList& CommandList, uint32_t Width, uint32_t
     if (Impl->Commands.empty() || Impl->VertexCount == 0 || Impl->IndexCount == 0) {
         return;
     }
-    Impl->TargetFormat = BackbufferFormat;   // 管线签名随渲染目标格式(多目标/离线切换)
+    Impl->TargetFormat = BackbufferFormat;   // 管线签名 = 真实渲染目标格式(实时/离线一致)
 
     // 白图上传已在 prepare()(渲染通道外)完成
     Impl->ensureBindLayouts();
@@ -263,6 +378,17 @@ void UIRenderer::record(rhi::RCommandList& CommandList, uint32_t Width, uint32_t
     for (size_t I = 0; I < Impl->Commands.size(); ++I) {
         UIDrawCommand const& Command = Impl->Commands[I];
         Rect const& CmdRect         = Impl->CommandRects[I];
+
+        if (std::getenv("MIRFAK_UI_DUMP") != nullptr && I < 20) {
+            std::fprintf(stderr,
+                         "[ui-dump] #%zu clip=%s rect=(%.1f,%.1f,%.1f,%.1f) radius=%.1f tex=%u "
+                         "firstV=%u vcount=%u firstI=%u icount=%u textured=%d\n",
+                         I, Command.Clip ? "yes" : "no",
+                         CmdRect.X, CmdRect.Y, CmdRect.Width, CmdRect.Height,
+                         Command.CornerRadius, Command.TextureSlot,
+                         Command.FirstVertex, Command.VertexCount,
+                         Command.FirstIndex, Command.IndexCount, Command.Textured ? 1 : 0);
+        }
 
         // 纹理槽位切换 → 重绑 Set1(白图兜底).
         if (Command.TextureSlot != Impl->BoundTextureSlot) {
@@ -331,6 +457,8 @@ void UIRenderer::invalidateDeviceResources() noexcept
     Impl->IBCapacity = 0;
     Impl->Commands.clear();
     Impl->CommandRects.clear();
+    Impl->UploadedListVertexCounts.clear();
+    Impl->UploadedListIndexCounts.clear();
     Impl->VertexCount = 0;
     Impl->IndexCount  = 0;
 }
@@ -394,6 +522,8 @@ void UIRenderer::Impl::ensureWhiteTexture()
     // 一次性上传: 独立转移命令列表 + 提交 + 等待。必须在渲染通道外执行
     // (VUID-vkCmdPipelineBarrier2-oldLayout-01181: 动态渲染实例内不允许
     //  布局转换; 白图上传只在设备生命周期内发生一次, 同步等待可接受)。
+    // 注: 白图是 RGBA8_UNorm 采样纹理(不是渲染目标), 本路径与 backbuffer
+    //     格式无关 —— 离线/实时共用, 无需按目标格式分支。
     try {
         auto CommandList = Device->createCommandList();
         if (!CommandList) {
@@ -656,6 +786,12 @@ void UIRenderer::Impl::ensureBindLayouts()
 
 std::shared_ptr<rhi::RPipeline> UIRenderer::Impl::ensurePipeline()
 {
+    // 签名格式必须来自真实渲染目标(record 写入的 BackbufferFormat);
+    // 仍未写入(Undefined)说明调用时序错误 —— 直接失败, 不静默落到任何
+    // 硬编码格式。
+    if (TargetFormat == rhi::EFormat::Undefined) {
+        return nullptr;
+    }
     uint32_t const Key = static_cast<uint32_t>(TargetFormat);
     if (auto const It = Pipelines.find(Key); It != Pipelines.end()) {
         return It->second;
