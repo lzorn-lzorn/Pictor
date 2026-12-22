@@ -371,7 +371,7 @@ void Widget::onArrange(Rect)
 void Widget::paint(PaintContext& Context) const
 {
     // 参考语义: 帧内绘制路径消费 paint 族失效(保留模式).
-    const bool NeedsRepaint = isinvalidated(PaintInvalidationReasons);
+    const bool NeedsRepaint = isInvalidated(PaintInvalidationReasons);
     consumeInvalidation(EInvalidationReason::Paint | EInvalidationReason::Visibility |
                         EInvalidationReason::ChildOrder | EInvalidationReason::Clipping |
                         EInvalidationReason::hitTest | EInvalidationReason::Style);
@@ -476,9 +476,9 @@ void Widget::invalidateTextures()
     // 评审 P1-1: 设备丢失/渲染器重建的纹理失效通路 —— 先自身, 再递归子级
     // (通用遍历去 RTTI: childAt; 容器与叶子各有终实现).
     onInvalidateTextures();
-    for (size_t Index = 0; Index < childCount(); ++Index)
+    for (size_t Index = 0; Index < getChildCount(); ++Index)
     {
-        if (Widget* Child = childAt(Index))
+        if (Widget* Child = getChildAt(Index))
         {
             Child->invalidateTextures();
         }
@@ -585,9 +585,9 @@ Widget* Widget::findById(StringId WidgetId) noexcept
     {
         return this;
     }
-    for (size_t I = 0, N = childCount(); I < N; ++I)
+    for (size_t I = 0, N = getChildCount(); I < N; ++I)
     {
-        if (Widget* Child = childAt(I))
+        if (Widget* Child = getChildAt(I))
         {
             if (Widget* Found = Child->findById(WidgetId))
             {
@@ -608,9 +608,9 @@ Widget const* Widget::findById(StringId WidgetId) const noexcept
     {
         return this;
     }
-    for (size_t I = 0, N = childCount(); I < N; ++I)
+    for (size_t I = 0, N = getChildCount(); I < N; ++I)
     {
-        if (Widget const* Child = childAt(I))
+        if (Widget const* Child = getChildAt(I))
         {
             if (Widget const* Found = Child->findById(WidgetId))
             {
@@ -767,7 +767,7 @@ Widget& PanelWidget::addChildImpl(std::unique_ptr<Widget> Child)
     return *addSlotImpl(std::move(Child)).child();
 }
 
-size_t PanelWidget::childCount() const noexcept
+size_t PanelWidget::getChildCount() const noexcept
 {
     return static_cast<size_t>(std::count_if(Slots.begin(), Slots.end(),
         [](auto const& ChildSlot) { return ChildSlot->child() != nullptr; }));
@@ -851,7 +851,7 @@ PanelSlot const* PanelWidget::slotForChild(Widget const& Child) const noexcept
     return nullptr;
 }
 
-Widget* PanelWidget::childAt(size_t Index) noexcept
+Widget* PanelWidget::getChildAt(size_t Index) noexcept
 {
     size_t Seen = 0;
     for (auto const& ChildSlot : Slots)
@@ -868,7 +868,7 @@ Widget* PanelWidget::childAt(size_t Index) noexcept
     return nullptr;
 }
 
-Widget const* PanelWidget::childAt(size_t Index) const noexcept
+Widget const* PanelWidget::getChildAt(size_t Index) const noexcept
 {
     size_t Seen = 0;
     for (auto const& ChildSlot : Slots)
@@ -936,7 +936,7 @@ Vec2f PanelWidget::onMeasure(MeasureConstraints Constraints) const
 void PanelWidget::ensureZOrder() const
 {
     // Z 序缓存: 仅在 ChildOrder 失效(含子槽 Z 序变更经失效上传)时重建(§4.4).
-    if (!ZOrderDirty && !isinvalidated(EInvalidationReason::ChildOrder))
+    if (!ZOrderDirty && !isInvalidated(EInvalidationReason::ChildOrder))
     {
         return;
     }

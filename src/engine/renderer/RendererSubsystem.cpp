@@ -31,7 +31,21 @@ render::WindowMetrics RendererSubsystem::windowMetrics() const noexcept {
     M.LogicalHeight = static_cast<float>(State.Bounds.Height > 0 ? State.Bounds.Height : 720);
     M.PixelWidth    = State.PixelWidth;
     M.PixelHeight   = State.PixelHeight;
-    M.DpiScale      = State.DpiScale > 0.0f ? State.DpiScale : 1.0f;
+
+    // UI 缩放必须严格等于 交换链像素 / 窗口逻辑尺寸: 布局与顶点以逻辑坐标
+    // 生成, UIRenderer 以 FrameView.Logical* 做正交投影, 两者只有取同一比值
+    // 才能 1:1 映射. 不能直接采用显示器的 content scale —— SDL3 在 Windows
+    // 上窗口尺寸与像素尺寸相同(SDL_GetWindowSize 即物理像素), 而
+    // SDL_GetWindowDisplayScale 返回显示器缩放(例如 180%), 若拿它当 UI DPI,
+    // 渲染层会把 1280×720 的逻辑坐标按 711×400 投影, 整棵 UI 被放大 1.8 倍
+    // 且被裁掉. macOS Retina 下 Bounds 为逻辑点、像素为其 2 倍, 比值即 2.0,
+    // 高 DPI 语义保持不变. 这里以像素/逻辑比值为唯一真源.
+    M.DpiScale = 1.0f;
+    if (State.Bounds.Width > 0 && State.PixelWidth > 0) {
+        M.DpiScale = static_cast<float>(State.PixelWidth) / static_cast<float>(State.Bounds.Width);
+    } else if (State.DpiScale > 0.0f) {
+        M.DpiScale = State.DpiScale;
+    }
     return M;
 }
 

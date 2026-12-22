@@ -82,9 +82,9 @@ void FocusManager::rebuildChain(Widget* Scope)
         {
             Chain.push_back(W);
         }
-        for (size_t I = W->childCount(); I > 0; --I)
+        for (size_t I = W->getChildCount(); I > 0; --I)
         {
-            if (Widget* Child = W->childAt(I - 1))
+            if (Widget* Child = W->getChildAt(I - 1))
             {
                 Stack.push_back(Child);
             }

@@ -1,4 +1,4 @@
-//
+﻿//
 // Game.cpp — 游戏模块实现: 场景数据提供者 + 演示逻辑。
 //
 // 帧流程: Game::tick 更新场景(立方体自旋 + 卫星环绕)→ 构建 UI(立即模式,
@@ -246,7 +246,7 @@ void Game::loadUI() {
     UIReady = true;
     syncUIState();
     LOG_INFO(LogGame, "保留模式控件树已挂接(能力演示: 填充/可见性/旋转/预设/透明度/Z 序)");
-    LOG_INFO(LogGame, "UI 根子节点数: {}", Tree->childCount());
+    LOG_INFO(LogGame, "UI 根子节点数: {}", Tree->getChildCount());
 }
 
 void Game::syncUIState() {

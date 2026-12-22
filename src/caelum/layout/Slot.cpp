@@ -36,9 +36,9 @@ void PropagateDestroyQueue(Widget& W, std::shared_ptr<WidgetDestroyQueue> const&
         return;
     }
     W.setDestroyQueue(Queue);
-    for (size_t I = 0, N = W.childCount(); I < N; ++I)
+    for (size_t I = 0, N = W.getChildCount(); I < N; ++I)
     {
-        if (Widget* Child = W.childAt(I))
+        if (Widget* Child = W.getChildAt(I))
         {
             PropagateDestroyQueue(*Child, Queue);
         }

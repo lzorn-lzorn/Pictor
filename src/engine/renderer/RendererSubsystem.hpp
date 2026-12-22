@@ -33,12 +33,14 @@ struct MouseState {
     bool  Held{false};      // 左键按住(拖拽)
 };
 
-/** @brief 窗口度量(逻辑点尺寸 / 物理像素尺寸 / 缩放; 主线程读). */
+/** @brief 窗口度量(逻辑点尺寸 / 物理像素尺寸 / 有效 UI 缩放; 主线程读). */
 struct WindowMetrics {
     float    LogicalWidth{0};
     float    LogicalHeight{0};
     uint32_t PixelWidth{0};
     uint32_t PixelHeight{0};
+    // UI 逻辑点 → 像素的有效缩放 = PixelWidth / LogicalWidth(不是显示器
+    // content scale; 保证布局、正交投影与鼠标坐标使用同一坐标系).
     float    DpiScale{1.0f};
 };
 

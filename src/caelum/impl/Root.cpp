@@ -96,7 +96,7 @@ bool UIRoot::frame()
 {
     // 布局消费(参考模型: 根 IVisual 脏 → 全树重排; 测量缓存吸收重复测量成本,
     // 静态 UI 稳态零布局 §3.3).
-    if (isinvalidated(EInvalidationReason::IVisual))
+    if (isInvalidated(EInvalidationReason::IVisual))
     {
         arrange(bounds());
     }
@@ -122,7 +122,7 @@ bool UIRoot::frame()
         return false;
     }
 
-    const bool Dirty = isinvalidated(PaintInvalidationReasons);
+    const bool Dirty = isInvalidated(PaintInvalidationReasons);
     if (FrameStarted && Renderer)
     {
         try

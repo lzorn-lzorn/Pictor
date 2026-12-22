@@ -70,9 +70,9 @@ TEST_CASE(UIDescJsonImportsToWidgetTree)
     caelum::ui::UIWidgetTree const* Tree = Result->AssetValue.as<caelum::ui::UIWidgetTree>();
     REQUIRE(Tree != nullptr);
     REQUIRE(Tree->root() != nullptr);
-    CHECK_EQ(Tree->root()->childCount(), 1u);
-    CHECK(Tree->root()->childAt(0) != nullptr);
-    CHECK_EQ(Tree->root()->childAt(0)->id(), caelum::intern("confirm"));
+    CHECK_EQ(Tree->root()->getChildCount(), 1u);
+    CHECK(Tree->root()->getChildAt(0) != nullptr);
+    CHECK_EQ(Tree->root()->getChildAt(0)->id(), caelum::intern("confirm"));
 }
 
 TEST_CASE(UIDescAssetTypeLivesInUINamespace)
@@ -146,7 +146,7 @@ TEST_CASE(UIDescUnknownWidgetTypeSkipsNodeWithWarning)
     caelum::ui::UIWidgetTree const* Tree = Result->AssetValue.as<caelum::ui::UIWidgetTree>();
     REQUIRE(Tree != nullptr);
     CHECK(Tree->root() != nullptr);
-    CHECK_EQ(Tree->root()->childCount(), 0u);   // 未知节点被跳过
+    CHECK_EQ(Tree->root()->getChildCount(), 0u);   // 未知节点被跳过
     bool HasUnknownWarning = false;
     for (std::string const& Warning : Tree->warnings()) {
         if (Warning.find("未知控件类型") != std::string::npos) {
