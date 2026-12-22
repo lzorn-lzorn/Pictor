@@ -2,17 +2,17 @@
 //
 // 解耦契约(与 infra/asset 的通信设计):
 //   * infra::asset 不包含任何 UI 类型; 类别→含义的映射常量
-//     (UiDescAssetType)与解码产物(UiWidgetTree)声明在 caelum::ui 命名空间;
-//   * 转换(资产 → 控件树)只发生在 UiAssetCodec::decode, 由 caelum 实现;
+//     (UIDescAssetType)与解码产物(UIWidgetTree)声明在 caelum::ui 命名空间;
+//   * 转换(资产 → 控件树)只发生在 UIAssetCodec::decode, 由 caelum 实现;
 //   * 注册经 registerAssetIntegration 显式执行(引擎引导/测试调用),
 //     不依赖静态初始化顺序。
 //
 // JSON 负载格式: { "schema": "pictor.ui/1", "root": { "type", "id",
-// "children", "slot", ...字段 } }(字段表见 UiWidgetRegistry)。
+// "children", "slot", ...字段 } }(字段表见 UIWidgetRegistry)。
 
 #pragma once
 
-#include <caelum/Widget.hpp>
+#include <caelum/widgets/Widget.hpp>
 
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/pipeline/Pipeline.hpp>
@@ -25,15 +25,15 @@
 namespace caelum::ui {
 
 /** @brief UI 描述资产类别(类别→含义的映射归 UI 模块所有)。 */
-inline constexpr infra::asset::EAssetType UiDescAssetType{infra::asset::EAssetType::UiDesc};
+inline constexpr infra::asset::EAssetType UIDescAssetType{infra::asset::EAssetType::UIDesc};
 
 /**
  * @brief UI 描述资产的解码产物: 控件树根 + 加载告警。
  * @note infra::Any 要求可拷贝: 树经 shared_ptr<Impl> 共享(Impl 内 unique_ptr
- *       持树)。挂接 UiRoot 时经 releaseRoot() 在**独占引用**下移出唯一
+ *       持树)。挂接 UIRoot 时经 releaseRoot() 在**独占引用**下移出唯一
  *       所有权, 避免双属主; 非独占返回 nullptr(调用方应减少共享副本)。
  */
-struct UiWidgetTree {
+struct UIWidgetTree {
     struct Impl {
         std::unique_ptr<Widget> Root;
         std::vector<std::string> Warnings;
@@ -47,7 +47,7 @@ struct UiWidgetTree {
         return Data ? Data->Warnings : Empty;
     }
 
-    /** @brief 独占时移交唯一所有权(供 UiRoot::attachChild); 非独占返回 nullptr。 */
+    /** @brief 独占时移交唯一所有权(供 UIRoot::attachChild); 非独占返回 nullptr。 */
     [[nodiscard]] std::unique_ptr<Widget> releaseRoot() noexcept
     {
         if (!Data || !Data->Root) {
@@ -69,7 +69,7 @@ PICTOR_CORE_API void registerAssetIntegration(infra::asset::TranslatorRegistry& 
 
 /**
  * @brief 把 UI 描述资产的管线步骤注册进 PipelineConfig(引擎/测试引导时调用)。
- * @note 首注生效: 目标配置中已存在 UiDesc 管线时跳过(幂等)。当前步骤集:
+ * @note 首注生效: 目标配置中已存在 UIDesc 管线时跳过(幂等)。当前步骤集:
  *       ui.extract_dependencies —— 提取描述内 "fontPath" 等引用为资产依赖
  *       (写入依赖表 → 数据库依赖查询/失效自动生效)。
  */

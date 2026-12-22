@@ -59,7 +59,7 @@ public:
      * @return 录制并提交成功
      */
     bool renderFrame(scene::SceneSubmission const& Submission,
-                     ui::UIDrawList const* UiDrawList,
+                     ui::UIDrawList const* UIDrawList,
                      uint64_t FrameIndex);
 
     /**

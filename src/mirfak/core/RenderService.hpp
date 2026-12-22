@@ -88,6 +88,19 @@ public:
                                    uint64_t FrameNumber);
 
     /**
+     * @brief 帧包环是否有空槽(评审 2026-12-22 实机优化): 游戏线程构建帧包
+     *        前查询; 满环时跳过构建与投递, 避免被拒路径的列表销毁 churn
+     *        (见 RenderThread::hasCapacity). 线程未运行时返回 false(拒绝).
+     */
+    [[nodiscard]] bool hasFrameCapacity() const noexcept;
+
+    /**
+     * @brief 渲染线程已消费的帧包总数(FPS 计量的真实口径, 见
+     *        RenderThread::consumedFrames).
+     */
+    [[nodiscard]] uint64_t consumedFrames() const noexcept;
+
+    /**
      * @brief 最近完成帧状态(渲染线程写, 游戏线程可读)。
      * @note 异步语义: 反映上一完成帧而非本帧提交; 线程未启动时为 Skipped。
      */
@@ -106,7 +119,16 @@ public:
      * @brief UI 逻辑尺寸(逻辑点; 0 = 与交换链像素一致 → DPI=1 约定).
      * @note 每帧可调; 不推进设置版本(不进帧图计划缓存键), 仅影响本帧 View.
      */
-    void setUiLogicalSize(uint32_t Width, uint32_t Height) noexcept;
+    void setUILogicalSize(uint32_t Width, uint32_t Height) noexcept;
+
+    /**
+     * @brief UI 逻辑点 → 像素缩放(Retina 屏幕 DpiScale; 每帧可调, 游戏线程
+     *        调用, 随下一帧包快照传递)。默认 1.0。
+     */
+    void setUIDpiScale(float DpiScale) noexcept;
+
+    /** @brief 设备失效时清空全部 GPU 侧缓存(资产 CPU 副本保留)。 */
+    void invalidateDeviceResources() noexcept;
 
     /** @brief 设备侧缓存集(网格/材质/着色器等注册入口)。 */
     [[nodiscard]] RenderBackend& backend() noexcept;

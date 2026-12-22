@@ -7,7 +7,7 @@
 //   Font — 原始字体字节 → FontFile(格式识别 + 结构校验, 见 FontFile.hpp)
 //   Mesh — PMS1 MeshData 二进制 ↔ MeshData(见 mesh/MeshData.hpp)
 //   Scene— PSC1 SceneData 二进制 ↔ SceneData(见 scene/SceneData.hpp)
-// 业务模块的 codec(Image/Texture/UiDesc…)由各模块经 registerCodec 显式注册,
+// 业务模块的 codec(Image/Texture/UIDesc…)由各模块经 registerCodec 显式注册,
 // 见 infra/asset/texture/AssetBinding.hpp 与 caelum/AssetBinding.hpp。
 
 #include <infra/asset/AssetCodec.hpp>

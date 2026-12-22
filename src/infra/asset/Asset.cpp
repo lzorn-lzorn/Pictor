@@ -125,7 +125,7 @@ std::string_view assetTypeName(EAssetType Type) noexcept
     case EAssetType::Camera:   return "camera"sv;
     case EAssetType::Texture:  return "texture"sv;
     case EAssetType::TextureContainer: return "container"sv;
-    case EAssetType::UiDesc:   return "ui"sv;
+    case EAssetType::UIDesc:   return "ui"sv;
     case EAssetType::Font:     return "font"sv;
     case EAssetType::Audio:    return "audio"sv;
     case EAssetType::Shader:   return "shader"sv;
@@ -183,8 +183,8 @@ EAssetType Asset::inferTypeFromUrl(infra::url::Url const& InUrl) noexcept
         {"ktx",      EAssetType::TextureContainer},
         {"ktx2",     EAssetType::TextureContainer},
         {"astc",     EAssetType::TextureContainer},
-        {"uid",      EAssetType::UiDesc},
-        {"ui",       EAssetType::UiDesc},
+        {"uid",      EAssetType::UIDesc},
+        {"ui",       EAssetType::UIDesc},
         {"ttf",      EAssetType::Font},
         {"otf",      EAssetType::Font},
         {"ttc",      EAssetType::Font},

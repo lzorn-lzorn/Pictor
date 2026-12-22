@@ -16,11 +16,11 @@ struct UIViewportUniforms
 static_assert(sizeof(UIViewportUniforms) == 64);
 
 /** @brief 每绘制命令 push constant: 32 字节。 */
-struct UiPushConstants
+struct UIPushConstants
 {
     std::array<float, 4> Params{};   // x = 圆角半径 px, y = 采样纹理 0/1, z = AA 宽度 px
     std::array<float, 4> Rect{};     // (minX, minY, maxX, maxY) 逻辑像素矩形
 };
-static_assert(sizeof(UiPushConstants) == 32);
+static_assert(sizeof(UIPushConstants) == 32);
 
 } // namespace pictor::mirfak::ui

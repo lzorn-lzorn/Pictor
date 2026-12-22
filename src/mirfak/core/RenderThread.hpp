@@ -71,6 +71,21 @@ public:
      */
     bool submitFrame(FramePacket Packet);
 
+    /**
+     * @brief 渲染线程已消费(完成录制)的帧包总数(评审 2026-12-22 FPS 计量:
+     *        lastFrameStatus 为粘性状态, 游戏线程高频轮询会重复计数 —— 用
+     *        单调递增的消费数做差分才是真实渲染帧率).
+     */
+    [[nodiscard]] uint64_t consumedFrames() const noexcept;
+
+    /**
+     * @brief 帧包环是否有空槽(评审 2026-12-22 实机优化): 供游戏线程在构建
+     *        昂贵帧包(UI 列表深拷贝等)之前查询 —— 满环时跳过构建, 避免
+     *        "构建 → submitFrame 被拒 → 本地帧包析构"路径上每帧 73KB 级
+     *        列表经调试分配器隔离区销毁的 churn.
+     */
+    [[nodiscard]] bool hasCapacity() const noexcept;
+
     /** @brief 游戏线程投递 resize(最新覆盖; 渲染线程帧首消费)。 */
     void enqueueResize(uint32_t Width, uint32_t Height);
 
@@ -87,7 +102,7 @@ private:
     RenderService& Owner;
 
     std::thread Worker;
-    std::mutex  Mutex;
+    mutable std::mutex Mutex;   // const 查询(hasCapacity)也需锁
     std::condition_variable Condition;
 
     std::array<FramePacket, FramePacketSlots> Packets;   // 三槽位轮转

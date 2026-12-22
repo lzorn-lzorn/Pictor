@@ -57,6 +57,7 @@
 #include <mirfak/scene/RenderScene.hpp>
 #include <mirfak/shaders/ShaderLibrary.hpp>
 #include <mirfak/ui/UI.hpp>
+#include <mirfak/ui/UIRenderer.hpp>
 
 #include <infra/logger/Logger.hpp>
 #include <infra/rhi/RhiSystem.hpp>
@@ -64,6 +65,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -200,8 +202,16 @@ bool RenderService::initialize(RenderSettings const& InSettings)
         }
 
         Impl->Graph = std::make_unique<render::SceneRenderGraph>(*Impl->Backend);
-        Impl->Executor = std::make_unique<rdg::RdgExecutor>(Impl->Backend->device());
+        // 瞬态堆按 MaxFramesInFlight 每槽位独立(P0-4 跨帧别名闭环)。
+        Impl->Executor = std::make_unique<rdg::RdgExecutor>(Impl->Backend->device(),
+                                                            InSettings.MaxFramesInFlight);
         Impl->Graph->setSettings(Impl->Settings);
+        // 评审修复(2026-12-22 实机 vkQueueSubmit2 THREADING ERROR): 阴影白图
+        // 的一次性上传改为装配期预置 —— 此刻渲染线程尚未启动、RhiThread 无
+        // 在途任务, 直提提交不与其他线程的帧提交并发使用 VkQueue.
+        if (!Impl->Graph->preflightDeviceResources()) {
+            LOG_WARNING(LogRenderService, "阴影白图预置失败(退回 build 期惰性上传兜底)");
+        }
         // 渲染线程已应用版本: 线程启动前由主线程初始化(之后仅渲染线程读写)。
         Impl->AppliedSettings = Impl->Settings;
         return true;
@@ -292,6 +302,8 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
     // 上传槽位: 内部槽位数 = Settings.MaxFramesInFlight(与 RhiSystem 对齐),
     // 再取模防御两者不一致。
     Impl->Backend->uploads().beginFrame(Slot->Index % Impl->Backend->uploads().frameSlots());
+    // UI 槽位 ring: 与上传槽位同取模; prepare/record/drain 共用该索引(P0-3)。
+    Impl->Backend->ui().setFrameSlot(Slot->Index % Impl->Backend->ui().frameSlots());
 
     // W5: 帧首落地材质待定参数(游戏线程入队 → 本线程排空标 Dirty)。
     Impl->Backend->materials().applyPending();
@@ -333,8 +345,28 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
         render::FrameView View;
         View.Width = System.swapchainWidth();
         View.Height = System.swapchainHeight();
-        View.LogicalWidth = View.Width;      // DPI = 1: 逻辑 = 像素
-        View.LogicalHeight = View.Height;
+        // DPI 逻辑/像素换算(P1-1): 游戏线程每帧经 setUILogicalSize /
+        // setUIDpiScale 写入设置副本, 随帧包快照传到这里。逻辑尺寸未设置时
+        // 按像素/DpiScale 推断(兼容 DPI=1 旧约定); resize 当帧若逻辑尺寸与
+        // 像素/DpiScale 偏差超过 1px(平台窗口已更新而逻辑尺寸尚未同步的
+        // 过渡帧), 按 DpiScale 自愈重算, 避免整帧投影/scissor 错位(P1-2②)。
+        float const DpiScale = Packet.SettingsSnapshot.UIDpiScale > 0.0f
+                                   ? Packet.SettingsSnapshot.UIDpiScale
+                                   : 1.0f;
+        auto const SanitizeLogical = [DpiScale](uint32_t Logical, uint32_t Pixel) -> uint32_t {
+            float const Expected = static_cast<float>(Pixel) / DpiScale;
+            if (Logical == 0) {
+                return std::max(1u, static_cast<uint32_t>(std::lround(Expected)));
+            }
+            float const Delta = static_cast<float>(Logical) - Expected;
+            if (Delta < -1.0f || Delta > 1.0f) {
+                return std::max(1u, static_cast<uint32_t>(std::lround(Expected)));
+            }
+            return Logical;
+        };
+        View.LogicalWidth = SanitizeLogical(Packet.SettingsSnapshot.UILogicalWidth, View.Width);
+        View.LogicalHeight = SanitizeLogical(Packet.SettingsSnapshot.UILogicalHeight, View.Height);
+        View.DpiScale = DpiScale;
         View.BackbufferFormat = Swapchain->getFormat();
         View.BackbufferImage = Swapchain->getImage(Slot->ImageIndex);
         View.BackbufferView = Swapchain->getImageView(Slot->ImageIndex);
@@ -344,15 +376,24 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
         View.FrameIndex = static_cast<uint32_t>(Packet.FrameNumber);
 
         // UI: 多列表整体交给 SceneRenderGraph(内部经 UIRenderer::prepare(span)
-        // 合并; ReuseUiBuffers = 所有列表 !Changed 由 build 内部判定)。
+        // 合并; ReuseUIBuffers = 所有列表 !Changed 由 build 内部判定)。
         // 调试绘制: 场景数据的一部分(Game 提供), 空列表时调试 pass 自动跳过
         Impl->Graph->build(G, View, Impl->Scene, &Impl->Scene.debugLines(),
-                           Packet.HasUi ? &Packet.Ui : nullptr);
+                           Packet.HasUI ? &Packet.Ui : nullptr);
 
         rdg::RdgPlan Plan = G.compile(Impl->GraphCache);
         rdg::ExecContext Ctx;
 
         CommandList->begin();
+
+        // UI 纹理命令队列帧首消费(P0-1/P1-5/P1-6): 主线程投递的纹理创建/
+        // 更新/销毁与白图上传在此落地 —— 全部 GPU 对象创建收敛到渲染线程,
+        // 上传录制进本帧命令流(渲染通道外), 无独立提交与 fence 等待。
+        Impl->Backend->ui().drainTextureCommands(*CommandList);
+
+        // RDG 瞬态堆槽位切换 + 跨帧别名屏障(P0-4): 必须在本帧任何瞬态资源
+        // 使用(execute)之前。
+        Impl->Executor->beginFrame(Slot->Index, *CommandList);
 
         // ---- GPU 时间戳(copyQueryResults 异步读回) ----
         // 每槽位两条独立在途标志(见文件头注释), 每次复用槽位依次:
@@ -449,6 +490,8 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
         }
         // 保持"槽位必提交"不变量: 复位为空列表后照常提交。
         CommandList->reset();
+        // 本帧 UI 纹理/白图上传已随列表作废: 回滚"已上传"状态, 下帧重传。
+        Impl->Backend->ui().onFrameRecordingReset();
     }
 
     System.submitFrame(*Slot);
@@ -491,8 +534,24 @@ bool RenderService::submitFrame(scene::SceneSubmission Submission,
     Packet.Ui = std::move(Ui);                      // 游戏线程构建的拷贝, 渲染线程独占消费
     Packet.SettingsSnapshot = Impl->Settings;       // 设置快照(setSettings 后的新值随本包传递)
     Packet.FrameNumber = FrameNumber;
-    Packet.HasUi = !Packet.Ui.DrawLists.empty();
+    Packet.HasUI = !Packet.Ui.DrawLists.empty();
     return Impl->Thread->submitFrame(std::move(Packet));
+}
+
+bool RenderService::hasFrameCapacity() const noexcept
+{
+    if (!Impl->Thread || !Impl->Thread->isRunning()) {
+        return false;
+    }
+    return Impl->Thread->hasCapacity();
+}
+
+uint64_t RenderService::consumedFrames() const noexcept
+{
+    if (!Impl->Thread) {
+        return 0;
+    }
+    return Impl->Thread->consumedFrames();
 }
 
 EFrameStatus RenderService::lastFrameStatus() const noexcept
@@ -518,9 +577,42 @@ void RenderService::setSettings(RenderSettings InSettings)
     Impl->Settings = InSettings;
 }
 
+void RenderService::setUILogicalSize(uint32_t Width, uint32_t Height) noexcept
+{
+    // 游戏线程每帧可调; 只更新设置副本的 UI 逻辑尺寸字段, 不推进版本号
+    // (逻辑尺寸不参与帧图计划缓存键, 版本不动即不触发重编)。新值随下一帧
+    // 包快照传递, recordFrame 据此换算 FrameView.LogicalWidth/Height(P1-1)。
+    Impl->Settings.UILogicalWidth = Width;
+    Impl->Settings.UILogicalHeight = Height;
+}
+
+void RenderService::setUIDpiScale(float DpiScale) noexcept
+{
+    // 游戏线程每帧可调; 同上不推进版本号。≤0 视为未设置(recordFrame 回落 1.0)。
+    Impl->Settings.UIDpiScale = DpiScale;
+}
+
 RenderSettings const& RenderService::settings() const noexcept
 {
     return Impl->Settings;
+}
+
+void RenderService::invalidateDeviceResources() noexcept
+{
+    // 设备失效(P1-4 恢复路径): 前提是渲染线程已 join, 无并发录制。帧图管线
+    // 缓存与后端全部 GPU 侧缓存(着色器模块/材质绑定/网格/UI 纹理几何)清空,
+    // 帧图计划缓存与时间戳池一并复位; 资产 CPU 副本保留(重建后可重新上传)。
+    if (Impl->Graph) {
+        Impl->Graph->invalidateDeviceResources();
+    }
+    if (Impl->Backend) {
+        Impl->Backend->invalidateDeviceResources();
+    }
+    Impl->GraphCache.clear();
+    Impl->TimestampPool.reset();
+    Impl->TimestampSlots.clear();
+    Impl->TimestampsSupported = false;
+    Impl->LastGpuFrameTimeNs.reset();
 }
 
 RenderBackend& RenderService::backend() noexcept

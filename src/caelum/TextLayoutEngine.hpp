@@ -57,6 +57,10 @@ public:
     [[nodiscard]] Vec2f measure() const;
     void paint(PaintContext& Context) const;
 
+    // 强制重新排版(评审 P1-1: 字形图集经 FontService::invalidateAtlases
+    // 重建后, 旧布局持有的纹理句柄已失效 → 置脏, 下帧重建).
+    void invalidateLayout() noexcept { Dirty = true; }
+
 private:
     friend class FontService;
     TextLayoutEngine(FontHandle Font, std::vector<FontHandle> Fallbacks);

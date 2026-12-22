@@ -199,6 +199,23 @@ void FontService::shutdown() noexcept
     State.reset();
 }
 
+void FontService::invalidateAtlases()
+{
+    checkInitialized();
+    // 评审 P1-4: 销毁全部图集纹理并清空字形缓存 —— 字体句柄/回退链
+    // 保留(句柄属于低层 FontTextBackend, 不随图集失效); 后续排版调用
+    // 自动重新光栅化并上传.
+    for (Impl::Page& PageValue : State->Pages)
+    {
+        if (PageValue.Texture.Value)
+        {
+            State->Renderer.destroyTexture(PageValue.Texture);
+        }
+    }
+    State->Pages.clear();
+    State->Cache.clear();
+}
+
 void FontService::checkInitialized() const
 {
     if (!isInitialized())

@@ -17,6 +17,7 @@
 #include <mirfak/render/SceneRenderGraph.hpp>
 #include <mirfak/scene/RenderScene.hpp>
 #include <mirfak/ui/UI.hpp>
+#include <mirfak/ui/UIRenderer.hpp>
 
 #include <cstdio>
 #include <cstring>
@@ -178,7 +179,8 @@ bool OfflineSession::initialize(OfflineSettings const& Settings)
         }
 
         // 6) 帧编排(与实时共用 SceneRenderGraph)
-        Impl->Executor = std::make_unique<rdg::RdgExecutor>(*Impl->Device);
+        Impl->Executor = std::make_unique<rdg::RdgExecutor>(*Impl->Device,
+                                                            Settings.MaxFramesInFlight);
         Impl->Graph    = std::make_unique<render::SceneRenderGraph>(*Impl->Backend);
         Impl->Graph->setSettings(Settings.Render);
 
@@ -193,7 +195,7 @@ bool OfflineSession::initialize(OfflineSettings const& Settings)
 }
 
 bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
-                                 ui::UIDrawList const* UiDrawList,
+                                 ui::UIDrawList const* UIDrawList,
                                  uint64_t FrameIndex)
 {
     if (!Impl->Initialized) {
@@ -213,6 +215,12 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         Impl->CommandList->reset();
         Impl->CommandList->begin();
 
+        // UI 槽位 0 + 纹理命令/白图上传消费(渲染通道外; 与实时路径同源);
+        // RDG 瞬态堆槽位 0 + 跨帧别名屏障(上一帧 fence 已 waitForPending)。
+        Impl->Backend->ui().setFrameSlot(0);
+        Impl->Backend->ui().drainTextureCommands(*Impl->CommandList);
+        Impl->Executor->beginFrame(0, *Impl->CommandList);
+
         render::FrameView View;
         View.Width          = Impl->Settings.Width;
         View.Height         = Impl->Settings.Height;
@@ -228,14 +236,14 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
 
         // 构图 + 编译 + 执行(计划按构图哈希缓存)。
         // UI: 单列表包一层 UISubmission 走多列表统一路径(与实时一致)。
-        ui::UISubmission UiSubmission;
-        if (UiDrawList != nullptr) {
-            UiSubmission.DrawLists.push_back(*UiDrawList);
+        ui::UISubmission UISubmission;
+        if (UIDrawList != nullptr) {
+            UISubmission.DrawLists.push_back(*UIDrawList);
         }
         rdg::RDG G("offline");
         G.setDefaultSize(View.Width, View.Height);
         Impl->Graph->build(G, View, Impl->Scene, nullptr,
-                           UiDrawList != nullptr ? &UiSubmission : nullptr);
+                           UIDrawList != nullptr ? &UISubmission : nullptr);
         rdg::RdgPlan const Plan = G.compile(Impl->PlanCache);
         Impl->Executor->execute(Plan, *Impl->CommandList, Impl->ExecCtx);
 
@@ -274,6 +282,7 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         std::fprintf(stderr, "OfflineSession::renderFrame 失败: %s\n", Error.what());
         try {
             Impl->CommandList->reset();
+            Impl->Backend->ui().onFrameRecordingReset();   // 上传已作废, 下帧重传
         } catch (...) {
         }
         return false;
@@ -281,6 +290,7 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         std::fprintf(stderr, "OfflineSession::renderFrame 失败: 未知异常\n");
         try {
             Impl->CommandList->reset();
+            Impl->Backend->ui().onFrameRecordingReset();
         } catch (...) {
         }
         return false;

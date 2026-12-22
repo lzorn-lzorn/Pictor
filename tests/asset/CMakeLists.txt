@@ -12,11 +12,11 @@ add_executable(AssetTests
     ImportServiceTests.cpp
     AssetDatabaseTests.cpp
     ImageAssetTests.cpp
-    UiAssetTests.cpp
+    UIAssetTests.cpp
     AssetBridgeTests.cpp
     TextureContainerTests.cpp
     CachePruneTests.cpp
-    UiDependencyTests.cpp
+    UIDependencyTests.cpp
 )
 target_include_directories(AssetTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 target_link_libraries(AssetTests PRIVATE Infra InfraTexture Caelum MirfakScene ktx)

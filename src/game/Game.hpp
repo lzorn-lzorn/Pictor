@@ -24,10 +24,11 @@
 #include <mirfak/ui/Immediate.hpp>
 
 #include <cstdint>
+#include <chrono>
 #include <memory>
 
 namespace caelum::ui {
-class UiRoot;
+class UIRoot;
 class Widget;
 class ImageWidget;
 class TextWidget;
@@ -43,6 +44,10 @@ struct GameInput {
     bool  LeftHeld{false};      // 按住(拖拽)
     float ScreenWidth{0};       // 窗口逻辑点尺寸(0 = 未知 → 回退 UI 根边界/交换链)
     float ScreenHeight{0};
+
+    // 评审 P0-3: 逐帧比较判定"控制窗口内容是否变化" → 决定保留模式缓冲
+    // 能否复用(此前每帧 Changed=true 使保留模式被架空).
+    friend constexpr bool operator==(GameInput const&, GameInput const&) noexcept = default;
 };
 
 class Game {
@@ -72,21 +77,22 @@ public:
     void shutdown() noexcept;
 
     /**
-     * @brief 挂接 caelum UiRoot 与保留模式绘制列表(GameModule 跨模块接线注入;
+     * @brief 挂接 caelum UIRoot 与保留模式绘制列表(GameModule 跨模块接线注入;
      * ui 缺失时保持 nullptr, 回落到立即模式 UI)
      */
-    void setUiRoot(caelum::ui::UiRoot* Root, mirfak::ui::UIDrawList* RetainedList) noexcept;
+    void setUIRoot(caelum::ui::UIRoot* Root, mirfak::ui::UIDrawList* RetainedList) noexcept;
 
 private:
     void update(float DeltaSeconds);
     [[nodiscard]] mirfak::ui::UISubmission buildUI(GameInput const& Input);
     // caelum 保留模式 UI: JSON 建树 + 事件接线 + 能力演示状态(渲染提交待
     // M2b 适配器, 立即模式窗口为当前可见预览)
-    void loadUi();
-    void shutdownUi() noexcept;
-    void updateUi(float DeltaSeconds);
-    void syncUiState();
-    void appendImmediateUi(mirfak::ui::UIDrawList& Merged, GameInput const& Input);
+    void loadUI();
+    void shutdownUI() noexcept;
+    void updateUI(float DeltaSeconds);
+    void syncUIState();
+    void appendImmediateUI(mirfak::ui::UIDrawList& Merged, GameInput const& Input,
+                           bool InputChanged);
     void cycleFillMode();
     void togglePanelVisibility();
     void toggleRotate();
@@ -102,10 +108,10 @@ private:
     mirfak::ui::ImmediateContext UI;
 
     // ---- caelum 保留模式 UI ----
-    caelum::ui::UiRoot* UiRootPtr{nullptr};
+    caelum::ui::UIRoot* UIRootPtr{nullptr};
     mirfak::ui::UIDrawList* RetainedList{nullptr};   // caelum→mirfak 平移后的本帧列表
-    bool UiReady{false};                             // 保留模式树是否已挂接(树所有权归 UiRoot)
-    std::unique_ptr<caelum::ui::Widget> UiTree;   // 树所有权(挂接在 UiRoot 下)
+    bool UIReady{false};                             // 保留模式树是否已挂接(树所有权归 UIRoot)
+    std::unique_ptr<caelum::ui::Widget> UITree;   // 树所有权(挂接在 UIRoot 下)
     // 接线期缓存的控件指针(树存活期内有效; 能力演示状态驱动)
     caelum::ui::Widget* CapPanel{nullptr};
     caelum::ui::Widget* BadgeWidget{nullptr};
@@ -124,6 +130,15 @@ private:
     float SpinSpeed{1.0f};      // 由 UI 滑条驱动(0..4)
     uint64_t FrameIndex{0};
     bool Initialized{false};
+    GameInput LastInput{};      // 上一帧输入快照(评审 P0-3: 控制窗口变更判定)
+
+    // ---- FPS 统计(诊断 + 界面显示; 每秒滑动窗口) ----
+    double RenderFps{0.0};      // 最近 1s 实际完成渲染的帧数(消费帧数差分)
+    double TickFps{0.0};        // 最近 1s 引擎 tick 数
+    uint64_t TickCounter{0};
+    uint64_t LastConsumedFrames{0};   // 渲染线程已消费帧包数(上一窗口基线)
+    std::chrono::steady_clock::time_point FpsWindowStart{};
+    uint32_t FpsLogCount{0};    // 启动后前 10 个采样写日志(诊断用, 之后静默)
 };
 
 } // namespace pictor

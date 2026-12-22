@@ -2,11 +2,11 @@
 //
 // 两跳(任务书 W1): 不再直产 UIDrawList ——
 //   submitDrawList: 顶点/索引直通平移(与旧直译逐字节一致) + 每批一个
-//     RUiElement(排序/合并/身份元数据: Owner=批号占位句柄, Layer=0,
+//     RUIElement(排序/合并/身份元数据: Owner=批号占位句柄, Layer=0,
 //     SortKey=批序号, ClipRect=平移后的裁剪矩形(Width<0=不裁剪哨兵),
 //     Color=批内首顶点调制色(元数据; 原始每顶点色在直通顶点里),
-//     TextureSlot 经现有 TextureSlots 映射) + RUiBatch 描述(直通几何区间).
-//   endFrame: 元素按 (Layer, SortKey) 稳定排序 → 填充 RUiFrame →
+//     TextureSlot 经现有 TextureSlots 映射) + RUIBatch 描述(直通几何区间).
+//   endFrame: 元素按 (Layer, SortKey) 稳定排序 → 填充 RUIFrame →
 //     MergeToDrawList(Frame, MergeBatches, Out) → fillBatchIds 回填 BatchId.
 // 像素不变论证: 直通模式输出与原直译同顶点序/同索引/同命令(见 RuFrame.hpp
 //   偏差② 与 RuFrame.cpp 直通模式注释); 渲染侧(SceneRenderGraph/RenderService/
@@ -20,11 +20,11 @@
 
 namespace pictor {
 
-CaelumMirfakBackend::CaelumMirfakBackend(mirfak::ui::UIRenderer& UiRenderer) : Ui(&UiRenderer) {}
+CaelumMirfakBackend::CaelumMirfakBackend(mirfak::ui::UIRenderer& UIRenderer) : Renderer(&UIRenderer) {}
 
 CaelumMirfakBackend::~CaelumMirfakBackend() {
     for (auto const& [Handle, Slot] : TextureSlots) {
-        Ui->unregisterTexture(Slot);
+        Renderer->unregisterTexture(Slot);
     }
 }
 
@@ -76,13 +76,20 @@ void CaelumMirfakBackend::submitDrawList(caelum::ui::UIDrawList const& DrawList,
             MaxV = std::max(MaxV, DrawList.Indices[I]);
         }
 
-        mirfak::ui::RUiElement Element{};
-        Element.Prim = Batch.Texture.Value ? mirfak::ui::EUiPrim::TexturedRect
-                                           : mirfak::ui::EUiPrim::Rect;
+        // 评审 P1-3: 空/越界批次直接跳过 —— 旧实现仍产出元素且
+        // VertexCount=0, 渲染侧 CommandRects 保持 {0,0,0,0}, 除原点外全部
+        // discard → 整命令消失.
+        if (MinV > MaxV || MaxV >= DrawList.Vertices.size()) {
+            continue;
+        }
+
+        mirfak::ui::RUIElement Element{};
+        Element.Prim = Batch.Texture.Value ? mirfak::ui::EUIPrim::TexturedRect
+                                           : mirfak::ui::EUIPrim::Rect;
         Element.Layer = 0;   // caelum 无面板层
         Element.SortKey = static_cast<uint16_t>(NextSortKey++);   // 批序号(层内画家序)
         Element.Owner = mirfak::ui::WidgetRef{ Element.SortKey, 0 };   // 批号占位句柄
-        if (MinV <= MaxV && MaxV < DrawList.Vertices.size()) {
+        {
             float MinX = DrawList.Vertices[MinV].Position.x();
             float MinY = DrawList.Vertices[MinV].Position.y();
             float MaxX = MinX, MaxY = MinY;
@@ -107,16 +114,14 @@ void CaelumMirfakBackend::submitDrawList(caelum::ui::UIDrawList const& DrawList,
         Elements.push_back(Element);
 
         // 批次描述(直通几何区间; 合并时逐字节还原为命令).
-        mirfak::ui::RUiBatch OutBatch{};
+        mirfak::ui::RUIBatch OutBatch{};
         OutBatch.TextureSlot = TextureSlot;
         OutBatch.FirstElement = static_cast<uint32_t>(Elements.size() - 1);
         OutBatch.ElementCount = 1;
         OutBatch.FirstIndex = static_cast<uint32_t>(IndexBase) + Batch.FirstIndex;
         OutBatch.IndexCount = Batch.IndexCount;
-        if (MinV <= MaxV) {
-            OutBatch.FirstVertex = MinV;
-            OutBatch.VertexCount = MaxV - MinV + 1;
-        }
+        OutBatch.FirstVertex = MinV;
+        OutBatch.VertexCount = MaxV - MinV + 1;
         Batches.push_back(OutBatch);
     }
     Frame.Changed = !ReuseBuffers;   // 保留模式: 未失效帧复用 GPU 缓冲
@@ -125,14 +130,14 @@ void CaelumMirfakBackend::submitDrawList(caelum::ui::UIDrawList const& DrawList,
 void CaelumMirfakBackend::endFrame() {
     // ① 元素按 (Layer, SortKey) 稳定排序(契约; 输入已按批序升序, 排序恒等).
     std::stable_sort(Elements.begin(), Elements.end(),
-                     [](mirfak::ui::RUiElement const& Left, mirfak::ui::RUiElement const& Right) {
+                     [](mirfak::ui::RUIElement const& Left, mirfak::ui::RUIElement const& Right) {
                          return Left.Layer != Right.Layer ? Left.Layer < Right.Layer
                                                           : Left.SortKey < Right.SortKey;
                      });
     // ② 填充帧快照(span 指向本类帧内缓冲, 生命周期见 RuFrame.hpp/本类头文件).
     Frame.FrameNumber = ++FrameNumber;
-    Frame.Elements = std::span<mirfak::ui::RUiElement const>(Elements);
-    Frame.Batches = std::span<mirfak::ui::RUiBatch const>(Batches);
+    Frame.Elements = std::span<mirfak::ui::RUIElement const>(Elements);
+    Frame.Batches = std::span<mirfak::ui::RUIBatch const>(Batches);
     Frame.RawVertices = std::span<mirfak::ui::UIVertex const>(RawVertices);
     Frame.RawIndices = std::span<uint32_t const>(RawIndices);
     Frame.Mirror = nullptr;   // RWidgetMirror 本次不实现
@@ -140,11 +145,20 @@ void CaelumMirfakBackend::endFrame() {
     //    渲染侧 SceneRenderGraph/RenderService/UIRenderer 录制代码零改动).
     mirfak::ui::MergeToDrawList(Frame, MergeBatches, Out);
     // ④ 回填元素 BatchId(Frame.Elements 为 const span, 由持有端回填, 见偏差④).
-    mirfak::ui::fillBatchIds(std::span<mirfak::ui::RUiElement>(Elements), Batches);
+    mirfak::ui::fillBatchIds(std::span<mirfak::ui::RUIElement>(Elements), Batches);
+}
+
+void CaelumMirfakBackend::rebind(mirfak::ui::UIRenderer& NewRenderer) noexcept
+{
+    Renderer = &NewRenderer;
+    // 旧槽位映射全部作废(旧渲染器已释放; 新槽位表全新, 复用旧 slot id 的
+    // 新纹理不得与旧句柄错位 —— 评审 P1-1 遗留). 后续 destroyTexture 查无
+    // 此句柄 → no-op, 不会误删新渲染器的同名槽位.
+    TextureSlots.clear();
 }
 
 caelum::ui::TextureHandle CaelumMirfakBackend::createTexture(caelum::ui::UITextureData const& Data) {
-    uint32_t const Slot = Ui->registerTexture(Data.Width, Data.Height, Data.Pixels);
+    uint32_t const Slot = Renderer->registerTexture(Data.Width, Data.Height, Data.Pixels);
     if (Slot == 0) {
         return {};
     }
@@ -159,7 +173,7 @@ void CaelumMirfakBackend::updateTexture(caelum::ui::TextureHandle Texture,
     if (It == TextureSlots.end()) {
         return;
     }
-    Ui->updateTextureRegion(It->second, Update.X, Update.Y, Update.Width, Update.Height,
+    Renderer->updateTextureRegion(It->second, Update.X, Update.Y, Update.Width, Update.Height,
                             Update.Pixels);
 }
 
@@ -168,7 +182,7 @@ void CaelumMirfakBackend::destroyTexture(caelum::ui::TextureHandle Texture) {
     if (It == TextureSlots.end()) {
         return;
     }
-    Ui->unregisterTexture(It->second);
+    Renderer->unregisterTexture(It->second);
     TextureSlots.erase(It);
 }
 

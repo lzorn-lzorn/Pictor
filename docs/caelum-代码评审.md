@@ -30,7 +30,7 @@ ERROR: AddressSanitizer: heap-use-after-free
 #0 caelum::ui::Widget::GetParent
 #1 caelum::ui::Dispatcher::UpdateHover
 #2 caelum::ui::Dispatcher::ProcessPointerEvent
-#3 caelum::ui::UiRoot::ProcessPointerEvent
+#3 caelum::ui::UIRoot::ProcessPointerEvent
 freed by: Button::~Button ← PanelWidget::TakeChild ← OnClick 回调
 ```
 
@@ -39,7 +39,7 @@ freed by: Button::~Button ← PanelWidget::TakeChild ← OnClick 回调
 本身也是 UB。
 **修复方向**:引入**延迟销毁队列**(Qt deleteLater / Slate deferred removal):
 `TakeChild/detach` 在派发深度 > 0 时只摘树不析构,被摘控件移入
-`UiRoot::PendingDestroy`,帧末(或事件处理完毕)统一析构。附带把派发栈上的
+`UIRoot::PendingDestroy`,帧末(或事件处理完毕)统一析构。附带把派发栈上的
 局部指针问题一并消解(对象活到事件结束)。
 
 ### P1-2 ModalStack::NotifyBarrierClick 回调内 Pop → 在已销毁对象上继续执行
@@ -73,7 +73,7 @@ freed by: Button::~Button ← PanelWidget::TakeChild ← OnClick 回调
 
 ## 3. 轻微问题(P3)
 
-- `UiRoot` 不持有 `IUIRenderer` → 控件绘制期 `GetRenderer()` 恒空,无法在 paint 中上传纹理(纹理只能引擎侧先行创建);
+- `UIRoot` 不持有 `IUIRenderer` → 控件绘制期 `GetRenderer()` 恒空,无法在 paint 中上传纹理(纹理只能引擎侧先行创建);
 - 悬停 Enter/Leave 合成事件未透传 `Sequence/FrameId`,录制回放会漏掉悬停事件;
 - `Widget::SetPivot` 无失效(直接改成员),经 CanvasSlot 路径才有 IVisual 覆盖;直接调用会画陈旧帧;
 - 状态位与回调顺序:焦点 `OnFocusGained` 先于 Focused 位置位、Enter 回调先于 Hovered 位 —— 回调内查询状态拿不到"新值";
@@ -83,7 +83,7 @@ freed by: Button::~Button ← PanelWidget::TakeChild ← OnClick 回调
 - `Delegate` 移动构造假设 moved-from vector 为空(标准未保证);`Subscription` 持有 owner 裸指针,owner 先死即悬垂;
 - `FlexibleBox` 每次 measure/arrange 分配插槽指针向量(测量有缓存兜底,arrange 每次脏都分配);
 - `SetRotation` 无有限性校验(`SetOpacity` 有,不一致);`ContainsPoint` 不支持旋转(有 `IsIdentity` 快剔除挡着,正确);
-- 悬停链超过 `kMaxUiDepth`(64)静默截断,无告警;
+- 悬停链超过 `kMaxUIDepth`(64)静默截断,无告警;
 - 线程禁锢仅 Delegate 注释声明,Widget/Dispatcher 无 Debug 断言(§15.3 设计有);
 
 ## 4. 工程卫生
@@ -101,11 +101,11 @@ freed by: Button::~Button ← PanelWidget::TakeChild ← OnClick 回调
 
 | 设计章节 | 现状 | 完成度 |
 |---|---|---|
-| §2 对象模型 | 三态/状态位/测量缓存/Z 序缓存/UiId/悬空钩子全有;**缺反射接入与控件注册表** | 90% |
+| §2 对象模型 | 三态/状态位/测量缓存/Z 序缓存/UIId/悬空钩子全有;**缺反射接入与控件注册表** | 90% |
 | §3 布局 | 锚点 16 预设+Flex 全集+画布 Z 序;grid/wrap 按设计预留;**缺虚拟化列表** | 85% |
 | §4 绘制 | 基础图元全集;缺九宫格/虚线/文本运行;P2-5 裁剪契约缺陷;增量只有根级 | 65% |
 | §5 事件 | 路由状态机完整(目标→冒泡+捕获+焦点+模态+悬停+拖拽+回放 seq);**P0/P1 三处缺陷**;动作系统缺;IME 仅接口 | 70% |
-| §6 窗口门面 | UiRoot 单窗口完整;多窗口 UiApplication 门面缺;平台翻译层属引擎侧未做 | 55% |
+| §6 窗口门面 | UIRoot 单窗口完整;多窗口 UIApplication 门面缺;平台翻译层属引擎侧未做 | 55% |
 | §7 序列化 | 仅 StringId/InternTable 基础;**树编解码/二进制引擎/cook/迁移/热重载/安全上限全缺** | 5% |
 | §8 样式 | Style 失效位已预留,无任何样式表/主题(Palette 也未收编) | 5% |
 | §9 动画 | Tick 空壳 | 5% |

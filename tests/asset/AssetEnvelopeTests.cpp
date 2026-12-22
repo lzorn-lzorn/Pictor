@@ -51,7 +51,7 @@ TEST_CASE(AssetPackCarriesDependencies)
         infra::url::Url::parse("content/fonts/main.ttf"),
         infra::url::Url::parse("content/textures/icon.png"),
     };
-    Asset AssetValue = Asset::fromUrl(Source, EAssetType::UiDesc);
+    Asset AssetValue = Asset::fromUrl(Source, EAssetType::UIDesc);
     REQUIRE(AssetValue.finishLoad(makeBytes(16), Dependencies).has_value());
 
     auto const Packed = AssetValue.pack();
@@ -117,7 +117,7 @@ TEST_CASE(AssetUnpackRejectsCorruptedHeader)
 TEST_CASE(AssetUnpackRejectsTruncatedDependencyTable)
 {
     infra::url::Url const Source = infra::url::Url::parse("content/ui.uid");
-    Asset AssetValue = Asset::fromUrl(Source, EAssetType::UiDesc);
+    Asset AssetValue = Asset::fromUrl(Source, EAssetType::UIDesc);
     REQUIRE(AssetValue.finishLoad(makeBytes(8),
                                   {infra::url::Url::parse("content/fonts/main.ttf")}).has_value());
     auto const Packed = AssetValue.pack();
@@ -146,7 +146,7 @@ TEST_CASE(AssetInferTypeFromUrl)
     CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("icon.png")), EAssetType::Texture);
     CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("albedo.dds")), EAssetType::TextureContainer);
     CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("albedo.ktx2")), EAssetType::TextureContainer);
-    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("panel.uid")), EAssetType::UiDesc);
+    CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("panel.uid")), EAssetType::UIDesc);
     CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("main.ttf")), EAssetType::Font);
     CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("noext")), EAssetType::Unknown);
     CHECK_EQ(Asset::inferTypeFromUrl(infra::url::Url::parse("UPPER.PNG")), EAssetType::Texture);

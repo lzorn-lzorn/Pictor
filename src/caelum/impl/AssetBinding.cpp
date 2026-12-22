@@ -1,14 +1,14 @@
 // AssetBinding.cpp — caelum UI 描述资产集成实现.
 //
 // 转换链(资产 → 控件树):
-//   Asset(UiDesc, 负载 = "pictor.ui/1" JSON 文本) → SerdeJsonEngine → ADT
-//   → UiLoader::load → UiWidgetTree(独占 unique_ptr<Widget> + 告警).
-// 导入方向(JSON 文本 → Asset): UiDescTranslator 校验 JSON 可解析 + schema
-// 自描述, 通过后保留原始文本为负载(解码时再建树, 与 UiLoader 语义一致).
+//   Asset(UIDesc, 负载 = "pictor.ui/1" JSON 文本) → SerdeJsonEngine → ADT
+//   → UILoader::load → UIWidgetTree(独占 unique_ptr<Widget> + 告警).
+// 导入方向(JSON 文本 → Asset): UIDescTranslator 校验 JSON 可解析 + schema
+// 自描述, 通过后保留原始文本为负载(解码时再建树, 与 UILoader 语义一致).
 
 #include <caelum/AssetBinding.hpp>
 
-#include <caelum/UiLoader.hpp>
+#include <caelum/UILoader.hpp>
 
 #include <infra/asset/ImportError.hpp>
 #include <infra/asset/ResourceLimits.hpp>
@@ -23,12 +23,12 @@ namespace caelum::ui {
 
 namespace {
 
-inline constexpr std::string_view UiSchema = "pictor.ui/1";
+inline constexpr std::string_view UISchema = "pictor.ui/1";
 
 /**
- * @brief UiDesc 解码器: JSON 文本负载 → UiWidgetTree。
+ * @brief UIDesc 解码器: JSON 文本负载 → UIWidgetTree。
  */
-class UiAssetCodec final : public infra::asset::IAssetCodec {
+class UIAssetCodec final : public infra::asset::IAssetCodec {
 public:
     std::expected<infra::Any, std::string> decode(infra::asset::Asset const& InAsset) override
     {
@@ -43,15 +43,15 @@ public:
             return std::unexpected(std::string("ui decode: JSON 解析失败: ") + E.what());
         }
 
-        auto Loaded = UiLoader::load(Adt);
+        auto Loaded = UILoader::load(Adt);
         if (!Loaded) {
             return std::unexpected("ui decode: " + Loaded.error());
         }
 
-        auto Tree = std::make_shared<UiWidgetTree::Impl>();
+        auto Tree = std::make_shared<UIWidgetTree::Impl>();
         Tree->Root = std::move(Loaded->Root);
         Tree->Warnings = std::move(Loaded->Warnings);
-        return infra::Any(std::in_place_type_t<UiWidgetTree>(), UiWidgetTree{std::move(Tree)});
+        return infra::Any(std::in_place_type_t<UIWidgetTree>(), UIWidgetTree{std::move(Tree)});
     }
 
     std::expected<std::vector<std::byte>, std::string>
@@ -62,11 +62,11 @@ public:
 };
 
 /**
- * @brief UI 描述源翻译器: JSON 文本 → Asset(UiDesc, 原样负载)。
+ * @brief UI 描述源翻译器: JSON 文本 → Asset(UIDesc, 原样负载)。
  * 类别判定靠导入上下文(扩展名 .uid/.ui); JSON 内的 "schema" 只做负载级
- * 自描述校验(缺失 → 拒绝; 未知版本 → 告警继续, 与 UiLoader 语义一致)。
+ * 自描述校验(缺失 → 拒绝; 未知版本 → 告警继续, 与 UILoader 语义一致)。
  */
-class UiDescTranslator final : public infra::asset::ITranslator {
+class UIDescTranslator final : public infra::asset::ITranslator {
 public:
     [[nodiscard]] std::string_view translatorId() const noexcept override
     {
@@ -147,14 +147,14 @@ public:
                 infra::asset::EImportStage::Translate,
                 "ui: 缺少 \"schema\" 自描述"));
         }
-        if (Schema->asString() != UiSchema) {
+        if (Schema->asString() != UISchema) {
             Context.Diagnostics.push_back(
-                "ui: 未知 schema \"" + Schema->asString() + "\"(按 " + std::string(UiSchema)
+                "ui: 未知 schema \"" + Schema->asString() + "\"(按 " + std::string(UISchema)
                 + " 继续; 未知字段将被忽略)");
         }
         Context.Diagnostics.push_back("ui: 描述文本校验通过");
         return infra::asset::Asset::fromBytes(
-            std::move(Source), infra::asset::EAssetType::UiDesc, Bytes);
+            std::move(Source), infra::asset::EAssetType::UIDesc, Bytes);
     }
 };
 
@@ -164,8 +164,8 @@ void registerAssetIntegration(infra::asset::TranslatorRegistry& Translators,
                               infra::asset::AssetCodecRegistry& Codecs)
 {
     // 每类独立实例(注册表持有所有权); 重复调用被注册表拒绝 → 幂等。
-    Codecs.registerCodec(UiDescAssetType, std::make_unique<UiAssetCodec>());
-    Translators.add(std::make_unique<UiDescTranslator>());
+    Codecs.registerCodec(UIDescAssetType, std::make_unique<UIAssetCodec>());
+    Translators.add(std::make_unique<UIDescTranslator>());
 }
 
 // ============================ 管线步骤 =======================================
@@ -179,7 +179,7 @@ inline constexpr size_t MaxWalkDepth = 64;
  *        提取为资产依赖(Asset::addDependency → 依赖表 → 数据库失效查询)。
  *        确定性: 文档序(JSON 对象保持插入顺序); 重复引用幂等去重。
  */
-class UiDependencyStep final : public infra::asset::IPipelineStep {
+class UIDependencyStep final : public infra::asset::IPipelineStep {
 public:
     [[nodiscard]] std::string_view stepId() const noexcept override
     {
@@ -191,7 +191,7 @@ public:
     std::expected<void, infra::asset::ImportError>
     run(infra::asset::Asset& AssetValue, infra::asset::PipelineContext const& Context) override
     {
-        if (AssetValue.type() != UiDescAssetType) {
+        if (AssetValue.type() != UIDescAssetType) {
             return std::unexpected(infra::asset::makeImportError(
                 infra::asset::EImportErrorCode::StepFailed, infra::asset::EImportStage::Pipeline,
                 "ui.extract_dependencies: 类别不适用"));
@@ -261,13 +261,13 @@ private:
 
 void registerPipelineSteps(infra::asset::PipelineConfig& Pipelines)
 {
-    if (Pipelines.findFor(UiDescAssetType) != nullptr) {
+    if (Pipelines.findFor(UIDescAssetType) != nullptr) {
         return;   // 首注生效(幂等)
     }
-    infra::asset::Pipeline UiPipeline;
-    UiPipeline.setPipelineId("ui.v1");
-    UiPipeline.addStep(std::make_unique<UiDependencyStep>());
-    Pipelines.PerType.emplace_back(UiDescAssetType, std::move(UiPipeline));
+    infra::asset::Pipeline UIPipeline;
+    UIPipeline.setPipelineId("ui.v1");
+    UIPipeline.addStep(std::make_unique<UIDependencyStep>());
+    Pipelines.PerType.emplace_back(UIDescAssetType, std::move(UIPipeline));
 }
 
 } // namespace caelum::ui

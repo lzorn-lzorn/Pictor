@@ -32,7 +32,7 @@ struct FramePacket
     ui::UISubmission        Ui;               // 拷贝自 caelum 后端列表(值语义, 渲染线程独占消费)
     RenderSettings          SettingsSnapshot; // 快照(游戏线程 setSettings 时也更新包内副本)
     uint64_t                FrameNumber{0};
-    bool                    HasUi{false};
+    bool                    HasUI{false};
 };
 
 } // namespace pictor::mirfak

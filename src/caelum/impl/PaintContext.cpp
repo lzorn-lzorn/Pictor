@@ -8,7 +8,6 @@
 
 #include <caelum/Error.hpp>
 #include <caelum/TextLayout.hpp>
-#include <caelum/WidgetGeometry.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -65,7 +64,6 @@ float PaintContext::currentOpacity() const noexcept
 void PaintContext::beginSegment()
 {
     Segment.clear();
-    WrapperBase = currentTransform();   // 祖先链基准(包装空间换算)
     SegmentOpen = true;
     ForceBatchBreak = true;   // 段边界: 下一批次不与上一段的末批次合并
 }
@@ -86,8 +84,9 @@ void PaintContext::appendCachedSegment(PaintSegment const& Segment)
     {
         return;
     }
-    // 重烘焙(评审 P2-9): 顶点/裁剪为包装空间, 按当前(含祖先)变换/透明度/
-    // 裁剪重新发射 —— 祖先变换/透明度变化不影响缓存正确性.
+    // 重烘焙(评审 P2-9/P0-1): 顶点/裁剪为局部空间, 按当前(含自身 wrapper
+    // 与祖先)变换/透明度/裁剪重新发射恰好一次 —— 祖先与自身变换变化不影响
+    // 缓存正确性(自身变换变化会经失效位触发重记录).
     Transform const B = currentTransform();
     const float Opacity = currentOpacity();
     const std::optional<Rect> ParentClip = effectiveClip();
@@ -102,7 +101,7 @@ void PaintContext::appendCachedSegment(PaintSegment const& Segment)
     }
     for (PaintSegment::Batch const& Batch : Segment.Batches)
     {
-        // 包装空间裁剪 → 根空间; 按 IgnoreParentClip 与当前生效裁剪合成
+        // 局部空间裁剪 → 根空间(一次烘焙); 按 IgnoreParentClip 与当前生效裁剪合成
         // (当前生效裁剪已含自身包装裁剪, 相交幂等).
         std::optional<Rect> RootClip =
             Batch.Clip ? std::optional<Rect>(transformedBounds(B, *Batch.Clip)) : std::nullopt;
@@ -137,14 +136,16 @@ void PaintContext::appendMesh(std::span<UIVertex const> Vertices,
     {
         return;
     }
-    // 分段记录(评审 P2-9): 换算到**包装空间** —— Rel = 当前变换 ∘ 包装基准逆.
-    // 顶点/裁剪存包装空间, 重发射时按新的(含祖先)变换烘焙.
+    // 分段记录(评审 P2-9/P0-1): 顶点/裁剪存**局部空间**(Rel = 恒等).
+    // 重发射时按当前(含自身 wrapper 的)变换烘焙恰好一次 —— 若记录期也烘
+    // 自身 wrapper(旧实现), 干净帧重放会把 wrapper 应用两次: 顶点整体
+    // 搬移、批次裁剪双移后与父裁剪相交成空矩形 → 整批被剔除(2026-12-22
+    // 评审 P0-1 实测: frame2 即空裁剪 H=0).
     if (SegmentOpen)
     {
-        Transform const Rel = WidgetGeometry::invert(WrapperBase).compose(currentTransform());
         ClipEntry const& Entry = Clips.back();
         std::optional<Rect> WrapperClip =
-            Entry.Local ? std::optional<Rect>(transformedBounds(Rel, *Entry.Local)) : std::nullopt;
+            Entry.Local ? std::optional<Rect>(*Entry.Local) : std::nullopt;
         if (!Segment.Batches.empty() && Segment.Batches.back().Texture == Texture &&
             Segment.Batches.back().Clip == WrapperClip &&
             Segment.Batches.back().IgnoreParentClip == Entry.IgnoreParent)
@@ -166,7 +167,7 @@ void PaintContext::appendMesh(std::span<UIVertex const> Vertices,
         for (UIVertex const& Src : Vertices)
         {
             UIVertex V = Src;
-            V.Position = Rel.transformPoint(Src.Position);
+            V.Position = Src.Position;   // 局部空间原样存储(自身 wrapper 留待重发射烘焙)
             Segment.Vertices.push_back(V);
         }
         for (uint32_t Index : Indices)

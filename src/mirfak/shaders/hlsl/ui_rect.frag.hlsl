@@ -27,6 +27,12 @@ float RoundedRectCoveragePx(float2 P, float2 Center, float2 HalfSize, float Radi
 {
     float2 Q = abs(P - Center) - HalfSize + Radius;
     float Dist = min(max(Q.x, Q.y), 0.0) + length(max(Q, 0.0)) - Radius;
+    if (AaWidth <= 0.0)
+    {
+        // 直边矩形(半径 0): 硬边填充, 不引入 1px 平滑带 —— 批次 AABB 边缘
+        // 不得被淡化(smoothstep(0,0,x) 未定义, 显式分支)。
+        return Dist < 0.0 ? 1.0 : 0.0;
+    }
     return 1.0 - smoothstep(-AaWidth, AaWidth, Dist);
 }
 
@@ -35,7 +41,9 @@ float4 main(PSInput Input) : SV_Target
     float2 Center = 0.5 * (Push.Rect.xy + Push.Rect.zw);
     float2 HalfSize = 0.5 * (Push.Rect.zw - Push.Rect.xy);
     float Radius = min(Push.Params.x, min(HalfSize.x, HalfSize.y));
-    float Coverage = RoundedRectCoveragePx(Input.Pixel, Center, HalfSize, Radius, max(Push.Params.z, 1.0));
+    // AA 仅圆角矩形启用(半径 > 0); 直边矩形关闭, 消除 AABB 边缘淡化带。
+    float AaWidth = (Push.Params.x > 0.0) ? max(Push.Params.z, 1.0) : 0.0;
+    float Coverage = RoundedRectCoveragePx(Input.Pixel, Center, HalfSize, Radius, AaWidth);
     if (Coverage <= 0.0)
     {
         discard;

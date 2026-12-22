@@ -10,6 +10,7 @@
 //     渲染线程(W4: 帧首消费重建交换链)。本模块是帧驱动链的第一环 —— ui /
 //     game 依赖本模块的帧输入与交换链状态(经注册表 find("renderer") 跨模块接线)。
 
+#include <cstdint>
 #include <expected>
 
 #include <infra/launcher/driver/InfraDriver.hpp>
@@ -45,6 +46,13 @@ public:
 private:
     infra::InfraDriver& Driver;
     RendererSubsystem* Subsystem = nullptr;   // 所有权在引擎注册表; 此处仅访问
+
+    // P1-4 重建/跳过策略状态(主线程 tick 独占):
+    float    DeviceLostCooldown{0.0f};        // 设备丢失重建冷却(≥1s 才重试)
+    uint32_t ConsecutiveSkips{0};             // 连续 Skipped 帧计数(OutOfDate 自愈)
+    bool     EverRendered{false};             // 是否已观察到 Rendered 状态(首帧前
+                                              // Skipped 为初始值, 不得计入自愈计数
+                                              // —— 否则启动即误触发一次 resize)
 };
 
 } // namespace pictor

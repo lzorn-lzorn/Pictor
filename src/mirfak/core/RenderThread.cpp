@@ -107,6 +107,19 @@ bool RenderThread::submitFrame(FramePacket Packet)
     return true;
 }
 
+bool RenderThread::hasCapacity() const noexcept
+{
+    std::lock_guard Lock(Mutex);
+    return Worker.joinable() && !Stopping &&
+           WriteIndex - ReadIndex < FramePacketSlots;
+}
+
+uint64_t RenderThread::consumedFrames() const noexcept
+{
+    std::lock_guard Lock(Mutex);
+    return ReadIndex;
+}
+
 void RenderThread::enqueueResize(uint32_t Width, uint32_t Height)
 {
     if (Width == 0 || Height == 0) {

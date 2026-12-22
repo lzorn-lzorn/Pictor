@@ -4,25 +4,25 @@
 // ============================================================================
 //
 // W1 UI 中间层数据契约(设计依据: docs/渲染线程数据表示与通道设计报告.md §3.2):
-//   控件树(逻辑线程) --烘焙--> RUiElement 流 --排序/合并--> UIDrawList(GPU 形态).
-//   * RUiElement —— 排序/合并/身份的最小描述单元(对应 UE FSlateDrawElement);
-//   * RUiBatch   —— 合并后的批次描述(对应 UE FSlateBatchData);
-//   * RUiFrame   —— 跨线程边界的帧快照: 只含值数据与 span, 无裸指针/无锁.
+//   控件树(逻辑线程) --烘焙--> RUIElement 流 --排序/合并--> UIDrawList(GPU 形态).
+//   * RUIElement —— 排序/合并/身份的最小描述单元(对应 UE FSlateDrawElement);
+//   * RUIBatch   —— 合并后的批次描述(对应 UE FSlateBatchData);
+//   * RUIFrame   —— 跨线程边界的帧快照: 只含值数据与 span, 无裸指针/无锁.
 //
 // 与报告/任务书 spec 的偏差(均有明确理由, 见对应注释):
-//   ① 报告断言 sizeof(RUiElement) <= 64 与字段清单矛盾(仅 LocalRect+ClipRect+
+//   ① 报告断言 sizeof(RUIElement) <= 64 与字段清单矛盾(仅 LocalRect+ClipRect+
 //      Color 已 48B, 全字段最小 88B 且无填充), 断言按真实布局收紧为 == 88.
-//   ② RUiFrame 增补 RawVertices/RawIndices 直通 span, RUiBatch 增补顶点/索引
+//   ② RUIFrame 增补 RawVertices/RawIndices 直通 span, RUIBatch 增补顶点/索引
 //      区间: caelum 批是网格粒度(圆角扇形/旋转四边形/文本串多 quad), 仅靠
 //      Rect+UV 元素无法逐像素还原; 直通通道保证 MergeToDrawList 输出与原
 //      CaelumMirfakBackend 直译逐字节一致(像素不变是硬约束). 纯元素流
 //      生产者把这两处留空即可, 元素路径语义不受影响.
-//   ③ MergeToDrawList 增补 OutBatches 出参: 批次描述是合并产物, 而 RUiFrame
+//   ③ MergeToDrawList 增补 OutBatches 出参: 批次描述是合并产物, 而 RUIFrame
 //      的 span 视图无法扩容, 产物必须经可变容器传出.
-//   ④ 元素 BatchId 回填: RUiFrame::Elements 为 const span, 合并函数不能写入;
+//   ④ 元素 BatchId 回填: RUIFrame::Elements 为 const span, 合并函数不能写入;
 //      由持有可变元素缓冲的调用方在合并后调 fillBatchIds 完成(语义等价).
 //
-// 生命周期约定: RUiFrame 的所有 span 指向适配层持有的帧内 vector, 有效期 =
+// 生命周期约定: RUIFrame 的所有 span 指向适配层持有的帧内 vector, 有效期 =
 //   本次 endFrame 起至下一次 canBeginFrame 清空前; 严禁跨帧持有(线程契约:
 //   跨线程只出现句柄与值拷贝, span 所指内存由生产端保活).
 //
@@ -30,7 +30,7 @@
 //   直译; 合法裁剪矩形恒非负), 合并时还原为 UIDrawCommand::Clip = nullopt.
 //
 // PushClip/PopClip 枚举本次为占位(旋转/缩放裁剪预留 stencil 路径), 不产生
-// 该类型元素; RWidgetMirror 本次不实现(RUiFrame::Mirror 恒 nullptr).
+// 该类型元素; RWidgetMirror 本次不实现(RUIFrame::Mirror 恒 nullptr).
 
 #include <cstddef>
 #include <cstdint>
@@ -51,14 +51,14 @@ struct WidgetTag {};
 using WidgetRef = infra::Handle<WidgetTag>;
 
 /** @brief UI 图元种类(报告 §3.2; PushClip/PopClip 为占位, 本次不产生). */
-enum class EUiPrim : uint8_t { Rect, TexturedRect, Text, NinePatch, PushClip, PopClip };
+enum class EUIPrim : uint8_t { Rect, TexturedRect, Text, NinePatch, PushClip, PopClip };
 
 // ==== 元素(设计目标 ≤64B; 真实布局见断言, 偏差①) ==========================
 
 /** @brief 元素流单元(对应 UE FSlateDrawElement; 全部平凡可析构/可拷贝). */
-struct RUiElement
+struct RUIElement
 {
-    EUiPrim          Prim;             // 图元种类(解释 PrimData)
+    EUIPrim          Prim;             // 图元种类(解释 PrimData)
     uint8_t          Layer;            // 逻辑面板层(排序高位键)
     uint16_t         SortKey;          // 层内画家序(z 已烘焙)
     WidgetRef        Owner;            // 调试/热点/失效回查
@@ -79,33 +79,33 @@ struct RUiElement
 // 布局回归守护(相对偏移式: 对 LinearColor4D 的对齐变化(如 16B SIMD)不敏感;
 // Color 之前允许对齐填充; 真实大小见最终 sizeof 断言, 偏差① —— 设计目标
 // ≤64B 在字段清单下不可行).
-static_assert(offsetof(RUiElement, LocalRect) == offsetof(RUiElement, Owner) + sizeof(WidgetRef),
+static_assert(offsetof(RUIElement, LocalRect) == offsetof(RUIElement, Owner) + sizeof(WidgetRef),
               "LocalRect 紧随 Owner");
-static_assert(offsetof(RUiElement, ClipRect) == offsetof(RUiElement, LocalRect) + sizeof(Rect),
+static_assert(offsetof(RUIElement, ClipRect) == offsetof(RUIElement, LocalRect) + sizeof(Rect),
               "ClipRect 紧随 LocalRect");
-static_assert(offsetof(RUiElement, Color) >= offsetof(RUiElement, ClipRect) + sizeof(Rect),
+static_assert(offsetof(RUIElement, Color) >= offsetof(RUIElement, ClipRect) + sizeof(Rect),
               "Color 不早于 ClipRect 结束");
-static_assert(offsetof(RUiElement, Color) % alignof(infra::LinearColor4D) == 0,
+static_assert(offsetof(RUIElement, Color) % alignof(infra::LinearColor4D) == 0,
               "Color 满足自身对齐(允许前置填充)");
-static_assert(offsetof(RUiElement, PrimData) == offsetof(RUiElement, Color) + sizeof(infra::LinearColor4D),
+static_assert(offsetof(RUIElement, PrimData) == offsetof(RUIElement, Color) + sizeof(infra::LinearColor4D),
               "PrimData 紧随 Color");
-static_assert(offsetof(RUiElement, CornerRadius) == offsetof(RUiElement, PrimData) + sizeof(decltype(RUiElement::PrimData)),
+static_assert(offsetof(RUIElement, CornerRadius) == offsetof(RUIElement, PrimData) + sizeof(decltype(RUIElement::PrimData)),
               "CornerRadius 紧随 PrimData");
-static_assert(offsetof(RUiElement, BatchId) == offsetof(RUiElement, CornerRadius) + sizeof(float),
+static_assert(offsetof(RUIElement, BatchId) == offsetof(RUIElement, CornerRadius) + sizeof(float),
               "BatchId 紧随 CornerRadius");
-static_assert(sizeof(RUiElement) <= 96, "RUiElement 大小上限守护");
-static_assert(std::is_trivially_copyable_v<RUiElement>, "元素须平凡可拷贝(跨线程值传递)");
-static_assert(std::is_trivially_destructible_v<RUiElement>, "元素须平凡可析构(union 成员契约)");
+static_assert(sizeof(RUIElement) <= 96, "RUIElement 大小上限守护");
+static_assert(std::is_trivially_copyable_v<RUIElement>, "元素须平凡可拷贝(跨线程值传递)");
+static_assert(std::is_trivially_destructible_v<RUIElement>, "元素须平凡可析构(union 成员契约)");
 
 // ==== 批次(对应 UE FSlateBatchData) =======================================
 
 /** @brief 批次描述: 元素区间 + (直通模式下的)顶点/索引区间. */
-struct RUiBatch
+struct RUIBatch
 {
     uint16_t Layer{0}; uint8_t BlendMode{0}; uint8_t _pad{0};
     uint32_t TextureSlot{0}; uint32_t ShaderId{0};
     uint32_t FirstElement{0}; uint32_t ElementCount{0};
-    // 增补(偏差②): 直通几何区间, 指向 RUiFrame::RawVertices/RawIndices;
+    // 增补(偏差②): 直通几何区间, 指向 RUIFrame::RawVertices/RawIndices;
     // 元素模式合并时由 MergeToDrawList 按同一语义回填.
     uint32_t FirstVertex{0}; uint32_t VertexCount{0};
     uint32_t FirstIndex{0}; uint32_t IndexCount{0};
@@ -124,11 +124,11 @@ struct RWidgetMirror
 // ==== 帧快照(双缓冲, 帧边界交换指针) ======================================
 
 /** @brief 一帧 UI 快照(渲染线程只读; span 生命周期见文件头约定). */
-struct RUiFrame
+struct RUIFrame
 {
     uint32_t FrameNumber{0};
-    std::span<const RUiElement> Elements;   // 已按 (Layer, SortKey) 排序
-    std::span<const RUiBatch>   Batches;
+    std::span<const RUIElement> Elements;   // 已按 (Layer, SortKey) 排序
+    std::span<const RUIBatch>   Batches;
     std::span<const UIVertex>   RawVertices;   // 增补(偏差②): 直通顶点
     std::span<const uint32_t>   RawIndices;    // 增补(偏差②): 直通索引
     bool Changed{true};                       // 保留模式: false = 复用上帧 GPU 缓冲
@@ -152,13 +152,13 @@ struct RUiFrame
  *        每个元素贡献 4 顶点 + 6 索引(pushRect 同款几何, UV 取 PrimData.Image
  *        的 U0V0U1V1, Textured=true 时 TextureSlot 生效); 每条命令 = 一个批次.
  */
-void MergeToDrawList(RUiFrame const& Frame, std::vector<RUiBatch>& OutBatches, UIDrawList& Out);
+void MergeToDrawList(RUIFrame const& Frame, std::vector<RUIBatch>& OutBatches, UIDrawList& Out);
 
 /**
  * @brief 合并后回填元素 BatchId(偏差④: 合并函数只见 const span).
  * @param Elements 可变元素缓冲(适配层持有).
  * @param Batches  批次描述(直通模式的输入或元素模式的合并产物).
  */
-void fillBatchIds(std::span<RUiElement> Elements, std::span<RUiBatch const> Batches) noexcept;
+void fillBatchIds(std::span<RUIElement> Elements, std::span<RUIBatch const> Batches) noexcept;
 
 } // namespace pictor::mirfak::ui

@@ -9,7 +9,7 @@
 #pragma once
 
 #include <caelum/Events.hpp>
-#include <caelum/Widget.hpp>
+#include <caelum/widgets/Widget.hpp>
 
 #include <caelum/Delegate.hpp>
 
@@ -107,9 +107,9 @@ public:
     explicit Dispatcher(Widget& Root);
 
     // ---- 引擎注入入口(平台事件翻译后调用) ----
-    void processPointerEvent(UiPointerEvent Event);
-    void ProcessKeyEvent(UiKeyEvent Event);
-    void ProcessTextEvent(UiTextEvent Event);
+    void processPointerEvent(UIPointerEvent Event);
+    void ProcessKeyEvent(UIKeyEvent Event);
+    void ProcessTextEvent(UITextEvent Event);
 
     // ---- 显式指针捕获(§5.3 滑条/拖拽把手) ----
     void setPointerCapture(Widget& W);
@@ -134,7 +134,7 @@ public:
 
     // ---- 扩展点(冷路径) ----
     Delegate<void(ECursorShape)> OnCursorChanged;             // 光标形状变化时通知引擎(§6.3)
-    Delegate<void(UiKeyEvent const&)> OnUnhandledKey;         // 未消费按键 → 动作表(§5.6)
+    Delegate<void(UIKeyEvent const&)> OnUnhandledKey;         // 未消费按键 → 动作表(§5.6)
 
 private:
     struct PointerSession
@@ -154,11 +154,11 @@ private:
 
     void guardCachedPointers();
     Widget* hitTest(Point P);
-    void updateHover(Widget* NewTarget, UiPointerEvent const& SourceEvent);
+    void updateHover(Widget* NewTarget, UIPointerEvent const& SourceEvent);
     void updateCursor(Widget* HoverTarget);
-    EventReply dispatchPointer(Widget* Target, bool Bubble, UiPointerEvent& Event,
-                               EventReply (Widget::*Fn)(UiPointerEvent const&, Point));
-    EventReply dispatchKey(Widget* Target, UiKeyEvent const& Event);
+    EventReply dispatchPointer(Widget* Target, bool Bubble, UIPointerEvent& Event,
+                               EventReply (Widget::*Fn)(UIPointerEvent const&, Point));
+    EventReply dispatchKey(Widget* Target, UIKeyEvent const& Event);
     void clearPress() noexcept { Primary = {}; }
     // 线程禁锢断言(评审 P3, §15.3).
     void assertOwnerThread() const noexcept;
@@ -174,8 +174,9 @@ private:
     ECursorShape LastCursor{ECursorShape::Arrow};
     bool TreeDirty{false};
     // 命中缓存(§15.1 指针移动: 缓存目标重验, 失败才全树遍历; 评审 P2-4).
+    // 评审 P1-8: 缓存命中判定每次重算 localizePoint(祖先布局移动即失效,
+    // 正确性优先), 故指针位置缓存 HitCachePos 删除(存而不用).
     Widget* HitCache{nullptr};
-    Point HitCachePos{};
     bool HitCacheisValid{false};
     uint64_t FullhitTestCount{0};
     std::thread::id OwnerThread{std::this_thread::get_id()};

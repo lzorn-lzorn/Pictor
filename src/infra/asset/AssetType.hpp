@@ -29,7 +29,7 @@ enum class EAssetType : uint32_t {
     Texture = 8,   // 纹理(负载 = PNG/JPEG/WebP 等原始编码字节, 解码走 infra::texture;
                    // UI 精灵 vs PBR 贴图的策略差异由导入设置/管线预设承载)
     TextureContainer = 9, // 容器纹理 KTX1/KTX2/DDS(负载 = 容器字节; 解码走 infra::texture)
-    UiDesc = 10,   // UI 描述(caelum widget 树; 负载 = "pictor.ui/1" JSON 文本)
+    UIDesc = 10,   // UI 描述(caelum widget 树; 负载 = "pictor.ui/1" JSON 文本)
     Font = 11,     // 字体(负载 = TTF/OTF/TTC/WOFF/WOFF2 原始字节, 见 font/FontFile.hpp)
     Audio = 12,    // 音频
     Shader = 13,   // 着色器

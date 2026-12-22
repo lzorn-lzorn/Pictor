@@ -387,19 +387,33 @@ struct ExecContext
 class RdgExecutor
 {
 public:
-    explicit RdgExecutor(rhi::RDevice& Device);
+    /**
+     * @brief 构造执行器。
+     * @param FrameSlots 在途帧槽位数(与 RhiSystem 对齐): 瞬态堆按槽位独立,
+     *                   槽位 fence 退休后才复用同一堆内存(P0-4 跨帧别名)。
+     */
+    explicit RdgExecutor(rhi::RDevice& Device, uint32_t FrameSlots = 2);
     ~RdgExecutor();
 
     RdgExecutor(RdgExecutor const&) = delete;
     RdgExecutor& operator=(RdgExecutor const&) = delete;
 
     /**
+     * @brief 帧首(命令列表 begin 后、execute 前): 切换到 SlotIndex 的独立
+     *        瞬态堆集, 并在该槽位堆被复用(非首轮)时插入一次全管线 drain
+     *        屏障 —— 上一轮帧的 GPU 写对该堆的后续访问可见(跨帧别名闭环)。
+     */
+    void beginFrame(uint32_t SlotIndex, rhi::RCommandList& CommandList);
+
+    /**
      * @brief 执行计划: 分配瞬态资源(别名)→ 按序插屏障 → 跑回调。
+     *        帧内别名复用点(前占资源已交还、新区间分配给新资源)自动补
+     *        Undefined 转换 + 全管线 drain 屏障(P0-4)。
      * @param Out 解析出的设备资源(帧末 releaseTransient 后可丢弃)
      */
     void execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, ExecContext& Out);
 
-    /** @brief 帧末: 全部瞬态子分配交还堆(下一帧复用)。 */
+    /** @brief 帧末: 全部瞬态子分配交还当前槽位堆(下一轮同槽位帧复用)。 */
     void releaseTransient() noexcept;
 
 private:

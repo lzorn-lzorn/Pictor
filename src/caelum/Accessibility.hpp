@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include <caelum/UiTypes.hpp>
+#include <caelum/UITypes.hpp>
 
 #include <string>
 #include <vector>

@@ -93,7 +93,7 @@
 - [ ] Windows 用 `WINDOWS_EXPORT_ALL_SYMBOLS` 导出 Engine 的 C++ API; 非 Windows
       依赖默认可见性, **未显式标记**(无 `PICTOR_ENGINE_API`)。需验证 Game 在
       Linux/macOS 上能否解析 Engine 的 C++ 符号(`RendererSubsystem::frameMouse`、
-      `UiSubsystem::root`、ISubModule 相关等), 或决定收紧为
+      `UISubsystem::root`、ISubModule 相关等), 或决定收紧为
       `-fvisibility=hidden` + 显式导出宏。
 
 ### 动态模块加载与运行时部署

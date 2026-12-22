@@ -15,7 +15,7 @@
 //                        头文件已冻结); set≠0 由所属 Pass 直接绑定(生成文件
 //                        注释记录, 如 ui_rect 的 set1 合成图像采样器);
 //   * PushConstantSize —— push constant 结构大小(与 render::SceneObjectPush /
-//                        ui::UiPushConstants 对齐, 由反射保证一致)。
+//                        ui::UIPushConstants 对齐, 由反射保证一致)。
 //
 // 契约缺口说明: 材质系统(v1)只管理 set0 的实例 UBO; ui_rect 的 set1 采样器
 // 由 UI Pass 按 UIShaderLayout 契约直接绑定, 故不在 LayoutEntries 中出现。
@@ -28,7 +28,7 @@ namespace {
 
 // ---------------------------------------------------------------------------
 // 本段已由 ShaderReflect 生成维护, 手工修改会被覆盖!
-// 提供 GeneratedSceneUnlitManifest() / GeneratedUiRectManifest() /
+// 提供 GeneratedSceneUnlitManifest() / GeneratedUIRectManifest() /
 // GeneratedBlitManifest() / GeneratedSceneDepthManifest() /
 // GeneratedBloomBrightManifest() / GeneratedBloomBlurManifest() /
 // GeneratedBloomCompositeManifest() / GeneratedCullManifest() /
@@ -62,7 +62,7 @@ ShaderManifest const* findBuiltinManifest(std::string_view Name)
     static Entry const Entries[] = {
         { SceneUnlitShader,     GeneratedSceneUnlitManifest() },
         { SceneLineShader,      GeneratedSceneLineManifest() },
-        { UIRectShader,         GeneratedUiRectManifest() },
+        { UIRectShader,         GeneratedUIRectManifest() },
         { BlitShader,           GeneratedBlitManifest() },
         { SceneDepthShader,     GeneratedSceneDepthManifest() },
         { BloomBrightShader,    GeneratedBloomBrightManifest() },

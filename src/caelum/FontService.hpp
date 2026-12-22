@@ -3,8 +3,11 @@
 // 排版(整形/度量/换行)经 infra/platform/font 的 FontTextBackend(FreeType +
 // HarfBuzz 低层封装); 本服务持有灰度字形图集页(1024² RGBA8)并经
 // IUIRenderer 创建/更新/销毁 —— 图集纹理随服务关闭失效.
-// 线程契约: initialize / loadFont / createTextLayout / shutdown 须在渲染器
-// 无活动帧时进行; 全部调用在主线程; 图集上传立即执行.
+// 线程契约: 全部调用在主线程. 图集上传**可发生在活动帧内**(文本控件的
+// 惰性字形重建位于 Root::frame 的帧区间, 评审 2026-12-22 P1-4), 因此
+// IUIRenderer 实现必须对帧内纹理创建/更新/销毁做线程安全队列化(mirfak
+// 后端经渲染线程命令通道保证); initialize/shutdown 仍须在渲染器无帧时
+// 进行; 设备丢失经 invalidateAtlases 销毁并重建图集(字体句柄保留).
 
 #pragma once
 
@@ -41,6 +44,14 @@ public:
     void initialize(IUIRenderer& Renderer);
     [[nodiscard]] bool isInitialized() const noexcept;
     void shutdown() noexcept;
+
+    /**
+     * @brief 设备丢失/渲染器重建后调用(评审 P1-4): 销毁全部图集纹理并
+     *        清空字形缓存 —— 后续 createTextLayout 自动重新光栅化+上传;
+     *        字体句柄与回退链保留.
+     * @note 须在渲染器可用时调用(销毁经绑定的 IUIRenderer::destroyTexture).
+     */
+    void invalidateAtlases();
 
     FontService(FontService const&) = delete;
     FontService& operator=(FontService const&) = delete;

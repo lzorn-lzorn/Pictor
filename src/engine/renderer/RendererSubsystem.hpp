@@ -78,6 +78,20 @@ public:
      */
     [[nodiscard]] render::WindowMetrics windowMetrics() const noexcept;
 
+    /**
+     * @brief 渲染服务最近帧状态为 DeviceLost(设备丢失, 需整体重建)。
+     */
+    [[nodiscard]] bool isDeviceLost() const noexcept;
+
+    /**
+     * @brief 设备丢失重建闭环(P1-4): 停渲染线程 → 排空在途帧 → 清 GPU 侧
+     *        缓存(invalidateDeviceResources 调用点)→ 释放渲染服务 → 关闭并
+     *        重建 RhiSystem(窗口句柄/当前像素尺寸从平台层重取, 与
+     *        InfraDriver::bootRhi 同路径)→ 重建渲染服务并重启渲染线程。
+     * @return 全链路成功; 任一步失败保持关闭态(下一帧可重试)。
+     */
+    std::expected<void, infra::TaskError> tryRecoverDevice();
+
 private:
     infra::InfraDriver& Driver;
     render::MouseState FrameMouse;

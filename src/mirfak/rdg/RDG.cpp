@@ -25,6 +25,8 @@
 
 #include <mirfak/rdg/RDG.hpp>
 
+#include <infra/logger/Logger.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -38,11 +40,14 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace pictor::mirfak::rdg
 {
+
+DECLARE_LOG_CATEGORY(LogRdg, "#C0392B");
 
 // ============================================================================
 // 内部工具(匿名命名空间)
@@ -231,13 +236,12 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(Resource.Buffer.Usage.Value);
             Hash.addValue(static_cast<uint8_t>(Resource.Buffer.Transient ? 1 : 0));
             Hash.addValue(static_cast<uint8_t>(Resource.Buffer.External ? 1 : 0));
-            // 外部资源按导入对象身份参与哈希: 交换链图像每帧轮转, 计划必须
-            // 跟随当帧图像重建 —— 计划存储 Imported 供执行器绑定, 缓存命中
-            // 却绑定过期图像是渲染错帧级别的缺陷。
-            if (Resource.Buffer.External)
-            {
-                Hash.addValue(reinterpret_cast<uintptr_t>(Resource.Buffer.Imported.get()));
-            }
+            // 外部资源导入对象身份不参与哈希(2026-12-22 实机 5fps 根因修复):
+            // 交换链图像每帧轮转, 指针入哈希会使计划哈希逐帧变化 → RdgCache 与
+            // 执行器材质化缓存每帧失效 → 全部图像/缓冲每帧创建+销毁(MoltenVK/
+            // Metal 每帧驻留集 add/remove 内核 trap, 实测数秒崩坏到 1~6fps)。
+            // "缓存计划绑定过期图像"由 compile() 缓存命中路径按当前图声明
+            // 刷新 External.Imported 保证(见 compile 实现)。
         }
         else
         {
@@ -252,10 +256,8 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(static_cast<uint32_t>(Resource.Texture.Samples));
             Hash.addValue(static_cast<uint8_t>(Resource.Texture.Transient ? 1 : 0));
             Hash.addValue(static_cast<uint8_t>(Resource.Texture.External ? 1 : 0));
-            if (Resource.Texture.External)
-            {
-                Hash.addValue(reinterpret_cast<uintptr_t>(Resource.Texture.Imported.get()));
-            }
+            // 同上(缓冲分支注释): 导入对象指针身份不入哈希, 跨帧缓存才能命中;
+            // Imported 的当帧绑定由 compile() 缓存命中路径刷新。
         }
     }
     Hash.addValue(static_cast<uint32_t>(Graph.Passes.size()));
@@ -958,7 +960,25 @@ RdgPlan RDG::compile(RdgCache& Cache) const
 {
     uint64_t const Hash = RDGInternal::computeGraphHash(*this);
     if (RdgPlan const* Cached = Cache.find(Hash))
-        return *Cached;   // 哈希命中直接返回缓存计划
+    {
+        RdgPlan Plan = *Cached;   // 本地副本, 不依赖缓存内指针(put 后可能失效)
+        // 外部资源导入对象按当前帧图声明刷新(2026-12-22 实机 5fps 根因修复):
+        // 哈希不再包含导入指针(交换链图像每帧轮转), 缓存计划携带首帧的
+        // Imported —— 不刷新会把过期交换链图像绑定进本帧(渲染错帧级缺陷)。
+        if (Plan.Resources.size() == Resources.size())
+        {
+            for (uint32_t I = 0; I < Plan.Resources.size(); ++I)
+            {
+                if (!Plan.Resources[I].External)
+                    continue;
+                if (Plan.Resources[I].IsBuffer)
+                    Plan.Resources[I].Buffer.Imported = Resources[I].Buffer.Imported;
+                else
+                    Plan.Resources[I].Texture.Imported = Resources[I].Texture.Imported;
+            }
+        }
+        return Plan;
+    }
 
     RdgPlan Plan = RDGInternal::compileGraph(*this);
     Plan.Hash    = Hash;
@@ -1000,11 +1020,23 @@ struct RdgExecutor::Impl
     RdgPlan const* Plan{nullptr};
     ExecContext*   Out{nullptr};
 
-    // 瞬态子分配记账(本帧): 堆类别(0=图像 / 1=缓冲) + 堆内索引 + 偏移 + 尺寸
+    uint32_t FrameSlots{2};
+    uint32_t ActiveSlot{0};   // beginFrame 写入; execute/releaseTransient 读取(录制线程)
+    uint64_t ExecuteCount{0}; // execute 计数(诊断日志速率限制用)
+
+    // 每槽位独立瞬态堆集(P0-4 跨帧别名): 槽位 fence 退休(RhiSystem::beginFrame
+    // 等待)后才复用同一堆内存, 帧 N-1 在途时帧 N 写不同槽位的堆, 互不踩踏。
+    struct HeapSet
+    {
+        std::array<std::vector<std::shared_ptr<rhi::RTransientHeap>>, 2> Heaps;
+        bool Used{false};   // 该槽位堆是否已被某轮帧使用过(首轮免跨帧屏障)
+    };
+    std::vector<HeapSet> HeapSets;
+
+    // 瞬态子分配记账(本帧): 记录直接持堆引用, 交还不受槽位切换影响
     struct AllocRecord
     {
-        uint32_t HeapClass{0};
-        size_t   HeapIndex{0};
+        std::shared_ptr<rhi::RTransientHeap> Heap;
         uint64_t Offset{0};
         uint64_t Size{0};
     };
@@ -1012,12 +1044,86 @@ struct RdgExecutor::Impl
     std::vector<uint32_t>    AllocResource;   // 记录 → 资源下标
     std::vector<size_t>      ResourceAlloc;   // 资源 → 记录下标(npos = 独立分配/未分配)
 
-    // 每类懒创建的 64MB 瞬态堆; 堆满后追加新堆
-    std::array<std::vector<std::shared_ptr<rhi::RTransientHeap>>, 2> Heaps;
+    // 帧内别名占位记账(P0-4 帧内): 堆区域 → 最后占用资源。占用者交还后
+    // 条目保留(内容已过期), 新占用者 suballocate 命中时登记补 drain 屏障;
+    // beginFrame 清空(跨帧依赖由帧首全管线屏障覆盖)。
+    struct RegionKey
+    {
+        rhi::RTransientHeap const* Heap{nullptr};
+        uint64_t                   Offset{0};
+        bool operator==(RegionKey const&) const = default;
+    };
+    struct RegionKeyHash
+    {
+        size_t operator()(RegionKey const& K) const noexcept
+        {
+            size_t H = std::hash<uintptr_t>{}(reinterpret_cast<uintptr_t>(K.Heap));
+            H ^= std::hash<uint64_t>{}(K.Offset) + 0x9e3779b97f4a7c15ull + (H << 6) + (H >> 2);
+            return H;
+        }
+    };
+    std::unordered_map<RegionKey, uint32_t, RegionKeyHash> RegionOccupant;
 
     // 执行期屏障状态机(与编译期推导同构)与每 pass 入口状态快照
     std::vector<ERdgState> CurrentState;
     std::vector<ERdgState> EntryState;
+
+    // 跨帧材质化缓存(每槽位一份, 评审 2026-12-22 实机 5fps 根因): 旧实现
+    // 每帧为全部非外部资源创建图像/视图/缓冲并在帧末销毁 → Metal 翻译层驱动
+    // 每帧对驻留集做 add/remove 提交(IOGPUResourceGroupUpdateResources 内核
+    // trap, 采样实测 RhiThread 80% 时间在其中), 60fps 数秒内崩坏到 1~6fps。
+    // 修复要点(缺一不可):
+    //  * 构图哈希不再含外部导入指针(交换链图像每帧轮转), 计划哈希跨帧稳定,
+    //    缓存才能命中;
+    //  * 缓存按槽位独立: 槽位 fence 退休(RhiSystem::beginFrame 等待)后才复用
+    //    同一槽位的对象集, 避免"上一轮同槽位帧仍在 GPU 在途时复用其对象"的
+    //    跨帧读写竞争(多槽位轮转下相邻两帧是不同槽位, 各自对象集互不重叠);
+    //  * 瞬态资源命中时仍走 suballocate 重预留(槽位堆 free-list 每轮交还后
+    //    状态一致, first-fit 确定性返回同区间)并比对堆+偏移: 一致 → 复用
+    //    材质化对象且登记本帧分配记录(帧内别名屏障/末次使用交还照常);
+    //    不一致(堆布局变化) → 在新区间重建。旧捷径"命中即跳过 suballocate"
+    //    会让材质化对象占用的区间被分配器当作空闲发给重叠生命周期的其他
+    //    资源 → 无屏障别名踩踏(曾因此产生闪烁伪影的风险)。
+    //  * 外部图像视图按导入图像指针列表缓存(交换链 3 图轮转下单指针缓存
+    //    每帧失效): 每张导入图像只建一次视图, 消除每帧 createImageView churn。
+    //  * 内存需求按资源缓存(计划哈希不变 → 描述符稳定 → 需求稳定): 命中路径
+    //    不再每帧调用 get*MemoryRequirements(其内部为临时 VkBuffer/VkImage
+    //    创建+销毁, 实测每帧 7 次)。
+    struct MaterializedCache
+    {
+        uint64_t PlanHash{0};
+        std::vector<std::shared_ptr<rhi::RImage>> Images;
+        std::vector<std::shared_ptr<rhi::RImageView>> ImageViews;
+        std::vector<std::shared_ptr<rhi::RBuffer>> Buffers;
+        // 瞬态 placed 记账: 资源 → 上轮材质化所用堆区间(命中比对键)。
+        struct PlacedRecord
+        {
+            std::shared_ptr<rhi::RTransientHeap> Heap;
+            uint64_t Offset{~0ull};
+        };
+        std::vector<PlacedRecord> Placed;
+        // 内存需求缓存: 描述符稳定(计划哈希不变)时需求亦稳定 —— 命中路径
+        // 直接用缓存值 suballocate, 消除每帧 get*MemoryRequirements 内部
+        // 临时 vkCreateBuffer/vkCreateImage 的 churn(实测 7 次/帧)。
+        struct ReqRecord
+        {
+            uint64_t Size{0};
+            uint64_t Alignment{0};
+            bool     Valid{false};
+        };
+        std::vector<ReqRecord> BufferReqs;
+        std::vector<ReqRecord> ImageReqs;
+        // 外部图像视图缓存(每资源一个"导入图像指针 → 视图"小列表): 交换链
+        // 图像每帧轮转, 单指针缓存会在 3 图轮转下每帧失效重建(实测 1 视图/
+        // 帧); 按指针存列表后每张图像只建一次视图。
+        struct ExternalViewEntry
+        {
+            std::shared_ptr<rhi::RImage> Image;
+            std::shared_ptr<rhi::RImageView> View;
+        };
+        std::vector<std::vector<ExternalViewEntry>> ExternalViews;
+    };
+    std::vector<MaterializedCache> Materialized;
 };
 
 namespace
@@ -1068,13 +1174,37 @@ makeImageViewDescriptor(TextureDesc const& Desc, std::shared_ptr<rhi::RImage> co
 
 } // namespace
 
-RdgExecutor::RdgExecutor(rhi::RDevice& Device)
+RdgExecutor::RdgExecutor(rhi::RDevice& Device, uint32_t FrameSlots)
     : Impl(std::make_unique<struct Impl>())
     , Device(&Device)
 {
+    Impl->FrameSlots = std::max(1u, FrameSlots);
+    Impl->HeapSets.resize(Impl->FrameSlots);
+    Impl->Materialized.resize(Impl->FrameSlots);
 }
 
 RdgExecutor::~RdgExecutor() = default;
+
+void RdgExecutor::beginFrame(uint32_t SlotIndex, rhi::RCommandList& CommandList)
+{
+    // 1) 交还上一帧残留子分配(防御; 归属槽位由记录内的堆引用保证正确)。
+    releaseTransient();
+
+    // 2) 切换到本帧槽位的独立堆集。
+    Impl->ActiveSlot = SlotIndex % Impl->FrameSlots;
+    Impl->RegionOccupant.clear();           // 帧内占位记账归零(跨帧依赖见下)
+
+    // 3) 跨帧别名屏障(P0-4): 槽位 fence 已退休保证上一轮同槽位帧的 GPU 执行
+    //    完成, 但其瞬态堆写入需要内存依赖才对后续访问可见 —— 插入一次全管线
+    //    drain(General→General = ALL_COMMANDS + MemoryRead|Write)。本帧瞬态
+    //    资源的首屏障仍为 Undefined→X(丢弃旧内容), 二者合起来满足别名内存
+    //    "旧占用者写 → 新占用者访问"依赖。首轮使用(堆全新)无需屏障。
+    if (Impl->HeapSets[Impl->ActiveSlot].Used) {
+        rhi::GlobalBarrier const Drain{rhi::EResourceState::General, rhi::EResourceState::General};
+        CommandList.barriers(std::span<rhi::GlobalBarrier const>(&Drain, 1), {}, {});
+    }
+    Impl->HeapSets[Impl->ActiveSlot].Used = true;
+}
 
 void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, ExecContext& Out)
 {
@@ -1092,6 +1222,44 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
     Out.Buffers.assign(ResCount, {});
     S.ResourceAlloc.assign(ResCount, NoAllocation);
     S.CurrentState.assign(ResCount, ERdgState::Undefined);
+
+    // 诊断(2026-12-22 实机 5fps 根因修复验证): 统计本帧新建的设备对象数。
+    // 稳态下缓存命中帧应为 0 —— 若每帧都在创建, 说明跨帧缓存仍被击穿。
+    size_t CreatedObjects{0};
+
+    // 成员名 Impl 遮蔽嵌套类型名, 这里用 elaborated 说明符取回类型
+    using ExecImpl = struct Impl;
+
+    // 跨帧材质化缓存(每槽位, 评审 2026-12-22): 计划哈希不变 → 复用本槽位
+    // 上一轮的图像/视图/缓冲对象(跳过每帧创建/销毁的驻留集 churn); 哈希或
+    // 资源数变化 → 整缓存作废重建。哈希不再含外部导入指针(compile 侧修复),
+    // 交换链图像轮转不再逐帧击穿缓存。
+    ExecImpl::MaterializedCache& MC = S.Materialized[S.ActiveSlot];
+    bool const CacheHit = MC.PlanHash == Plan.Hash
+                       && MC.Images.size() == ResCount
+                       && MC.ImageViews.size() == ResCount
+                       && MC.Buffers.size() == ResCount
+                       && MC.Placed.size() == ResCount
+                       && MC.BufferReqs.size() == ResCount
+                       && MC.ImageReqs.size() == ResCount
+                       && MC.ExternalViews.size() == ResCount;
+    if (!CacheHit)
+    {
+        MC.PlanHash = Plan.Hash;
+        MC.Images.assign(ResCount, {});
+        MC.ImageViews.assign(ResCount, {});
+        MC.Buffers.assign(ResCount, {});
+        MC.Placed.assign(ResCount, {});
+        MC.BufferReqs.assign(ResCount, {});
+        MC.ImageReqs.assign(ResCount, {});
+        MC.ExternalViews.assign(ResCount, {});
+    }
+    else
+    {
+        Out.Images = MC.Images;
+        Out.ImageViews = MC.ImageViews;
+        Out.Buffers = MC.Buffers;
+    }
     S.EntryState.resize(ResCount);
 
     // ---- 外部资源导入(首屏障由随后插入的 Undefined→目标 转换负责) ----
@@ -1108,22 +1276,46 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         {
             Out.Images[I] = RP.Texture.Imported;
             if (Out.Images[I])
-                Out.ImageViews[I] =
-                    Device->createImageView(makeImageViewDescriptor(RP.Texture, Out.Images[I]));
+            {
+                // 视图缓存(每资源按导入图像指针列表): 交换链 3 图轮转时每张
+                // 图像只建一次视图; 单指针缓存会每帧失效重建(实测 1 视图/帧)。
+                auto& Entries = MC.ExternalViews[I];
+                std::shared_ptr<rhi::RImageView> View;
+                for (auto const& Entry : Entries)
+                {
+                    if (Entry.Image == Out.Images[I])
+                    {
+                        View = Entry.View;
+                        break;
+                    }
+                }
+                if (!View)
+                {
+                    View = Device->createImageView(makeImageViewDescriptor(RP.Texture, Out.Images[I]));
+                    Entries.push_back(ExecImpl::MaterializedCache::ExternalViewEntry{Out.Images[I], View});
+                    ++CreatedObjects;
+                }
+                Out.ImageViews[I] = View;
+            }
         }
     }
 
-    // 成员名 Impl 遮蔽嵌套类型名, 这里用 elaborated 说明符取回类型
-    using ExecImpl = struct Impl;
-
-    // ---- 瞬态堆子分配: 现有堆逐个尝试, 全部满则新开一个 64MB 堆; 失败返回
-    // nullopt(后端不支持或单资源超堆 → 降级独立分配) ----
+    // ---- 瞬态堆子分配: 当前槽位堆集内逐个尝试, 全部满则新开一个 64MB 堆;
+    // 失败返回 nullopt(后端不支持或单资源超堆 → 降级独立分配) ----
+    auto& ActiveHeaps = S.HeapSets[S.ActiveSlot].Heaps;
     auto suballocate = [&](uint32_t HeapClass, uint64_t Size,
                            uint64_t Align) -> std::optional<ExecImpl::AllocRecord>
     {
-        for (size_t H = 0; H < S.Heaps[HeapClass].size(); ++H)
-            if (auto Offset = S.Heaps[HeapClass][H]->suballocate(Size, Align))
-                return ExecImpl::AllocRecord{HeapClass, H, *Offset, Size};
+        for (size_t H = 0; H < ActiveHeaps[HeapClass].size(); ++H)
+            if (auto Offset = ActiveHeaps[HeapClass][H]->suballocate(Size, Align))
+                return ExecImpl::AllocRecord{ActiveHeaps[HeapClass][H], *Offset, Size};
+        // 单资源超堆(请求 > 堆尺寸): 新堆也必然放不下 → 直接返回 nullopt
+        // 走独立分配兜底。严禁新建并遗留"建而未用"的空堆 —— 2026-12-22 实机
+        // 1fps 根因: 112.5MB 的 cluster_light_list 每帧在此新建一个空 64MB
+        // 堆(每槽位×2 次), 空堆逐帧累积 → 显存耗尽 + 驻留集膨胀, 数秒内
+        // 崩坏到 1fps 并把系统卡死。
+        if (Size > TransientHeapSizeBytes)
+            return std::nullopt;
         rhi::TransientHeapDescriptor Desc;
         Desc.Size      = TransientHeapSizeBytes;
         Desc.Alignment = std::max<uint64_t>(1, Align);
@@ -1131,76 +1323,231 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         auto Heap = Device->createTransientHeap(Desc);
         if (!Heap)
             return std::nullopt;
-        S.Heaps[HeapClass].push_back(Heap);
+        ActiveHeaps[HeapClass].push_back(Heap);
         if (auto Offset = Heap->suballocate(Size, Align))
-            return ExecImpl::AllocRecord{HeapClass, S.Heaps[HeapClass].size() - 1, *Offset, Size};
+            return ExecImpl::AllocRecord{Heap, *Offset, Size};
         return std::nullopt;
     };
 
+    // 每 pass 重置的别名复用标志: 本 pass 就绪的瞬态资源复用了本帧旧占用者
+    // 交还的堆区间时置位, 屏障阶段补全管线 drain(P0-4 帧内)。
+    bool AliasDrainNeeded = false;
+    auto noteRegionOccupancy = [&](std::shared_ptr<rhi::RTransientHeap> const& Heap,
+                                   uint64_t Offset, uint32_t Resource)
+    {
+        ExecImpl::RegionKey Key{Heap.get(), Offset};
+        if (S.RegionOccupant.contains(Key)) {
+            // 区间分配器保证旧占用者 LastUse < 本资源 FirstUse(执行已完成),
+            // 但别名内存仍需显式内存依赖 —— 登记补屏障。
+            AliasDrainNeeded = true;
+        }
+        S.RegionOccupant.insert_or_assign(Key, Resource);
+    };
+
     // ---- 资源就绪: External 已导入; Transient 经 MemoryRequirements 落在瞬态堆
-    // (placed 创建), 失败降级独立创建; 非瞬态非外部直接独立创建 ----
+    // (placed 创建), 失败降级独立创建; 非瞬态非外部直接独立创建。
+    // 跨帧缓存命中路径(评审 2026-12-22 实机 5fps 根因修复):
+    //  * 非瞬态 → 直接复用材质化对象(每槽位独立缓存, 槽位 fence 退休后同槽位
+    //    下一轮才复用, 无跨帧在途竞争);
+    //  * 瞬态 → 仍执行 suballocate 重预留本帧区间(槽位堆 free-list 每轮交还后
+    //    恢复, first-fit 确定性返回同区间)并与上轮 Placed 记录比对: 一致 → 复用
+    //    对象并登记分配记录(别名屏障/末次交还照常); 不一致 → 新区间重建对象。
+    //    直接"命中即跳过"会让对象占用的堆区间被分配器当作空闲发给重叠生命
+    //    周期的其他资源, 造成无屏障别名踩踏。
     auto ensureResource = [&](uint32_t I)
     {
         RdgPlan::ResourcePlan const& RP = Plan.Resources[I];
         if (RP.IsBuffer)
         {
             rhi::BufferDescriptor D = toBufferDescriptor(RP.Buffer);
-            std::shared_ptr<rhi::RBuffer> B;
-            if (RP.Transient)
+            if (CacheHit && MC.Buffers[I])
             {
-                if (auto Req = Device->getBufferMemoryRequirements(D))
+                if (!RP.Transient)
+                    return;   // 独立分配对象跨轮复用(每槽位缓存 + fence 退休保证安全)
+                if (!MC.Placed[I].Heap)
+                    return;   // 上轮为独立分配(超堆/placed 被拒): 对象独占内存,
+                              // 直接复用, 不再走 getReqs/suballocate 的每帧 churn
+                ExecImpl::MaterializedCache::ReqRecord& Req = MC.BufferReqs[I];
+                if (!Req.Valid)
                 {
-                    if (auto Rec = suballocate(1, Req->Size, Req->Alignment))
+                    if (auto R = Device->getBufferMemoryRequirements(D))
+                        Req = {R->Size, R->Alignment, true};
+                }
+                if (Req.Valid)
+                {
+                    if (auto Rec = suballocate(1, Req.Size, Req.Alignment))
                     {
-                        if ((B = Device->createPlacedBuffer(D, S.Heaps[1][Rec->HeapIndex], Rec->Offset)))
+                        if (MC.Placed[I].Heap.get() == Rec->Heap.get()
+                            && MC.Placed[I].Offset == Rec->Offset)
+                        {
+                            // 同区间: 复用材质化对象, 登记本帧分配记录
+                            size_t const Idx = S.Allocations.size();
+                            S.Allocations.push_back(*Rec);
+                            S.AllocResource.push_back(I);
+                            S.ResourceAlloc[I] = Idx;
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            return;
+                        }
+                        // 区间与上轮不同(堆布局变化): 在新区间重建材质化对象
+                        if (auto B = Device->createPlacedBuffer(D, Rec->Heap, Rec->Offset))
                         {
                             size_t const Idx = S.Allocations.size();
                             S.Allocations.push_back(*Rec);
                             S.AllocResource.push_back(I);
                             S.ResourceAlloc[I] = Idx;
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            Out.Buffers[I] = B;
+                            MC.Buffers[I] = B;
+                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                            ++CreatedObjects;
+                            return;
+                        }
+                        Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
+                        // placed 被后端拒绝 → 走独立创建
+                    }
+                }
+            }
+            MC.Placed[I] = {};   // 走常规路径: 先清旧 placed 记账(独立创建时保持空)
+            std::shared_ptr<rhi::RBuffer> B;
+            if (RP.Transient)
+            {
+                // 需求查询一次入缓存(计划哈希不变 → 描述符稳定 → 需求稳定),
+                // 命中路径复用, 消除每帧临时 VkBuffer 创建/销毁 churn。
+                if (!MC.BufferReqs[I].Valid)
+                {
+                    if (auto Req = Device->getBufferMemoryRequirements(D))
+                        MC.BufferReqs[I] = {Req->Size, Req->Alignment, true};
+                }
+                if (MC.BufferReqs[I].Valid)
+                {
+                    if (auto Rec = suballocate(1, MC.BufferReqs[I].Size, MC.BufferReqs[I].Alignment))
+                    {
+                        if ((B = Device->createPlacedBuffer(D, Rec->Heap, Rec->Offset)))
+                        {
+                            size_t const Idx = S.Allocations.size();
+                            S.Allocations.push_back(*Rec);
+                            S.AllocResource.push_back(I);
+                            S.ResourceAlloc[I] = Idx;
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                            ++CreatedObjects;
                         }
                         else
                         {
                             // placed 创建被后端拒绝 → 归还子分配, 走独立创建
-                            S.Heaps[1][Rec->HeapIndex]->releaseSuballocation(Rec->Offset, Rec->Size);
+                            Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
                         }
                     }
                 }
             }
             if (!B)
+            {
                 B = Device->createBuffer(D);
-            Out.Buffers[I] = std::move(B);
+                if (B)
+                    ++CreatedObjects;
+            }
+            Out.Buffers[I] = B;
+            MC.Buffers[I] = B;
         }
         else
         {
             rhi::ImageDescriptor D = toImageDescriptor(RP.Texture);
-            std::shared_ptr<rhi::RImage> Img;
-            if (RP.Transient)
+            if (CacheHit && MC.Images[I])
             {
-                if (auto Req = Device->getImageMemoryRequirements(D))
+                if (!RP.Transient)
+                    return;   // 独立分配对象跨轮复用(每槽位缓存 + fence 退休保证安全)
+                if (!MC.Placed[I].Heap)
+                    return;   // 上轮为独立分配(超堆/placed 被拒): 对象独占内存,
+                              // 直接复用, 不再走 getReqs/suballocate 的每帧 churn
+                ExecImpl::MaterializedCache::ReqRecord& Req = MC.ImageReqs[I];
+                if (!Req.Valid)
                 {
-                    if (auto Rec = suballocate(0, Req->Size, Req->Alignment))
+                    if (auto R = Device->getImageMemoryRequirements(D))
+                        Req = {R->Size, R->Alignment, true};
+                }
+                if (Req.Valid)
+                {
+                    if (auto Rec = suballocate(0, Req.Size, Req.Alignment))
                     {
-                        if ((Img = Device->createPlacedImage(D, S.Heaps[0][Rec->HeapIndex], Rec->Offset)))
+                        if (MC.Placed[I].Heap.get() == Rec->Heap.get()
+                            && MC.Placed[I].Offset == Rec->Offset)
+                        {
+                            // 同区间: 复用材质化对象, 登记本帧分配记录
+                            size_t const Idx = S.Allocations.size();
+                            S.Allocations.push_back(*Rec);
+                            S.AllocResource.push_back(I);
+                            S.ResourceAlloc[I] = Idx;
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            return;
+                        }
+                        // 区间与上轮不同: 新区间重建图像+视图
+                        if (auto Img = Device->createPlacedImage(D, Rec->Heap, Rec->Offset))
                         {
                             size_t const Idx = S.Allocations.size();
                             S.Allocations.push_back(*Rec);
                             S.AllocResource.push_back(I);
                             S.ResourceAlloc[I] = Idx;
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            Out.Images[I] = Img;
+                            Out.ImageViews[I] =
+                                Device->createImageView(makeImageViewDescriptor(RP.Texture, Img));
+                            MC.Images[I] = Img;
+                            MC.ImageViews[I] = Out.ImageViews[I];
+                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                            ++CreatedObjects;
+                            return;
+                        }
+                        Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
+                        // placed 被后端拒绝 → 走独立创建
+                    }
+                }
+            }
+            MC.Placed[I] = {};   // 走常规路径: 先清旧 placed 记账(独立创建时保持空)
+            std::shared_ptr<rhi::RImage> Img;
+            if (RP.Transient)
+            {
+                // 需求查询一次入缓存(同上, 消除每帧临时 VkImage 创建/销毁 churn)。
+                if (!MC.ImageReqs[I].Valid)
+                {
+                    if (auto Req = Device->getImageMemoryRequirements(D))
+                        MC.ImageReqs[I] = {Req->Size, Req->Alignment, true};
+                }
+                if (MC.ImageReqs[I].Valid)
+                {
+                    if (auto Rec = suballocate(0, MC.ImageReqs[I].Size, MC.ImageReqs[I].Alignment))
+                    {
+                        if ((Img = Device->createPlacedImage(D, Rec->Heap, Rec->Offset)))
+                        {
+                            size_t const Idx = S.Allocations.size();
+                            S.Allocations.push_back(*Rec);
+                            S.AllocResource.push_back(I);
+                            S.ResourceAlloc[I] = Idx;
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                            ++CreatedObjects;
                         }
                         else
                         {
-                            S.Heaps[0][Rec->HeapIndex]->releaseSuballocation(Rec->Offset, Rec->Size);
+                            Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
                         }
                     }
                 }
             }
             if (!Img)
+            {
                 Img = Device->createImage(D);
-            Out.Images[I] = std::move(Img);
+                if (Img)
+                    ++CreatedObjects;
+            }
+            Out.Images[I] = Img;
             if (Out.Images[I])
+            {
                 Out.ImageViews[I] =
                     Device->createImageView(makeImageViewDescriptor(RP.Texture, Out.Images[I]));
+                ++CreatedObjects;
+            }
+            MC.Images[I] = Out.Images[I];
+            MC.ImageViews[I] = Out.ImageViews[I];
         }
     };
 
@@ -1211,7 +1558,7 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         if (Idx == NoAllocation)
             return;
         auto const& R = S.Allocations[Idx];
-        S.Heaps[R.HeapClass][R.HeapIndex]->releaseSuballocation(R.Offset, R.Size);
+        R.Heap->releaseSuballocation(R.Offset, R.Size);
         size_t const Last = S.Allocations.size() - 1;
         if (Idx != Last)
         {
@@ -1229,6 +1576,7 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
     for (uint32_t T = 0; T < Plan.Passes.size(); ++T)
     {
         RdgPlan::PassPlan const& P = Plan.Passes[T];
+        AliasDrainNeeded = false;   // 每 pass 重置(ensureResource 置位)
 
         // 1. 本 pass 首次使用的非外部资源先行就绪(后续屏障引用这些设备资源)
         for (uint32_t I = 0; I < ResCount; ++I)
@@ -1238,6 +1586,16 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         // 2. 入口状态快照: LoadOp==Load 附件的 InitialState 取"本 pass 首屏障
         //    的 Before"(无屏障时即进入状态本身)
         S.EntryState = S.CurrentState;
+
+        // 2b. 帧内别名点补屏障(P0-4): 本 pass 就绪的瞬态资源若复用了本帧
+        //     旧占用者已交还的堆区间, 先插一次全管线 drain(General→General
+        //     = ALL_COMMANDS + MemoryRead|Write)使旧占用者写入可见; 随后插入
+        //     的新占用者首屏障 Undefined→X 负责丢弃旧内容(旧占用者→Undefined
+        //     语义), 二者合起来满足别名内存依赖。
+        if (AliasDrainNeeded) {
+            rhi::GlobalBarrier const Drain{rhi::EResourceState::General, rhi::EResourceState::General};
+            CommandList.barriers(std::span<rhi::GlobalBarrier const>(&Drain, 1), {}, {});
+        }
 
         // 3. 屏障: 按资源类别收集, 每 pass 批量插入一次
         std::vector<rhi::ImageBarrier>  ImageBarriers;
@@ -1374,14 +1732,24 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
             if (Plan.Resources[I].LastPass == T)
                 releaseResourceAlloc(I);
     }
+
+    // 诊断(速率限制: 每 60 帧一条, 2026-12-22 实机 5fps 根因修复验证):
+    // 稳态下应看到"命中 / 新建 0"——若持续"未命中"或每帧新建, 说明跨帧
+    // 缓存仍被击穿(检查构图哈希是否混入逐帧变化的字段)。
+    if (++S.ExecuteCount % 60 == 0)
+    {
+        LOG_INFO(LogRdg,
+                 "RdgExecutor 采样(第 {} 帧): 计划哈希 {:016x} 缓存{} / 本帧新建设备对象 {} 个",
+                 S.ExecuteCount, Plan.Hash, CacheHit ? "命中" : "未命中", CreatedObjects);
+    }
 }
 
 void RdgExecutor::releaseTransient() noexcept
 {
-    // 帧末: 全部剩余瞬态子分配交还堆(下一帧复用)
+    // 帧末: 全部剩余瞬态子分配交还其归属堆(记录持堆引用, 槽位切换安全;
+    // 交还后下一轮同槽位帧复用, 跨帧依赖由 beginFrame 的全管线屏障覆盖)。
     for (auto const& Record : Impl->Allocations)
-        Impl->Heaps[Record.HeapClass][Record.HeapIndex]->releaseSuballocation(Record.Offset,
-                                                                              Record.Size);
+        Record.Heap->releaseSuballocation(Record.Offset, Record.Size);
     Impl->Allocations.clear();
     Impl->AllocResource.clear();
     Impl->ResourceAlloc.assign(Impl->ResourceAlloc.size(), NoAllocation);

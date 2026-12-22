@@ -236,7 +236,11 @@ struct alignas(128) SceneCommand
     EOp Op{EOp::Create};
     uint8_t _pad[7]{};
     uint32_t Slot{0};                          // 目标槽位(Create 时由 drain 分配后写入实例)
-    std::array<std::byte, 96> Payload{};       // 按 Op 解释, 经 as<T>()/store<T>() 访问
+    // 载荷区字节数: 命名常量(评审 2026-12-22 §4: 非静态成员 Payload 不能出现在
+    // 模板成员函数的 constexpr 上下文中, clang 22 起拒绝 static_assert(sizeof(T) <= Payload.size())).
+    static constexpr size_t PayloadSize = 96;
+    static_assert(PayloadSize % alignof(std::max_align_t) == 0, "载荷区保持 max_align 对齐");
+    std::array<std::byte, PayloadSize> Payload{};   // 按 Op 解释, 经 as<T>()/store<T>() 访问
 
     /**
      * @brief 载荷读出(平凡可拷贝 + 尺寸约束的编译期校验)。
@@ -248,7 +252,7 @@ struct alignas(128) SceneCommand
     {
         static_assert(std::is_trivially_copyable_v<T>,
                       "SceneCommand::as<T>: 载荷类型必须平凡可拷贝(跨线程值语义)");
-        static_assert(sizeof(T) <= Payload.size(),
+        static_assert(sizeof(T) <= PayloadSize,
                       "SceneCommand::as<T>: 载荷类型超过 96B 载荷区");
         T Result;
         std::memcpy(&Result, Payload.data(), sizeof(T));
@@ -264,7 +268,7 @@ struct alignas(128) SceneCommand
     {
         static_assert(std::is_trivially_copyable_v<T>,
                       "SceneCommand::store<T>: 载荷类型必须平凡可拷贝(跨线程值语义)");
-        static_assert(sizeof(T) <= Payload.size(),
+        static_assert(sizeof(T) <= PayloadSize,
                       "SceneCommand::store<T>: 载荷类型超过 96B 载荷区");
         std::memcpy(Payload.data(), &Value, sizeof(T));
     }

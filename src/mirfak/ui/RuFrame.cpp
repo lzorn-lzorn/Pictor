@@ -30,7 +30,7 @@ namespace {
     struct MergeKey
     {
         uint8_t Layer{0};
-        EUiPrim Prim{EUiPrim::Rect};
+        EUIPrim Prim{EUIPrim::Rect};
         uint8_t Blend{0};
         uint32_t TextureSlot{0};
         uint32_t ShaderId{0};
@@ -49,9 +49,9 @@ namespace {
     };
 
     /** @brief 元素的有效纹理槽(实心 Rect 恒 0 = 白图, 与旧直译一致). */
-    [[nodiscard]] uint32_t elementTextureSlot(RUiElement const& Element) noexcept
+    [[nodiscard]] uint32_t elementTextureSlot(RUIElement const& Element) noexcept
     {
-        return Element.Prim == EUiPrim::TexturedRect ? Element.PrimData.Image.TextureSlot : 0;
+        return Element.Prim == EUIPrim::TexturedRect ? Element.PrimData.Image.TextureSlot : 0;
     }
 
     /** @brief 元素裁剪 → 命令 Clip(Width<0 = 不裁剪哨兵 → nullopt). */
@@ -64,12 +64,12 @@ namespace {
     }
 
     // ==== 直通模式: 批次描述 → 命令(与原直译逐字节一致) ====================
-    void mergeBatches(RUiFrame const& Frame, UIDrawList& Out)
+    void mergeBatches(RUIFrame const& Frame, UIDrawList& Out)
     {
         // 顶点/索引已在适配层按旧直译语义平移, 原样进入最终列表(保留容量).
         Out.Vertices.assign(Frame.RawVertices.begin(), Frame.RawVertices.end());
         Out.Indices.assign(Frame.RawIndices.begin(), Frame.RawIndices.end());
-        for (RUiBatch const& Batch : Frame.Batches) {
+        for (RUIBatch const& Batch : Frame.Batches) {
             if (Batch.IndexCount == 0) {
                 continue;   // 空批(不会由适配层产生, 防御性跳过)
             }
@@ -91,7 +91,7 @@ namespace {
     }
 
     // ==== 元素模式: 元素流 → 顶点/索引 + 命令 + 批次 ========================
-    void mergeElements(RUiFrame const& Frame, std::vector<RUiBatch>& OutBatches, UIDrawList& Out)
+    void mergeElements(RUIFrame const& Frame, std::vector<RUIBatch>& OutBatches, UIDrawList& Out)
     {
         OutBatches.clear();
         bool HaveCommand = false;
@@ -101,8 +101,8 @@ namespace {
         UIDrawCommand Command{};
 
         for (uint32_t ElementIndex = 0; ElementIndex < Frame.Elements.size(); ++ElementIndex) {
-            RUiElement const& Element = Frame.Elements[ElementIndex];
-            if (Element.Prim != EUiPrim::Rect && Element.Prim != EUiPrim::TexturedRect) {
+            RUIElement const& Element = Frame.Elements[ElementIndex];
+            if (Element.Prim != EUIPrim::Rect && Element.Prim != EUIPrim::TexturedRect) {
                 continue;   // Text/NinePatch/PushClip/PopClip 本次不产生(占位), 跳过
             }
             MergeKey const Key{ Element.Layer, Element.Prim, 0, elementTextureSlot(Element), 0,
@@ -111,7 +111,7 @@ namespace {
                 // 上一合并段收口
                 if (HaveCommand) {
                     Out.Commands.push_back(Command);
-                    OutBatches.push_back(RUiBatch{ CurrentKey.Layer, CurrentKey.Blend, 0,
+                    OutBatches.push_back(RUIBatch{ CurrentKey.Layer, CurrentKey.Blend, 0,
                                                    CurrentKey.TextureSlot, CurrentKey.ShaderId,
                                                    RunFirstElement, RunCount,
                                                    Command.FirstVertex, Command.VertexCount,
@@ -123,7 +123,7 @@ namespace {
                 Command.FirstIndex  = static_cast<uint32_t>(Out.Indices.size());
                 Command.Clip = commandClip(Element.ClipRect);
                 Command.TextureSlot = Key.TextureSlot;
-                Command.Textured = Element.Prim == EUiPrim::TexturedRect && Key.TextureSlot != 0;
+                Command.Textured = Element.Prim == EUIPrim::TexturedRect && Key.TextureSlot != 0;
                 Command.ShaderId = Key.ShaderId;
                 Command.CornerRadius = Key.CornerRadius;
                 CurrentKey = Key;
@@ -155,7 +155,7 @@ namespace {
         }
         if (HaveCommand) {
             Out.Commands.push_back(Command);
-            OutBatches.push_back(RUiBatch{ CurrentKey.Layer, CurrentKey.Blend, 0,
+            OutBatches.push_back(RUIBatch{ CurrentKey.Layer, CurrentKey.Blend, 0,
                                            CurrentKey.TextureSlot, CurrentKey.ShaderId,
                                            RunFirstElement, RunCount,
                                            Command.FirstVertex, Command.VertexCount,
@@ -167,7 +167,7 @@ namespace {
 
 // ==== 对外入口 =============================================================
 
-void MergeToDrawList(RUiFrame const& Frame, std::vector<RUiBatch>& OutBatches, UIDrawList& Out)
+void MergeToDrawList(RUIFrame const& Frame, std::vector<RUIBatch>& OutBatches, UIDrawList& Out)
 {
     Out.clear();   // 清空但保留容量(帧间复用, 稳态零分配)
     if (!Frame.Batches.empty()) {
@@ -178,10 +178,10 @@ void MergeToDrawList(RUiFrame const& Frame, std::vector<RUiBatch>& OutBatches, U
     Out.Changed = Frame.Changed;   // 保留模式语义沿用(Changed=false 复用 GPU 缓冲)
 }
 
-void fillBatchIds(std::span<RUiElement> Elements, std::span<RUiBatch const> Batches) noexcept
+void fillBatchIds(std::span<RUIElement> Elements, std::span<RUIBatch const> Batches) noexcept
 {
     for (size_t BatchIndex = 0; BatchIndex < Batches.size(); ++BatchIndex) {
-        RUiBatch const& Batch = Batches[BatchIndex];
+        RUIBatch const& Batch = Batches[BatchIndex];
         for (uint32_t ElementIndex = Batch.FirstElement;
              ElementIndex < Batch.FirstElement + Batch.ElementCount &&
              ElementIndex < Elements.size();

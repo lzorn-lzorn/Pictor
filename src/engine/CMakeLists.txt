@@ -24,7 +24,7 @@ add_library(Engine SHARED
     initializer/Initializer.cpp
     module/ModuleManager.cpp
     module/RenderModule.cpp
-    module/UiModule.cpp
+    module/UIModule.cpp
     renderer/RendererSubsystem.cpp
 )
 

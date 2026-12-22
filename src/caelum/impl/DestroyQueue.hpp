@@ -2,11 +2,11 @@
 //
 // 机制: 控件经 DetachedWidget(自定义删除器)或 Slot 析构脱离树时, 若正处于
 // 事件派发中, 对象移入本队列而非立即析构 —— 派发栈上的局部指针全程有效,
-// "点击回调中销毁自身控件"由此安全; 事件处理完毕(或帧末/根析构)由 UiRoot
+// "点击回调中销毁自身控件"由此安全; 事件处理完毕(或帧末/根析构)由 UIRoot
 // 统一清空(析构实际发生).
 #pragma once
 
-#include <caelum/Widget.hpp>
+#include <caelum/widgets/Widget.hpp>
 
 #include <atomic>
 #include <memory>

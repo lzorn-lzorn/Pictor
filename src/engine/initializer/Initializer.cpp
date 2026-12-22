@@ -141,7 +141,14 @@ void Initializer::shutdownSubsystems() noexcept {
     // 子系统对象必须在动态模块卸载前销毁: 其析构函数/虚表位于模块内(game 的
     // GameplaySubsystem 在 libGame 中), 若拖到 Initializer 析构(模块句柄已释放),
     // 退出时会在 default_delete<IEngineSubsystem> 里跳进已卸载代码 —— SIGSEGV.
-    static_cast<SubsystemRegistryImpl&>(*Registry).Subsystems.clear();
+    // 幂等防护(2026-12-22 实机 SIGSEGV): Engine::shutdown 顺序为
+    //   ModuleManager::shutdown → Initializer::shutdown(Registry.reset)
+    //   → ~ModuleManager → ModuleManager::shutdown 再次调用本函数 —— 第三次
+    // 调用时 Registry 已为 null, 解引用空注册表读 Subsystems.__end_(偏移 0x10)
+    // 即 EXC_BAD_ACCESS. 空注册表说明子系统对象已随注册表释放, 直接跳过.
+    if (Registry) {
+        static_cast<SubsystemRegistryImpl&>(*Registry).Subsystems.clear();
+    }
 }
 
 void Initializer::shutdown() noexcept {

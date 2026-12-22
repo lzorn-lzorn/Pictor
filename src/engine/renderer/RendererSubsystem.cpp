@@ -7,6 +7,7 @@
 #include <infra/logger/Logger.hpp>
 #include <infra/rhi/RhiSystem.hpp>
 
+#include <mirfak/core/RenderBackend.hpp>
 #include <mirfak/core/RenderService.hpp>
 
 DECLARE_LOG_CATEGORY(LogRender, "#26A69A");
@@ -73,6 +74,63 @@ void RendererSubsystem::onShutdown() noexcept {
         pictor::rhi::RhiSystem::self().waitForAllFrames();
     }
     mirfak::RenderService::self().shutdown();
+}
+
+bool RendererSubsystem::isDeviceLost() const noexcept {
+    auto& Service = mirfak::RenderService::self();
+    return Service.isInitialized()
+        && Service.lastFrameStatus() == mirfak::EFrameStatus::DeviceLost;
+}
+
+std::expected<void, infra::TaskError> RendererSubsystem::tryRecoverDevice() {
+    using infra::EBackendKind;
+    using infra::NativeWindowHandle;
+
+    auto& Service = mirfak::RenderService::self();
+    auto& System  = pictor::rhi::RhiSystem::self();
+
+    // 1) 停渲染线程 + 排空在途帧(设备已丢失, fence 等待失败忽略)。
+    Service.stopRenderThread();
+    if (System.isInitialized()) {
+        System.waitForAllFrames();
+    }
+
+    // 2) 设备失效: 先清空 GPU 侧缓存(全仓 invalidateDeviceResources 调用点;
+    //    渲染线程已 join, 调用安全), 再释放渲染服务缓存与丢失的 RHI 设备。
+    if (Service.isInitialized()) {
+        Service.invalidateDeviceResources();
+    }
+    Service.shutdown();
+    uint32_t const FramesInFlight = System.framesInFlight();   // 保留原槽位数
+    System.shutdown();
+
+    // 3) 重建 RHI(与 InfraDriver::bootRhi 同路径: 原生句柄/像素尺寸重取)。
+    auto& WindowManager = Driver.getApplication().getWindowManager();
+    NativeWindowHandle const Native = WindowManager.getNativeHandle(Driver.getMainWindow());
+    if (Native.Backend == EBackendKind::Null || !Native.Handle) {
+        return std::unexpected(infra::makeScopeFailedError("设备恢复失败: 原生窗口句柄不可用"));
+    }
+    infra::WindowState const State = WindowManager.getState(Driver.getMainWindow());
+    uint32_t const Width  = State.PixelWidth > 0 ? State.PixelWidth : 1280;
+    uint32_t const Height = State.PixelHeight > 0 ? State.PixelHeight : 720;
+    if (!System.initialize(Native.Handle, Width, Height, FramesInFlight)) {
+        return std::unexpected(infra::makeScopeFailedError("设备恢复失败: RHI 重建失败"));
+    }
+
+    // 4) 重建渲染服务并重启渲染线程。
+    mirfak::RenderSettings Settings;
+    Settings.MaxFramesInFlight = System.framesInFlight();
+    if (!Service.initialize(Settings)) {
+        System.shutdown();
+        return std::unexpected(infra::makeScopeFailedError("设备恢复失败: 渲染服务重建失败"));
+    }
+    if (!Service.startRenderThread()) {
+        Service.shutdown();
+        System.shutdown();
+        return std::unexpected(infra::makeScopeFailedError("设备恢复失败: 渲染线程重启失败"));
+    }
+    LOG_INFO(LogRender, "设备丢失恢复完成(RHI {}x{} 重建, 渲染线程已重启)", Width, Height);
+    return {};
 }
 
 } // namespace pictor

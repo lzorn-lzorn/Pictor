@@ -4,7 +4,7 @@
 
 #include <game/module/GameModule.hpp>
 
-#include <engine/module/UiSubsystem.hpp>
+#include <engine/module/UISubsystem.hpp>
 #include <engine/renderer/RendererSubsystem.hpp>
 
 #include <game/Game.hpp>
@@ -51,7 +51,7 @@ private:
 void GameModule::declareDependencies(ModuleDependencyBuilder& Deps) {
     // 模块级硬依赖: 渲染模块(帧输入 / 渲染服务)
     Deps.requireModule("renderer");
-    // UI 模块: caelum UiRoot 已接入完整流程(JSON 建树 + 事件接线 + 帧推进)
+    // UI 模块: caelum UIRoot 已接入完整流程(JSON 建树 + 事件接线 + 帧推进)
     Deps.requireModule("ui");
 }
 
@@ -67,12 +67,12 @@ std::expected<void, infra::TaskError> GameModule::onPostInitialize(ISubsystemReg
     if (!RendererSub) {
         return std::unexpected(infra::makeScopeFailedError("game 依赖的 renderer 子系统缺失"));
     }
-    // UI 接线: Game 挂接 UiRoot(加载 JSON 控件树并订阅事件)
-    auto* UiSub = static_cast<UiSubsystem*>(Registry.find("ui"));
-    if (!UiSub) {
+    // UI 接线: Game 挂接 UIRoot(加载 JSON 控件树并订阅事件)
+    auto* UISub = static_cast<UISubsystem*>(Registry.find("ui"));
+    if (!UISub) {
         return std::unexpected(infra::makeScopeFailedError("game 依赖的 ui 子系统缺失"));
     }
-    Gameplay->game().setUiRoot(&UiSub->root(), &UiSub->retainedDrawList());
+    Gameplay->game().setUIRoot(&UISub->root(), &UISub->retainedDrawList());
     return {};
 }
 

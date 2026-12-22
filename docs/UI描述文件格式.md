@@ -1,7 +1,7 @@
 # pictor.ui/1 — UI 描述文件格式(JSON)规范
 
 本文档描述 caelum UI 描述文件(如 `src/game/ui/MainMenu.ui.json`)的全部规则。
-解析链: JSON 文本 → SerdeADT(中间结果) → UiLoader(查注册表 + 字段表) → 控件树。
+解析链: JSON 文本 → SerdeADT(中间结果) → UILoader(查注册表 + 字段表) → 控件树。
 
 ## 1. 顶层结构
 
@@ -130,5 +130,5 @@
 ## 8. 添加新字段(3 步, 零宏)
 
 1. 控件类加成员 + setter;
-2. [UiWidgetRegistry.cpp](../src/caelum/impl/UiWidgetRegistry.cpp) 对应字段表加一行 `field<Class, &Class::setX>("x")`(或 `fieldValue` 按值传递);
+2. [UIWidgetRegistry.cpp](../src/caelum/impl/UIWidgetRegistry.cpp) 对应字段表加一行 `field<Class, &Class::setX>("x")`(或 `fieldValue` 按值传递);
 3. JSON 立即可用(复合字段可手写 apply 函数 + `FieldSpec{"name", &applyX}`)。

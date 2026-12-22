@@ -275,6 +275,11 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
         SwapDesc.Width = Width;
         SwapDesc.Height = Height;
         SwapDesc.PreferredFormat = rhi::EFormat::BGRA8_sRGB;
+        // Mailbox(不撕裂 + 非阻塞呈现)。曾试 Fifo 硬 vsync(2026-12-22):
+        // kosmickrisp/Metal 驱动的 Fifo 呈现路径在每次 present 里做整集
+        // 资源驻留协商(vk_common_QueueSubmit2 → IOGPUResourceSetPurgeable
+        // 内核 trap), 代价随时间增长, 实测 60fps 数秒后崩坏到 1fps ——
+        // 改用 Mailbox 呈现立即返回, 配合帧包环容量门控消除 churn.
         SwapDesc.PreferredPresentMode = rhi::EPresentMode::Mailbox;
         SwapDesc.MinImageCount = 3;   // 多帧在途 + Mailbox 需要 ≥ 槽位数 + 1
         Swapchain = Device->createSwapchain(SwapDesc);

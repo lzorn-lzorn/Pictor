@@ -130,18 +130,18 @@ bool RunDemo(std::string const& OutputPath, bool EnableShadow, bool EnableBloom,
         UI.endWindow();
     }
     UI.end();
-    ui::UIDrawList const& UiList = UI.drawList();
+    ui::UIDrawList const& UIList = UI.drawList();
     // ⑤ 渲染两帧(第二帧验证计划缓存与执行器复用); 调试线随交换包提交
     scene::SceneSubmission Submission = scene::SceneSubmission::fromScene(Scene);
     Submission.DebugLines = Debug;
     std::fprintf(stderr, "[offline] 渲染帧 0...\n");
-    if (!Session.renderFrame(Submission, &UiList, 0)) {
+    if (!Session.renderFrame(Submission, &UIList, 0)) {
         std::fprintf(stderr, "[offline] 帧 0 渲染失败\n");
         Session.shutdown();
         return false;
     }
     std::fprintf(stderr, "[offline] 渲染帧 1...\n");
-    if (!Session.renderFrame(Submission, &UiList, 1)) {
+    if (!Session.renderFrame(Submission, &UIList, 1)) {
         std::fprintf(stderr, "[offline] 帧 1 渲染失败\n");
         Session.shutdown();
         return false;

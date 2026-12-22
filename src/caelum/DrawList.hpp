@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include <caelum/UiTypes.hpp>
+#include <caelum/UITypes.hpp>
 
 #include <cstdint>
 #include <optional>

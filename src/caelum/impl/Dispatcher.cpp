@@ -16,7 +16,7 @@
 #include <caelum/Dispatcher.hpp>
 
 #include <caelum/Error.hpp>
-#include <caelum/UiHandlerRegistry.hpp>
+#include <caelum/UIHandlerRegistry.hpp>
 
 #include <caelum/impl/DestroyQueue.hpp>
 
@@ -295,7 +295,7 @@ void Dispatcher::notifyWindowFocus(bool HasFocus)
 
 void Dispatcher::clearHover()
 {
-    UiPointerEvent E;
+    UIPointerEvent E;
     E.Action = EPointerAction::Move;
     E.X = LastPointerPos.x();
     E.Y = LastPointerPos.y();
@@ -349,27 +349,26 @@ Widget* Dispatcher::hitTest(Point P)
     Widget* Scope = Modals.top();
     Widget* Hit = (Scope ? Scope : &Root)->hitTest(P);
     HitCache = Hit;
-    HitCachePos = P;
     HitCacheisValid = true;
     return Hit;
 }
 
 // ---- 悬停链 diff(固定缓冲零分配; Enter 浅→深, Leave 深→浅, §5.2) ----
-void Dispatcher::updateHover(Widget* NewTarget, UiPointerEvent const& SourceEvent)
+void Dispatcher::updateHover(Widget* NewTarget, UIPointerEvent const& SourceEvent)
 {
-    std::array<Widget*, MaxUiDepth> Old{};
-    std::array<Widget*, MaxUiDepth> New{};
+    std::array<Widget*, MaxUIDepth> Old{};
+    std::array<Widget*, MaxUIDepth> New{};
     size_t OldN = 0, NewN = 0;
-    for (Widget* W = Hover; W && OldN < MaxUiDepth; W = W->parent())
+    for (Widget* W = Hover; W && OldN < MaxUIDepth; W = W->parent())
     {
         Old[OldN++] = W;
     }
-    CAELUM_ASSERT(Hover == nullptr || OldN < MaxUiDepth, "Hover chain exceeds MaxUiDepth");
-    for (Widget* W = NewTarget; W && NewN < MaxUiDepth; W = W->parent())
+    CAELUM_ASSERT(Hover == nullptr || OldN < MaxUIDepth, "Hover chain exceeds MaxUIDepth");
+    for (Widget* W = NewTarget; W && NewN < MaxUIDepth; W = W->parent())
     {
         New[NewN++] = W;
     }
-    CAELUM_ASSERT(NewTarget == nullptr || NewN < MaxUiDepth, "Hover chain exceeds MaxUiDepth");
+    CAELUM_ASSERT(NewTarget == nullptr || NewN < MaxUIDepth, "Hover chain exceeds MaxUIDepth");
     std::reverse(Old.begin(), Old.begin() + static_cast<std::ptrdiff_t>(OldN));
     std::reverse(New.begin(), New.begin() + static_cast<std::ptrdiff_t>(NewN));
 
@@ -379,7 +378,7 @@ void Dispatcher::updateHover(Widget* NewTarget, UiPointerEvent const& SourceEven
         ++Common;
     }
 
-    UiPointerEvent E;
+    UIPointerEvent E;
     E.Action = EPointerAction::Move;
     E.X = SourceEvent.X;
     E.Y = SourceEvent.Y;
@@ -418,8 +417,8 @@ void Dispatcher::updateCursor(Widget* HoverTarget)
     }
 }
 
-EventReply Dispatcher::dispatchPointer(Widget* Target, bool Bubble, UiPointerEvent& Event,
-                                       EventReply (Widget::*Fn)(UiPointerEvent const&, Point))
+EventReply Dispatcher::dispatchPointer(Widget* Target, bool Bubble, UIPointerEvent& Event,
+                                       EventReply (Widget::*Fn)(UIPointerEvent const&, Point))
 {
     if (!Target)
     {
@@ -442,7 +441,7 @@ EventReply Dispatcher::dispatchPointer(Widget* Target, bool Bubble, UiPointerEve
     return EventReplyUnhandled;
 }
 
-EventReply Dispatcher::dispatchKey(Widget* Target, UiKeyEvent const& Event)
+EventReply Dispatcher::dispatchKey(Widget* Target, UIKeyEvent const& Event)
 {
     if (!Target)
     {
@@ -464,7 +463,7 @@ EventReply Dispatcher::dispatchKey(Widget* Target, UiKeyEvent const& Event)
     return EventReplyUnhandled;
 }
 
-void Dispatcher::processPointerEvent(UiPointerEvent Event)
+void Dispatcher::processPointerEvent(UIPointerEvent Event)
 {
     assertOwnerThread();
     guardCachedPointers();
@@ -591,7 +590,7 @@ void Dispatcher::processPointerEvent(UiPointerEvent Event)
     }
 }
 
-void Dispatcher::ProcessKeyEvent(UiKeyEvent Event)
+void Dispatcher::ProcessKeyEvent(UIKeyEvent Event)
 {
     assertOwnerThread();
     guardCachedPointers();
@@ -666,7 +665,7 @@ void Dispatcher::ProcessKeyEvent(UiKeyEvent Event)
     }
 }
 
-void Dispatcher::ProcessTextEvent(UiTextEvent Event)
+void Dispatcher::ProcessTextEvent(UITextEvent Event)
 {
     assertOwnerThread();
     guardCachedPointers();

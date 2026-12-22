@@ -31,23 +31,23 @@ namespace caelum::ui {
 struct TextLayout;   // 见 <caelum/TextLayout.hpp>
 
 // 控件绘制分段缓存(评审 P2-9 局部重绘的载体).
-// 顶点/索引为**控件包装空间**(相对控件自身 wrapper 变换, 由 beginSegment 时
-// 的祖先链基准换算)与未调制的 Tint; 批次裁剪为**包装空间 AABB** +
-// IgnoreParentClip 标志 —— 重发射时按当前(含祖先)变换/透明度重新烘焙,
-// 因此祖先的变换/透明度变化无需使缓存失效.
+// 顶点/索引为**控件局部空间**(即 onPaint 传入的原样坐标, Rel = 恒等)与
+// 未调制的 Tint; 批次裁剪为**局部空间 AABB** + IgnoreParentClip 标志 ——
+// 重发射时按当前(含自身 wrapper 与祖先)变换/透明度烘焙恰好一次
+// (评审 P0-1: 记录期烘焙自身 wrapper 会在干净帧重放时双重变换).
 struct PaintSegment
 {
     struct Batch
     {
         TextureHandle Texture;
-        std::optional<Rect> Clip;      // 包装空间 AABB; nullopt = 本段无显式裁剪
+        std::optional<Rect> Clip;      // 局部空间 AABB; nullopt = 本段无显式裁剪
         bool IgnoreParentClip{false};
         uint32_t FirstIndex{0};
         uint32_t IndexCount{0};
     };
 
     bool Valid{false};
-    std::vector<UIVertex> Vertices;    // 包装空间
+    std::vector<UIVertex> Vertices;    // 局部空间
     std::vector<uint32_t> Indices;
     std::vector<Batch> Batches;
 
@@ -100,13 +100,13 @@ public:
     void popOpacity();
 
     // ---- 分段缓存(评审 P2-9) ----
-    // 开始记录本控件的绘制分段(捕获当前祖先链为包装基准); 须在控件推入自身
-    // 变换/裁剪前调用; 下一批次强制开新批(段边界不跨批合并).
+    // 开始记录本控件的绘制分段(局部空间); 须在控件推入自身变换/裁剪前调用;
+    // 下一批次强制开新批(段边界不跨批合并).
     void beginSegment();
     // 结束并移交分段(空绘制 → Out.Valid = false).
     void endSegment(PaintSegment& Out);
-    // 以当前(含祖先)变换/透明度/裁剪重发射缓存分段 —— 调用方须已推入自身
-    // 包装变换与裁剪(与记录时同栈形).
+    // 以当前(含自身 wrapper 与祖先)变换/透明度/裁剪重发射缓存分段 ——
+    // 调用方须已推入自身包装变换与裁剪(与记录时同栈形).
     void appendCachedSegment(PaintSegment const& Segment);
 
     // 当前生效裁剪(根空间; 测试/调试用).
@@ -135,7 +135,6 @@ private:
 
     // ---- 分段记录状态 ----
     PaintSegment Segment;       // 当前分段积累(复用缓冲)
-    Transform WrapperBase{};    // beginSegment 时的祖先链(包装基准)
     bool SegmentOpen{false};
     bool ForceBatchBreak{false};
 

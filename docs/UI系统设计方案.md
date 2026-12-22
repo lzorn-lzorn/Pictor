@@ -55,20 +55,20 @@
 ```
 src/ui/
   public/pictor/ui/         唯一对外面:纯接口 + 纯数据类型
-    UiApplication.h         UI 门面(生命周期/每窗口根)
+    UIApplication.h         UI 门面(生命周期/每窗口根)
     Widget.h                控件基类与树(§2)
-    UiTypes.h               UiId / EVisibility / 几何 / 枚举
-    UiEvent.h               路由事件词汇(§5.2)
-    UiDispatcher.h          路由层(§5)
-    UiStyle.h               样式表(§8)
-    UiAnimation.h           动画(§9)
-    UiBinding.h             绑定(§10)
-    UiAction.h              动作系统(§5.6)
-    UiAccessibility.h       无障碍导出(§12)
-    UiCanvasItem.h          提交渲染器的图元批次(§4.1)
+    UITypes.h               UIId / EVisibility / 几何 / 枚举
+    UIEvent.h               路由事件词汇(§5.2)
+    UIDispatcher.h          路由层(§5)
+    UIStyle.h               样式表(§8)
+    UIAnimation.h           动画(§9)
+    UIBinding.h             绑定(§10)
+    UIAction.h              动作系统(§5.6)
+    UIAccessibility.h       无障碍导出(§12)
+    UICanvasItem.h          提交渲染器的图元批次(§4.1)
   private/                  实现(布局/命中/焦点/序列化/各控件内部)
   toolkit/                  标准控件集(§16 目录)
-  CMakeLists.txt            Pictor::Ui / Pictor::UiToolkit
+  CMakeLists.txt            Pictor::Ui / Pictor::UIToolkit
   module.json
 ```
 
@@ -82,7 +82,7 @@ ui-toolkit ─▶ ui-core ─┬▶ platform(公共头)  窗口/事件/服务/�
                        └▶ infra             serde/reflect/containers/string
 ```
 
-运行期接线:显式注入为默认(UiApplication 构造注入 `IGenericApplication&`
+运行期接线:显式注入为默认(UIApplication 构造注入 `IGenericApplication&`
 与渲染适配);可选依赖走服务注册表(无障碍后端、调试器、热重载)。
 
 ```json
@@ -91,7 +91,7 @@ ui-toolkit ─▶ ui-core ─┬▶ platform(公共头)  窗口/事件/服务/�
   "apiVersion": 1,
   "dependencies": ["Pictor.Core", "Pictor.Platform", "Pictor.Text", "Pictor.Infra"],
   "provides": ["IUiService"],
-  "emits": ["UiElementClicked", "UiValueChanged"],
+  "emits": ["UIElementClicked", "UIValueChanged"],
   "assetTypes": ["uiwidget", "uistyle", "uifont", "uiloc"]
 }
 ```
@@ -131,8 +131,8 @@ class Widget {
 public:
     // ---- 身份与树 ----
     Widget* parent() const noexcept;
-    UiId    id() const noexcept;                 // interned 名字;测试/调试/序列化/事件引用
-    void    setId(UiId Value);
+    UIId    id() const noexcept;                 // interned 名字;测试/调试/序列化/事件引用
+    void    setId(UIId Value);
 
     // ---- 状态(驱动样式伪类与重绘) ----
     EVisibility visibility() const;              // Visible / Hidden / Collapsed(不参与布局)
@@ -152,21 +152,21 @@ public:
     virtual void onPaint(IPaintContext& Ctx);
 
     // ---- 输入(目标阶段,§5.2;EventReply::Handled 停止冒泡) ----
-    virtual EventReply onPointerDown(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onPointerUp(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onPointerClicked(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onPointerMoved(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onPointerEnter(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onPointerLeave(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onPointerWheel(UiPointerEvent const&, Point2D Local);
-    virtual EventReply onKeyDown(UiKeyEvent const&);
-    virtual EventReply onKeyUp(UiKeyEvent const&);
+    virtual EventReply onPointerDown(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onPointerUp(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onPointerClicked(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onPointerMoved(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onPointerEnter(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onPointerLeave(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onPointerWheel(UIPointerEvent const&, Point2D Local);
+    virtual EventReply onKeyDown(UIKeyEvent const&);
+    virtual EventReply onKeyUp(UIKeyEvent const&);
 
     // ---- 焦点 / 文本 / 无障碍 / 手柄 ----
     virtual void onFocusGained() {}
     virtual void onFocusLost() {}
     virtual ITextInputHandler* asTextInputHandler() noexcept { return nullptr; }
-    virtual void describe(UiAccessibilityNode&) const {}   // §12
+    virtual void describe(UIAccessibilityNode&) const {}   // §12
     virtual infra::ECursorShape cursorShape() const noexcept;
 
     // ---- 失效(§3.3) ----
@@ -187,8 +187,8 @@ public:
 // 代码式(桌面工具/游戏 HUD 动态部分)
 auto& Root  = Window.makeRoot<StackPanel>();
 auto& Title = Root.addChild<TextBlock>().setTextKey("main.title");
-auto& Btn   = Root.addChild<Button>(UiId{"btnStart"});
-Btn.onClicked().connect([&](UiClickEvent const&) { StartGame(); });
+auto& Btn   = Root.addChild<Button>(UIId{"btnStart"});
+Btn.onClicked().connect([&](UIClickEvent const&) { StartGame(); });
 ```
 
 ```jsonc
@@ -210,8 +210,8 @@ Btn.onClicked().connect([&](UiClickEvent const&) { StartGame(); });
 
 - **属性反射**:控件属性经 `REFLECT_CLASS/REFLECT_FIELDS` 声明;序列化(§7)、
   样式覆盖(§8.2)、动画目标(§9.1)、检查器(§14.2)共用同一套元数据。
-- **类型注册**:`UiWidgetRegistry::registerType<T>()` 登记 `类型名 → 工厂(带
-  UiContext)`;JSON 的 `"type"` 经此分派。与 infra::ReflectRegistry 分工:
+- **类型注册**:`UIWidgetRegistry::registerType<T>()` 登记 `类型名 → 工厂(带
+  UIContext)`;JSON 的 `"type"` 经此分派。与 infra::ReflectRegistry 分工:
   前者建树(需上下文),后者做通用属性反射(编辑器)。自定义控件/模组控件
   只加一行注册。[注册表待建;REFLECT 已有]
 - **无 RTTI**:类型身份用 `TypeInfo<T>::TypeId` 取址(与 Event 系统同法)。
@@ -293,9 +293,9 @@ DpiScale 完成。
 "控件/树",只看到 2D 图元流;UI 不知道 GPU/图集实现。
 
 ```cpp
-struct UiCanvasItem {                // 渲染器看到的最终形态
+struct UICanvasItem {                // 渲染器看到的最终形态
     RenderTextureHandle Atlas;
-    std::span<UiVertex> Vertices;    // 位置(逻辑点)/UV/颜色
+    std::span<UIVertex> Vertices;    // 位置(逻辑点)/UV/颜色
     Rect Clip;                       // 可空
     float Opacity{1};
     uint64_t SortKey;                // z 序
@@ -340,7 +340,7 @@ struct UiCanvasItem {                // 渲染器看到的最终形态
 |---|---|---|---|
 | L0 平台事件 | `PlatformEvent`(GenericApplication 队列,优先级分带) | 原生事件翻译、系统语义 | input 模块 |
 | L1 输入翻译 | input 模块:边缘事件→input 总线(帧首 flush);连续量→状态快照 | 语义化、去突发 | UI / gameplay |
-| L2 控件路由 | `UiPointerEvent/UiKeyEvent…` 树内派发(**UI 模块职责**) | 命中/焦点/捕获/模态 | 控件 |
+| L2 控件路由 | `UIPointerEvent/UIKeyEvent…` 树内派发(**UI 模块职责**) | 命中/焦点/捕获/模态 | 控件 |
 | L3 控件回调 | 控件信号(UniqueDelegate) + 跨模块总线事件 | 业务通知 | 游戏/绑定 |
 
 分工铁律:命中测试与树内路由**不进总线**;跨模块才走 EventBus;控件对业务
@@ -355,7 +355,7 @@ struct UiCanvasItem {                // 渲染器看到的最终形态
 ```cpp
 enum class ERoutePhase : uint8_t { Target, Bubble };
 
-struct UiPointerEvent {                 // 值语义、无树指针
+struct UIPointerEvent {                 // 值语义、无树指针
     EPointerAction Action;              // Down / Up / Move / Scroll
     infra::EPointerKind Kind;
     uint8_t  Button{0}, Clicks{1};      // Clicks 由平台提供(双击无需计时器)
@@ -365,13 +365,13 @@ struct UiPointerEvent {                 // 值语义、无树指针
     ERoutePhase Phase{ERoutePhase::Target};
 };
 
-struct UiKeyEvent {                     // ScanCode=物理键位(快捷键);
+struct UIKeyEvent {                     // ScanCode=物理键位(快捷键);
     bool Down{true};                    // KeyCode=逻辑键位(文本输入)
     uint32_t ScanCode{}, KeyCode{}; uint16_t Modifiers{}; bool Repeat{};
     uint64_t PlatformSeq{};
 };
 
-struct UiTextEvent {
+struct UITextEvent {
     bool Editing{false};                // false=提交 true=组合中
     std::string_view Text;              // 派发期有效,留存即拷贝
     int32_t CursorStart{}, CursorLength{};
@@ -442,8 +442,8 @@ class ModalStack {
 
 ### 5.6 动作与命令系统
 
-- `UiAction{Id, ETriggerKind, 默认绑定}`;按键/手柄按钮 → 动作表 → 焦点控件
-  `onAction(UiActionContext const&)`;键盘未消费按键落入动作表(§5.4 之后)。
+- `UIAction{Id, ETriggerKind, 默认绑定}`;按键/手柄按钮 → 动作表 → 焦点控件
+  `onAction(UIActionContext const&)`;键盘未消费按键落入动作表(§5.4 之后)。
 - **上下文动作表**:每个窗口维护动作上下文栈(菜单打开 push 一套绑定)。
   具名用例:手柄"确认/返回"在菜单/背包/对话框三上下文各不同义;桌面端
   Ctrl+C 到 TextEdit 是复制、到其它控件是自定义动作。
@@ -476,20 +476,20 @@ TextInput → `commitComposition + insertText`;caret 变化 → `setCaretRect`;
 ### 6.1 门面
 
 ```cpp
-class UiWindowRoot : public CanvasPanel {          // 每窗口一棵树
+class UIWindowRoot : public CanvasPanel {          // 每窗口一棵树
 public:
-    explicit UiWindowRoot(infra::WindowRef W);
+    explicit UIWindowRoot(infra::WindowRef W);
     void processPlatformEvent(infra::PlatformEvent const& E);
     void tick(float Dt);
-    UiDispatcher& dispatcher(); FocusManager& focus(); ModalStack& modals();
+    UIDispatcher& dispatcher(); FocusManager& focus(); ModalStack& modals();
     infra::WindowRef window() const;  float dpiScale() const;
 };
 
-class UiApplication {                              // 主线程禁锢
+class UIApplication {                              // 主线程禁锢
 public:
     bool initialize(infra::IGenericApplication& App, IUIRenderer& Renderer);
     void shutdown() noexcept;
-    UiWindowRoot* rootFor(infra::WindowRef W);     // 惰性创建;窗口销毁 → 树销毁
+    UIWindowRoot* rootFor(infra::WindowRef W);     // 惰性创建;窗口销毁 → 树销毁
     void processPlatformEvent(infra::PlatformEvent const& E);   // 按 E.Window 分派
     void tick(float Dt);
     void frame();                                  // §4.4 失效消费 + 提交
@@ -504,7 +504,7 @@ public:
 
 每窗口独立根树、焦点、路由栈、悬停链;窗口关闭 → 整树销毁。
 逻辑点布局 + 每窗口 DpiScale;跨屏拖动触发 DpiChanged → 布局缓存整体作废。
-多窗口 UI 线程 = 每线程独立 UiApplication 实例(数据禁锢,§15.3)。
+多窗口 UI 线程 = 每线程独立 UIApplication 实例(数据禁锢,§15.3)。
 
 ### 6.3 桌面集成(M3 验收项)
 
@@ -534,7 +534,7 @@ public:
 ### 7.1 格式无关三层(期望 1 的核心)
 
 ```
-UiWidget 树(纯 C++,§2)
+UIWidget 树(纯 C++,§2)
    │  Ui 编解码:toUiAdt/fromUiAdt("type" 标签 + 注册表工厂 + 反射属性)
    ▼
 SerdeADT(格式无关中间层;SerdeMetadata.Tag 即类型标签)[已有]
@@ -636,12 +636,12 @@ declaration:= property ':' value ';'
 ### 9.1 属性动画与关键帧
 
 ```cpp
-struct UiAnimation {
-    UiId   Target;              // 控件 id(相对路径可选)
+struct UIAnimation {
+    UIId   Target;              // 控件 id(相对路径可选)
     PropertyPath Property;      // §2.3 反射属性(transform/alpha 优先)
     float  Duration{0}, Delay{0};
     EEasing Easing{EEasing::Linear};
-    std::vector<UiKeyframe> Keys;   // 空 = 从当前值到 To
+    std::vector<UIKeyframe> Keys;   // 空 = 从当前值到 To
     std::optional<float> To;
     int    RepeatCount{1}; bool Reverse{false};
 };
@@ -735,16 +735,16 @@ TextEdit 选区都消费它)。[已有大部分]
 ### 12.1 无障碍树模型
 
 ```cpp
-struct UiAccessibilityNode {
+struct UIAccessibilityNode {
     EAccessibilityRole Role;       // Button/TextEdit/List/Slider/...
     std::string Name, Value, Description;
     Rect    Bounds;                // 屏幕坐标
     bool    Focusable;
     std::vector<EAccessibilityState> States;   // Checked/Selected/Disabled/...
     std::vector<EAccessibilityAction> Actions; // Invoke/Increment/SetValue/...
-    std::vector<UiAccessibilityNode> Children;
+    std::vector<UIAccessibilityNode> Children;
 };
-// Widget 侧:virtual void describe(UiAccessibilityNode&) const;
+// Widget 侧:virtual void describe(UIAccessibilityNode&) const;
 ```
 
 树由根按需导出(describe 遍历);焦点/选区变化经事件推送桥接层。
@@ -778,7 +778,7 @@ UI 缩放 = 根级 Scale(独立于 DPI,渲染层完成,不进布局);高对比�
 
 ### 13.3 世界空间 UI 与渲染到纹理(预留)
 
-UiWindowRoot 渲染到离屏纹理(渲染器支持 render target 后)→ 3D quad 贴图;
+UIWindowRoot 渲染到离屏纹理(渲染器支持 render target 后)→ 3D quad 贴图;
 交互经虚拟指针注入(§13.1 同一机制)。M6+。
 
 ### 13.4 HUD 与性能预算
@@ -830,7 +830,7 @@ HUD = 锚点布局(§3.2a) + 绑定(§10) + 增量绘制(§4.4):稳态零分配�
 ### 15.3 线程模型(数据禁锢)
 
 UI 整体禁锢主线程(Debug 断言、Release 契约);多窗口线程 = 每线程独立
-UiApplication 实例,跨线程唯一通道是平台事件队列/EventBus inbox;
+UIApplication 实例,跨线程唯一通道是平台事件队列/EventBus inbox;
 UI 内部结构永不跨线程。
 
 ### 15.4 测试策略
@@ -962,15 +962,15 @@ class StyleSheet {
 public:
     static std::expected<StyleSheet, StyleError> parse(std::string_view Source);
     ResolvedStyle query(std::string_view TypeName, std::span<InternedString const> Classes,
-                        UiId Id, EWidgetState States) const;
+                        UIId Id, EWidgetState States) const;
 };
 
 // 无障碍后端(§12.2,可选依赖)
 class IUiAccessibilityBackend {
 public:
     virtual ~IUiAccessibilityBackend() = default;
-    virtual void publishTree(UiAccessibilityNode const& Root) = 0;
-    virtual void notifyFocus(UiAccessibilityNode const&) = 0;
+    virtual void publishTree(UIAccessibilityNode const& Root) = 0;
+    virtual void notifyFocus(UIAccessibilityNode const&) = 0;
 };
 ```
 
@@ -997,18 +997,18 @@ public:
 
 | PlatformEvent::Type | 层 | 动作 |
 |---|---|---|
-| PointerDown | UiDispatcher | §5.3 Down:命中(模态感知)→ 聚焦 → 按下状态 → 目标+冒泡 |
-| PointerUp | UiDispatcher | §5.3 Up:捕获者优先 → 同目标补 Click → 清状态 → 重建悬停 |
-| PointerMoved | UiDispatcher | §5.3 Move:捕获优先 / 悬停链 diff + 目标派发 + 光标形状 |
-| PointerScroll | UiDispatcher | 悬停目标 + 冒泡(滚轮链式落点) |
-| KeyDown/KeyUp | UiDispatcher | Tab 导航 → 焦点目标+冒泡 → 动作表(§5.6) |
-| TextInput/TextEditing | UiDispatcher | 冒泡找 ITextInputHandler(§5.7) |
-| WindowResized/PixelSizeChanged | UiApplication | 根 bounds + 全失效 |
-| WindowDpiChanged | UiApplication | scale 版本 + 布局缓存整体作废 |
-| WindowFocusGained/Lost | UiApplication | 焦点保留/恢复 + 清悬停链 |
-| WindowDestroyed/CloseRequested | UiApplication | 根销毁 / 模态确认钩子 |
-| SafeArea/KeyboardInsets | UiApplication | 根 content insets + 失效 |
-| Touch*(移动端) | UiDispatcher | 单点合成指针事件(§5.3) |
+| PointerDown | UIDispatcher | §5.3 Down:命中(模态感知)→ 聚焦 → 按下状态 → 目标+冒泡 |
+| PointerUp | UIDispatcher | §5.3 Up:捕获者优先 → 同目标补 Click → 清状态 → 重建悬停 |
+| PointerMoved | UIDispatcher | §5.3 Move:捕获优先 / 悬停链 diff + 目标派发 + 光标形状 |
+| PointerScroll | UIDispatcher | 悬停目标 + 冒泡(滚轮链式落点) |
+| KeyDown/KeyUp | UIDispatcher | Tab 导航 → 焦点目标+冒泡 → 动作表(§5.6) |
+| TextInput/TextEditing | UIDispatcher | 冒泡找 ITextInputHandler(§5.7) |
+| WindowResized/PixelSizeChanged | UIApplication | 根 bounds + 全失效 |
+| WindowDpiChanged | UIApplication | scale 版本 + 布局缓存整体作废 |
+| WindowFocusGained/Lost | UIApplication | 焦点保留/恢复 + 清悬停链 |
+| WindowDestroyed/CloseRequested | UIApplication | 根销毁 / 模态确认钩子 |
+| SafeArea/KeyboardInsets | UIApplication | 根 content insets + 失效 |
+| Touch*(移动端) | UIDispatcher | 单点合成指针事件(§5.3) |
 
 ## 附录 E:参考实践
 

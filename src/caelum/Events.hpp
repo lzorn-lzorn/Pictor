@@ -1,11 +1,11 @@
 // Events.hpp — UI 事件词汇(§5.2): 值语义、无树指针.
 //
-// 引擎接入点 2: 引擎把平台事件翻译为 Ui*Event 注入 UiRoot(§6.1);
+// 引擎接入点 2: 引擎把平台事件翻译为 UI*Event 注入 UIRoot(§6.1);
 // 录制回放(§5.8)依赖 Sequence/frameId 透传与纯函数派发.
 
 #pragma once
 
-#include <caelum/UiTypes.hpp>
+#include <caelum/UITypes.hpp>
 
 #include <cstdint>
 #include <string_view>
@@ -38,7 +38,7 @@ enum class EPointerAction : uint8_t
 };
 
 // 指针事件: 窗口逻辑坐标, 派发全程不变; Clicks 由平台提供(双击无需计时器).
-struct UiPointerEvent
+struct UIPointerEvent
 {
     EPointerAction Action{EPointerAction::Move};
     uint32_t Button{0};   // 平台按键编号(0 = 主键, 引擎翻译时归一化)
@@ -94,7 +94,7 @@ enum class EKey : uint32_t
     F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
 };
 
-struct UiKeyEvent
+struct UIKeyEvent
 {
     bool Down{true};
     EKey Key{EKey::None};
@@ -104,7 +104,7 @@ struct UiKeyEvent
 };
 
 // 文本输入(§5.7): Editing=false 提交 / true 组合中.
-struct UiTextEvent
+struct UITextEvent
 {
     bool Editing{false};
     std::string_view Text;   // 派发期有效, 留存即拷贝
@@ -113,7 +113,7 @@ struct UiTextEvent
 };
 
 // 拖拽生命周期(§5.3, 捕获者专属).
-struct UiDragEvent
+struct UIDragEvent
 {
     Point StartWindow{};
     Point CurrentWindow{};
@@ -125,9 +125,9 @@ class ITextInputHandler
 {
 public:
     virtual ~ITextInputHandler() = default;
-    virtual void handleTextEvent(UiTextEvent const& Event) = 0;
+    virtual void handleTextEvent(UITextEvent const& Event) = 0;
     // 编辑器声明吃掉 Tab(§5.4): 返回 true 时 Tab 不参与焦点导航.
-    [[nodiscard]] virtual bool wantsKeyForText(UiKeyEvent const&) const { return false; }
+    [[nodiscard]] virtual bool wantsKeyForText(UIKeyEvent const&) const { return false; }
 };
 
 } // namespace caelum::ui

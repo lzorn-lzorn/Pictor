@@ -1,8 +1,8 @@
-// Root.hpp — UiRoot: 每窗口一棵树的门面(§6.1 引擎无关版).
+// Root.hpp — UIRoot: 每窗口一棵树的门面(§6.1 引擎无关版).
 //
 // 引擎接入方式:
-//   * 创建 UiRoot → 每帧 setLogicalSize(窗口逻辑尺寸);
-//   * 平台事件翻译为 Ui*Event 后调用 process*Event(§6.1/附录 D);
+//   * 创建 UIRoot → 每帧 setLogicalSize(窗口逻辑尺寸);
+//   * 平台事件翻译为 UI*Event 后调用 process*Event(§6.1/附录 D);
 //   * frame() 消费失效并重建绘制列表; 返回 true 表示列表变化(引擎据此
 //     submitDrawList(list, false), 否则可复用上一帧缓冲 submitDrawList(list, true));
 //   * 渲染器实现 IUIRenderer 后经 PaintContext 传递给控件绘制期上传纹理.
@@ -12,18 +12,18 @@
 
 #include <caelum/Dispatcher.hpp>
 #include <caelum/DrawList.hpp>
-#include <caelum/CanvasPanel.hpp>
+#include <caelum/widgets/CanvasPanel.hpp>
 
 #include <memory>
 #include <vector>
 
 namespace caelum::ui {
 
-class PICTOR_CORE_API UiRoot : public CanvasPanel   // CanvasPanel 定义于 widgets/CanvasPanel.hpp
+class PICTOR_CORE_API UIRoot : public CanvasPanel   // CanvasPanel 定义于 widgets/CanvasPanel.hpp
 {
 public:
-    UiRoot();
-    ~UiRoot() override;
+    UIRoot();
+    ~UIRoot() override;
 
     // 窗口逻辑尺寸(根边界); 物理像素换算由渲染层按 dpiScale 完成(§3.5).
     void setLogicalSize(Size LogicalSize);
@@ -36,9 +36,9 @@ public:
     [[nodiscard]] IUIRenderer* renderer() const noexcept { return Renderer; }
 
     // ---- 引擎注入入口(平台事件翻译后调用, §6.1) ----
-    void processPointerEvent(UiPointerEvent Event);
-    void ProcessKeyEvent(UiKeyEvent Event);
-    void ProcessTextEvent(UiTextEvent Event);
+    void processPointerEvent(UIPointerEvent Event);
+    void ProcessKeyEvent(UIKeyEvent Event);
+    void ProcessTextEvent(UITextEvent Event);
     void notifyWindowFocus(bool HasFocus) { Dispatcher.notifyWindowFocus(HasFocus); }
 
     // 动画/悬停计时推进(§9.4 预留).
@@ -69,7 +69,7 @@ protected:
 
 private:
     // 声明顺序即析构顺序的逆序: Dispatcher 最先声明 → 最后析构,
-    // 保证 UiRoot 析构清空子树(基类成员后析构)时路由层仍存活(§5.2).
+    // 保证 UIRoot 析构清空子树(基类成员后析构)时路由层仍存活(§5.2).
     Dispatcher Dispatcher;
     UIDrawList DrawList;
     // 延迟销毁换出缓冲(§15.1 零分配): 跨事件复用以避免每次 flush 构造

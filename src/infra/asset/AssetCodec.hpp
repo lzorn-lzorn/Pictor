@@ -20,7 +20,7 @@
 //   Texture: decode = infra::texture::loadFromMemory → RGBA8 结果
 //            (codec 实现与注册在 infra/asset/texture 模块, 避免 InfraAsset
 //             反向依赖 InfraTexture)
-//   UiDesc : decode = caelum::UiLoader 解析描述文本 → widget 树
+//   UIDesc : decode = caelum::UILoader 解析描述文本 → widget 树
 //   Scene  : decode = serde(JSON/TOML, 后续二进制后端) 反序列化组件集合
 //
 // [线程契约]

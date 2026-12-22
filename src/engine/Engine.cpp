@@ -9,7 +9,7 @@
 #include <engine/initializer/Initializer.hpp>
 #include <engine/module/ModuleManager.hpp>
 #include <engine/module/RenderModule.hpp>
-#include <engine/module/UiModule.hpp>
+#include <engine/module/UIModule.hpp>
 
 #include <exception>
 #include <string>
@@ -34,7 +34,7 @@ std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Con
     //   renderer(mirfak 渲染服务)→ ui(caelum 框架)→ game(动态加载)
     ModuleManagerPtr = std::make_unique<ModuleManager>(*InitializerPtr);
     ModuleManagerPtr->registerModule(std::make_unique<RenderModule>(Driver));
-    ModuleManagerPtr->registerModule(std::make_unique<UiModule>());
+    ModuleManagerPtr->registerModule(std::make_unique<UIModule>());
 
     // 游戏模块: 运行时从动态库加载(换游戏 = 换文件/改配置, 不重链引擎)
     if (auto Result = ModuleManagerPtr->loadModuleFromLibrary(Config.GameModule,

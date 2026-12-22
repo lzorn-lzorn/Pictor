@@ -29,7 +29,13 @@ namespace pictor::mirfak::ui {
 class UIRenderer
 {
 public:
-    explicit UIRenderer(rhi::RDevice& Device);
+    /**
+     * @brief 构造 UI 渲染器。
+     * @param FrameSlots 在途帧数(与 RhiSystem 槽位数一致): 顶点/索引/UBO/
+     *                  纹理上传 staging 均按该值做槽位 ring, 槽位 fence
+     *                  退休后才覆写, 消除跨帧撕裂。
+     */
+    explicit UIRenderer(rhi::RDevice& Device, uint32_t FrameSlots = 2);
     ~UIRenderer();
 
     UIRenderer(UIRenderer const&) = delete;
@@ -39,9 +45,10 @@ public:
      * @brief 上传多张绘制列表(合并进同一 VB/IB; 命令已加合并基偏移)。
      * @param Lists        本帧参与合并的绘制列表(空命令列表自动跳过;
      *                     全部为空 → 返回 false)
-     * @param ReuseBuffers 保留模式: 所有列表均未变更(Changed=false)且
-     *                     列表组成与各列表尺寸序列同上一帧、容量足够时
-     *                     复用 GPU 缓冲; 任一条件不满足则重建/重传。
+     * @param ReuseBuffers 保留模式: 所有列表均未变更(Changed=false)且数据
+     *                     纪元未推进、列表组成与各列表尺寸序列同本槽位上次
+     *                     上传、容量足够时复用本槽位 GPU 缓冲; 任一条件不
+     *                     满足则重建/重传。
      * @return false 表示无内容可绘制。
      * @note  Changed 标志只读 —— record 后由调用方负责清 Changed(约定不变);
      *        命令的 FirstVertex/FirstIndex 已加本列表基偏移, record 直接消费。
@@ -59,7 +66,8 @@ public:
      * @brief 录制 prepare 上传的全部命令(单列表/多列表合并后的同一条流;
      *        须在 UI Pass 的渲染作用域内调用)。
      * @param Width/Height     渲染目标像素尺寸(视口/scissor)
-     * @param LogicalW/H       逻辑坐标尺寸(正交投影)
+     * @param LogicalW/H       逻辑坐标尺寸(正交投影; 渲染线程上游已按
+     *                         DpiScale 换算为 像素/DpiScale)
      * @param BackbufferFormat 真实渲染目标格式(管线签名; SceneRenderGraph
      *                         以 View.BackbufferFormat 传入 —— 实时交换链
      *                         格式或离线 RGBA8_UNorm 等, 管线按格式缓存)。
@@ -70,20 +78,49 @@ public:
 
     /**
      * @brief 注册 UI 纹理(RGBA8 整张上传; 返回槽位 id, 0 = 失败/白图).
-     * 纹理生命周期与槽位绑定, unregisterTexture 释放.
+     * 任意线程可调: 仅把"创建 + 首传"命令与像素副本投递进渲染线程命令队列,
+     * 不触碰任何设备资源; GPU 对象创建/上传发生在渲染线程帧首
+     * (drainTextureCommands), 槽位在 unregisterTexture 被渲染线程消费后回收。
      */
     [[nodiscard]] uint32_t registerTexture(uint32_t Width, uint32_t Height,
                                            std::span<uint8_t const> Pixels);
 
-    /** @brief 子矩形更新(图集脏区). */
+    /** @brief 子矩形更新(图集脏区; 任意线程可调, 投递渲染线程队列). */
     void updateTextureRegion(uint32_t Slot, uint32_t X, uint32_t Y, uint32_t Width, uint32_t Height,
                              std::span<uint8_t const> Pixels);
 
-    /** @brief 释放槽位(幂等; 后续绘制回落到白图). */
+    /**
+     * @brief 释放槽位(幂等; 任意线程可调)。销毁命令由渲染线程帧首消费,
+     *        随后槽位进入回收池供 registerTexture 复用。
+     */
     void unregisterTexture(uint32_t Slot) noexcept;
 
-    /** @brief 设备失效: 清空管线/缓冲/白图缓存。 */
+    /** @brief 设备失效: 清空管线/缓冲/白图缓存(纹理槽位保留像素副本, 可重建)。 */
     void invalidateDeviceResources() noexcept;
+
+    /**
+     * @brief 设置本帧渲染线程使用的槽位 ring 索引(渲染线程在帧首调用;
+     *        prepare/record/drain 共享该索引; 取模于 frameSlots())。
+     */
+    void setFrameSlot(uint32_t SlotIndex) noexcept;
+
+    /** @brief 帧槽位数(与构造参数一致; 供调用方取模)。 */
+    [[nodiscard]] uint32_t frameSlots() const noexcept;
+
+    /**
+     * @brief 渲染线程帧首消费纹理命令队列(必须在渲染通道外、帧命令列表
+     *        begin 之后调用): 创建/销毁纹理、建 Set1、录制 staging 上传
+     *        (白图一并在此上传)。主线程只入队, 本函数是唯一消费点。
+     * @note 无待处理命令时仍执行白图/布局的一次性懒建(零成本幂等)。
+     */
+    void drainTextureCommands(rhi::RCommandList& CommandList) noexcept;
+
+    /**
+     * @brief 本帧命令列表被整体 reset(录制异常路径)时调用: drain 里录制的
+     *        上传/屏障未在 GPU 执行 —— 回滚本帧新建纹理与白图的"已上传"
+     *        状态, 下一帧按 Undefined 重新上传(既有纹理维持 ShaderReadOnly)。
+     */
+    void onFrameRecordingReset() noexcept;
 
 private:
     struct Impl;

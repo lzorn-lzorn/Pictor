@@ -97,6 +97,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <span>
@@ -139,8 +140,8 @@ struct SceneRenderGraph::Impl
         FrameView                View;
         scene::RenderScene const* Scene{nullptr};
         scene::DebugDrawList const* DebugLines{nullptr};
-        std::span<ui::UIDrawList const> UiLists{};   // build 期间有效(执行期经 UiPrepared)
-        bool                     UiPrepared{false};
+        std::span<ui::UIDrawList const> UILists{};   // build 期间有效(执行期经 UIPrepared)
+        bool                     UIPrepared{false};
         // 每帧数据(build 构建期写入, 执行回调只读):
         bool                     ShadowEnabled{false};
         bool                     BloomEnabled{false};
@@ -272,6 +273,15 @@ struct SceneRenderGraph::Impl
     //      键 = 两个视图指针; 绑定组持视图引用, 指针不可能被回收复用) ----
     std::vector<std::pair<std::pair<uintptr_t, uintptr_t>, std::shared_ptr<rhi::RBindGroup>>> BloomBindGroups;
 
+    // ---- set1 绑定组跨帧缓存(2026-12-22 实机 1fps 修复收尾): RDG 瞬态缓冲
+    //      现已跨帧复用(见 rdg/RDG.cpp 材质化缓存), 键(缓冲指针元组)跨帧稳定,
+    //      命中即复用 —— 消除 cull/cluster/geometry set1 每帧 createBindGroup
+    //      的 churn(实测 3 个/帧)。指针键失效后条目残留, invalidateDeviceResources
+    //      统一清空(与 CompositePipelineCache 同寿命约定)。 ----
+    std::unordered_map<uint64_t, std::shared_ptr<rhi::RBindGroup>> CullSet1Groups;
+    std::unordered_map<uint64_t, std::shared_ptr<rhi::RBindGroup>> ClusterSet1Groups;
+    std::unordered_map<uint64_t, std::shared_ptr<rhi::RBindGroup>> GeometrySet1Groups;
+
     // ---- Pass 注册表(注册序: 阴影 → 几何 → 调试 → 大气/粒子 stub → Bloom → UI) ----
     std::vector<std::unique_ptr<IScenePass>> Passes;
 
@@ -357,12 +367,12 @@ struct SceneRenderGraph::Impl
         std::string_view name() const override { return "BloomPass"; }
         void declare(ScenePassDeclare& D) override { Owner->declareBloom(D); }
     };
-    struct UiPass final : IScenePass
+    struct UIPass final : IScenePass
     {
         Impl* Owner{nullptr};
-        explicit UiPass(Impl* InOwner) : Owner(InOwner) {}
-        std::string_view name() const override { return "UiPass"; }
-        void declare(ScenePassDeclare& D) override { Owner->declareUi(D); }
+        explicit UIPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "UIPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareUI(D); }
     };
 
     void registerPasses()
@@ -378,7 +388,7 @@ struct SceneRenderGraph::Impl
         Passes.push_back(std::make_unique<AtmospherePass>(this));
         Passes.push_back(std::make_unique<ParticlePass>(this));
         Passes.push_back(std::make_unique<BloomPass>(this));
-        Passes.push_back(std::make_unique<UiPass>(this));
+        Passes.push_back(std::make_unique<UIPass>(this));
     }
 
     // ========================================================================
@@ -1267,7 +1277,20 @@ struct SceneRenderGraph::Impl
         return S.ClusterSet0Group;
     }
 
-    /** @brief cull compute set1(实例/网格常量/args/count; 瞬态视图每帧重建)。 */
+    // ---- set1 绑定组指针键哈希(跨帧缓存键; 与 RDG 材质化缓存配套) ----
+    [[nodiscard]] static uint64_t hashPointerKey(std::initializer_list<void const*> Ptrs)
+    {
+        uint64_t H = 14695981039346656037ull;   // FNV-1a offset
+        for (void const* P : Ptrs)
+        {
+            uint64_t const V = reinterpret_cast<uintptr_t>(P);
+            H ^= V;
+            H *= 1099511628211ull;               // FNV prime
+        }
+        return H;
+    }
+
+    /** @brief cull compute set1(实例/网格常量/args/count; 瞬态缓冲现已跨帧稳定)。 */
     std::shared_ptr<rhi::RBindGroup> ensureCullSet1Group(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
@@ -1280,6 +1303,11 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RBuffer> const MeshConsts = Backend->meshes().meshConstantsBuffer();
         if (!Inst.Buffer || !Args || !Count || !MeshConsts) {
             return nullptr;
+        }
+        uint64_t const Key = hashPointerKey({Inst.Buffer.get(), MeshConsts.get(),
+                                             Args.get(), Count.get()});
+        if (auto It = CullSet1Groups.find(Key); It != CullSet1Groups.end()) {
+            return It->second;
         }
         rhi::BindGroupDescriptor Desc;
         Desc.Layout = CullSet1Layout;
@@ -1295,11 +1323,13 @@ struct SceneRenderGraph::Impl
         auto Group = Backend->device().createBindGroup(Desc);
         if (!Group) {
             LOG_ERROR(LogSceneGraph, "cull set1 bind group 创建失败");
+            return nullptr;
         }
+        CullSet1Groups.emplace(Key, Group);
         return Group;
     }
 
-    /** @brief cluster compute set1(ClusterOffsets/LightIndexList; 瞬态每帧重建)。 */
+    /** @brief cluster compute set1(ClusterOffsets/LightIndexList; 跨帧缓存)。 */
     std::shared_ptr<rhi::RBindGroup> ensureClusterSet1Group(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
@@ -1311,6 +1341,10 @@ struct SceneRenderGraph::Impl
         if (!Offsets || !List) {
             return nullptr;
         }
+        uint64_t const Key = hashPointerKey({Offsets.get(), List.get()});
+        if (auto It = ClusterSet1Groups.find(Key); It != ClusterSet1Groups.end()) {
+            return It->second;
+        }
         rhi::BindGroupDescriptor Desc;
         Desc.Layout = ClusterSet1Layout;
         Desc.Entries.push_back(rhi::BindGroupEntry{
@@ -1321,11 +1355,13 @@ struct SceneRenderGraph::Impl
         auto Group = Backend->device().createBindGroup(Desc);
         if (!Group) {
             LOG_ERROR(LogSceneGraph, "cluster set1 bind group 创建失败");
+            return nullptr;
         }
+        ClusterSet1Groups.emplace(Key, Group);
         return Group;
     }
 
-    /** @brief 几何 set1(实例 SSBO + cluster 缓冲; 瞬态视图每帧重建)。 */
+    /** @brief 几何 set1(实例 SSBO + cluster 缓冲; 跨帧缓存)。 */
     std::shared_ptr<rhi::RBindGroup> ensureGeometrySet1Group(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
@@ -1337,6 +1373,10 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RBuffer> const List = Ctx.buffer(B.LightIndexList);
         if (!Inst.Buffer || !Offsets || !List) {
             return nullptr;
+        }
+        uint64_t const Key = hashPointerKey({Inst.Buffer.get(), Offsets.get(), List.get()});
+        if (auto It = GeometrySet1Groups.find(Key); It != GeometrySet1Groups.end()) {
+            return It->second;
         }
         rhi::BindGroupDescriptor Desc;
         Desc.Layout = SceneSet1Layout;
@@ -1350,7 +1390,9 @@ struct SceneRenderGraph::Impl
         auto Group = Backend->device().createBindGroup(Desc);
         if (!Group) {
             LOG_ERROR(LogSceneGraph, "几何 set1 bind group 创建失败");
+            return nullptr;
         }
+        GeometrySet1Groups.emplace(Key, Group);
         return Group;
     }
 
@@ -1838,16 +1880,16 @@ struct SceneRenderGraph::Impl
             [this](rdg::PassContext& Ctx) { recordComposite(Ctx); });
     }
 
-    void declareUi(ScenePassDeclare& D)
+    void declareUI(ScenePassDeclare& D)
     {
-        if (!Build.UiPrepared) {
+        if (!Build.UIPrepared) {
             return;
         }
         std::array<rdg::RenderTargetDesc, 1> const Colors{
             rdg::RenderTargetDesc{D.Backbuffer, rhi::ELoadOp::Load, rhi::EStoreOp::Store, std::nullopt},
         };
-        [[maybe_unused]] rdg::PassId const UiPassId = D.Graph.addRenderPass(
-            "ui", Colors, std::nullopt, [this](rdg::PassContext& Ctx) { recordUi(Ctx); });
+        [[maybe_unused]] rdg::PassId const UIPassId = D.Graph.addRenderPass(
+            "ui", Colors, std::nullopt, [this](rdg::PassContext& Ctx) { recordUI(Ctx); });
     }
 
     // ========================================================================
@@ -2180,10 +2222,10 @@ struct SceneRenderGraph::Impl
         CommandList.draw(3, 1, 0, 0);
     }
 
-    void recordUi(rdg::PassContext& Ctx)
+    void recordUI(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
-        if (!B.UiPrepared) {
+        if (!B.UIPrepared) {
             return;
         }
         // 合并流已在 build 内经 prepare(span) 上传, record 依次录制全部命令。
@@ -2209,18 +2251,26 @@ void SceneRenderGraph::setSettings(RenderSettings const& InSettings) noexcept
     Impl->ShadowBudgetLogged = false;   // 设置变化后允许重新提示预算溢出
 }
 
+bool SceneRenderGraph::preflightDeviceResources()
+{
+    // 装配期预置: 主线程直提阴影白图(见头文件注释的 VkQueue 并发违规);
+    // build 期惰性路径保留为失败兜底(其守卫 ShadowWhiteView/ShadowCompareSampler
+    // 已就位时零成本).
+    return Impl->ensureShadowWhite();
+}
+
 void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
                              scene::RenderScene const& Scene,
                              scene::DebugDrawList const* DebugLines,
-                             ui::UISubmission const* UiSubmission)
+                             ui::UISubmission const* UISubmission)
 {
     // 更新每帧构建上下文: 执行回调只经 Impl 读取, RdgPlan 可跨帧缓存复用。
     auto& B = Impl->Build;
     B.View = View;
     B.Scene = &Scene;
     B.DebugLines = DebugLines;
-    B.UiLists = {};
-    B.UiPrepared = false;
+    B.UILists = {};
+    B.UIPrepared = false;
     B.ShadowEnabled = false;
     B.BloomEnabled = Impl->Settings.Post.Bloom;
     B.LightViewProj = {};
@@ -2450,14 +2500,14 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     }
 
     // ---- UI 上传(在 build 内、执行器之外完成; 与录制同线程) ----
-    // 多列表: prepare(span) 合并进同一 VB/IB; ReuseUiBuffers = 所有列表 !Changed。
-    if (UiSubmission != nullptr && !UiSubmission->DrawLists.empty()) {
-        std::span<ui::UIDrawList const> const Lists(UiSubmission->DrawLists.data(),
-                                                    UiSubmission->DrawLists.size());
-        bool const ReuseUiBuffers = std::all_of(Lists.begin(), Lists.end(),
+    // 多列表: prepare(span) 合并进同一 VB/IB; ReuseUIBuffers = 所有列表 !Changed。
+    if (UISubmission != nullptr && !UISubmission->DrawLists.empty()) {
+        std::span<ui::UIDrawList const> const Lists(UISubmission->DrawLists.data(),
+                                                    UISubmission->DrawLists.size());
+        bool const ReuseUIBuffers = std::all_of(Lists.begin(), Lists.end(),
                                                 [](ui::UIDrawList const& L) { return !L.Changed; });
-        B.UiLists = Lists;
-        B.UiPrepared = Impl->Backend->ui().prepare(Lists, ReuseUiBuffers);
+        B.UILists = Lists;
+        B.UIPrepared = Impl->Backend->ui().prepare(Lists, ReuseUIBuffers);
     }
 
     // ---- Pass 注册表(声明序 = 注册序; RDG 按资源依赖拓扑) ----
@@ -2500,6 +2550,9 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     Impl->ShadowWhiteView.reset();
     Impl->ShadowCompareSampler.reset();
     Impl->BloomBindGroups.clear();
+    Impl->CullSet1Groups.clear();
+    Impl->ClusterSet1Groups.clear();
+    Impl->GeometrySet1Groups.clear();
     Impl->FrameUboRing.clear();
     Impl->DebugVbRing.clear();
     Impl->InstanceSsbRing.clear();

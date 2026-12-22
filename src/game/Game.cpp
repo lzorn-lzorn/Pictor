@@ -8,13 +8,13 @@
 
 #include <game/Game.hpp>
 
-#include <caelum/Button.hpp>
-#include <caelum/Image.hpp>
-#include <caelum/ImageWidget.hpp>
+#include <caelum/widgets/Button.hpp>
+#include <caelum/widgets/Image.hpp>
+#include <caelum/widgets/ImageWidget.hpp>
 #include <caelum/Root.hpp>
 #include <caelum/StringId.hpp>
-#include <caelum/TextWidget.hpp>
-#include <caelum/UiLoader.hpp>
+#include <caelum/widgets/TextWidget.hpp>
+#include <caelum/UILoader.hpp>
 
 #include <infra/asset/texture/ImageFile.hpp>
 
@@ -77,7 +77,9 @@ bool Game::initialize() {
     Scene.Lights.push_back(mirfak::scene::LightComponent{
         .Type = mirfak::scene::ELightType::Directional,
         .Color = { 1.0f, 1.0f, 1.0f },
-        .Intensity = 3.0f,
+        // 评审 2026-12-22 §3.3: 原 Intensity=3.0 且无 tone mapping, 地面
+        // 漫反射(NoL≈0.81 × 3.0 × baseColor) >1 被钳白 → 降为 1.0.
+        .Intensity = 1.0f,
         .Range = 100.0f,
         .InnerCone = 0.8f,
         .OuterCone = 0.9f,
@@ -93,15 +95,15 @@ bool Game::initialize() {
     Scene.Atmosphere.Enabled = false;
     Debug.addGrid(PlaneHalfExtent, 1.0f, { 0.25f, 0.28f, 0.35f, 0.6f });
 
-    // caelum 保留模式 UI: UiRoot 由 UiModule 持有, GameModule 在跨模块接线时
-    // 注入(initialize 时可能尚未注入, 由 setUiRoot 在注入后经 loadUi 建树).
+    // caelum 保留模式 UI: UIRoot 由 UIModule 持有, GameModule 在跨模块接线时
+    // 注入(initialize 时可能尚未注入, 由 setUIRoot 在注入后经 loadUI 建树).
     Initialized = true;
     LOG_INFO(LogGame, "游戏场景就绪(mirfak: 3 网格 / 主光 / 相机 / 调试线 / UI)");
     return true;
 }
 
 void Game::shutdown() noexcept {
-    shutdownUi();
+    shutdownUI();
     // 场景数据归零; 网格/材质等 GPU 资产由渲染服务持有, 随 RendererSubsystem
     // 的逆拓扑关闭释放(本子系统先于 renderer 关闭, 依赖图保证)。
     CubeMesh = {};
@@ -114,15 +116,15 @@ void Game::shutdown() noexcept {
 
 // ============================ caelum 保留模式 UI =============================
 
-void Game::setUiRoot(caelum::ui::UiRoot* Root, mirfak::ui::UIDrawList* RetainedList) noexcept {
-    UiRootPtr = Root;
+void Game::setUIRoot(caelum::ui::UIRoot* Root, mirfak::ui::UIDrawList* RetainedList) noexcept {
+    UIRootPtr = Root;
     this->RetainedList = RetainedList;
-    if (UiRootPtr && Initialized) {
-        loadUi();   // 注入发生在 initialize 之后时, 立即建树
+    if (UIRootPtr && Initialized) {
+        loadUI();   // 注入发生在 initialize 之后时, 立即建树
     }
 }
 
-void Game::loadUi() {
+void Game::loadUI() {
     // 资产路径搜索: 相对运行目录优先, 其次源码路径(开发便利; 正式资源流接入后
     // 由文件系统服务统一解析).
     // 资产路径候选: 覆盖仓库根 / build 目录 / bin 目录等常见运行 CWD
@@ -132,9 +134,9 @@ void Game::loadUi() {
         "../src/game/ui/MainMenu.ui.json", "../../src/game/ui/MainMenu.ui.json",
         "../../../src/game/ui/MainMenu.ui.json",
     };
-    std::expected<caelum::ui::UiLoadResult, std::string> Loaded;
+    std::expected<caelum::ui::UILoadResult, std::string> Loaded;
     for (char const* Path : JsonCandidates) {
-        Loaded = caelum::ui::UiLoader::loadFile(Path);
+        Loaded = caelum::ui::UILoader::loadFile(Path);
         if (Loaded) {
             LOG_INFO(LogGame, "UI 资产加载: {}", Path);
             break;
@@ -147,10 +149,10 @@ void Game::loadUi() {
     for (std::string const& W : Loaded->Warnings) {
         LOG_WARNING(LogGame, "UI 加载告警: {}", W);
     }
-    UiTree = std::move(Loaded->Root);
-    caelum::ui::Widget* Tree = UiTree.get();
-    // 加载出来的根 Canvas 铺满 UiRoot(拉伸锚点: 0,0 → 1,1; 根节点本身无 slot 可写).
-    caelum::ui::CanvasSlot& RootSlot = UiRootPtr->addChildToCanvas(std::move(UiTree));
+    UITree = std::move(Loaded->Root);
+    caelum::ui::Widget* Tree = UITree.get();
+    // 加载出来的根 Canvas 铺满 UIRoot(拉伸锚点: 0,0 → 1,1; 根节点本身无 slot 可写).
+    caelum::ui::CanvasSlot& RootSlot = UIRootPtr->addChildToCanvas(std::move(UITree));
     RootSlot.setAnchors({0.0f, 0.0f}, {1.0f, 1.0f});
     RootSlot.setOffsets({0.0f, 0.0f}, {0.0f, 0.0f});
 
@@ -190,20 +192,20 @@ void Game::loadUi() {
     if (Pause) {
         Pause->click().subscribe([this] {
             SpinSpeed = SpinSpeed > 0.0f ? 0.0f : 1.0f;
-            syncUiState();
+            syncUIState();
         });
     }
     if (Speed) {
         Speed->click().subscribe([this] {
             SpinSpeed = SpinSpeed >= 4.0f ? 1.0f : SpinSpeed + 1.0f;
-            syncUiState();
+            syncUIState();
         });
     }
     if (Reset) {
         Reset->click().subscribe([this] {
             SpinSpeed = 1.0f;
             SpinAngle = 0.0f;
-            syncUiState();
+            syncUIState();
         });
     }
     if (Fill)   Fill->click().subscribe([this] { cycleFillMode(); });
@@ -241,22 +243,29 @@ void Game::loadUi() {
         }
     }
 
-    UiReady = true;
-    syncUiState();
+    UIReady = true;
+    syncUIState();
     LOG_INFO(LogGame, "保留模式控件树已挂接(能力演示: 填充/可见性/旋转/预设/透明度/Z 序)");
     LOG_INFO(LogGame, "UI 根子节点数: {}", Tree->childCount());
 }
 
-void Game::syncUiState() {
+void Game::syncUIState() {
     static constexpr char const* FillNames[] = {"stretch", "repeat", "center"};
     static constexpr char const* VisibilityNames[] = {"visible", "hidden", "collapsed"};
     static constexpr char const* PresetNames[] = {"center", "bottomRight", "topLeft"};
     if (StateText) {
-        StateText->setText(std::string("填充 ") + FillNames[FillModeIndex] +
-                           " · 面板 " + VisibilityNames[VisibilityIndex] +
-                           " · 旋转 " + (RotateEnabled ? "on" : "off") +
-                           " · 预设 " + PresetNames[BadgePresetIndex] +
-                           " · 场景速度 " + std::to_string(SpinSpeed) + "x");
+        std::string const Text =
+            std::string("填充 ") + FillNames[FillModeIndex] +
+            " · 面板 " + VisibilityNames[VisibilityIndex] +
+            " · 旋转 " + (RotateEnabled ? "on" : "off") +
+            " · 预设 " + PresetNames[BadgePresetIndex] +
+            " · 场景速度 " + std::to_string(SpinSpeed) + "x" +
+            " · FPS " + std::to_string(static_cast<int>(std::lround(RenderFps)));
+        // 文本未变不重设(评审 2026-12-22 实机: setText 无条件失效 IVisual,
+        // 逐帧同文本重设导致全树逐帧重排/重绘 —— FPS 文本 1s 变一次即可).
+        if (StateText->text() != Text) {
+            StateText->setText(Text);
+        }
     }
 }
 
@@ -269,7 +278,7 @@ void Game::cycleFillMode() {
     if (Icon) {
         Icon->setFillMode(Modes[FillModeIndex]);
     }
-    syncUiState();
+    syncUIState();
 }
 
 void Game::togglePanelVisibility() {
@@ -281,12 +290,12 @@ void Game::togglePanelVisibility() {
     if (CapPanel) {
         CapPanel->setVisibility(States[VisibilityIndex]);
     }
-    syncUiState();
+    syncUIState();
 }
 
 void Game::toggleRotate() {
     RotateEnabled = !RotateEnabled;
-    syncUiState();
+    syncUIState();
 }
 
 void Game::cycleBadgePreset() {
@@ -302,7 +311,7 @@ void Game::cycleBadgePreset() {
             Slot->setLayout(L);
         }
     }
-    syncUiState();
+    syncUIState();
 }
 
 void Game::cycleOpacity() {
@@ -311,11 +320,11 @@ void Game::cycleOpacity() {
     if (BadgeWidget) {
         BadgeWidget->setOpacity(Opacities[OpacityIndex]);
     }
-    syncUiState();
+    syncUIState();
 }
 
-void Game::updateUi(float DeltaSeconds) {
-    if (!UiRootPtr || !BadgeWidget) {
+void Game::updateUI(float DeltaSeconds) {
+    if (!UIRootPtr || !BadgeWidget) {
         return;
     }
     // 旋转动画: 逐帧渲染变换(演示保留模式经失效链驱动动画; 每帧只失效徽标).
@@ -326,10 +335,10 @@ void Game::updateUi(float DeltaSeconds) {
 }
 
 
-void Game::shutdownUi() noexcept {
-    UiReady = false;
-    UiTree.reset();
-    UiRootPtr = nullptr;
+void Game::shutdownUI() noexcept {
+    UIReady = false;
+    UITree.reset();
+    UIRootPtr = nullptr;
     CapPanel = nullptr;
     BadgeWidget = nullptr;
     Icon = nullptr;
@@ -344,27 +353,37 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
     }
     try {
         update(DeltaSeconds);
-        updateUi(DeltaSeconds);   // 保留模式 UI 状态推进(旋转动画等)
+        updateUI(DeltaSeconds);   // 保留模式 UI 状态推进(旋转动画等)
 
         // 提交: 保留模式(caelum→mirfak 平移后的列表) + 原控制窗口(立即模式)
-        // 合并进同一张绘制列表 —— UiSub 为本帧游戏线程构建的拷贝, 可整体
+        // 合并进同一张绘制列表 —— UISub 为本帧游戏线程构建的拷贝, 可整体
         // move 进帧包(渲染线程独占消费; 不引用游戏线程持有的 caelum 列表)。
-        mirfak::ui::UISubmission UiSub;
-        if (RetainedList && UiReady) {
-            mirfak::ui::UIDrawList Merged = *RetainedList;
-            appendImmediateUi(Merged, Input);
-            UiSub.DrawLists.push_back(std::move(Merged));
-        } else {
-            UiSub = buildUI(Input);
-        }
+        // 评审 2026-12-22 实机: 帧包环满时**跳过构建与投递**(此前每帧先深
+        // 拷贝 73KB 列表, 被拒后在本地析构 —— 调试分配器隔离区销毁 + 排空
+        // 秒级停顿, 实测 42fps 卡顿); 满环跳过使 tick 与渲染消费节奏对齐,
+        // 稳态不再产生被拒路径的列表 churn.
+        if (mirfak::RenderService::self().hasFrameCapacity()) {
+            // 评审 P0-3: 控制窗口仅输入变化时才置 Changed(此前每帧 Changed=true
+            // 强制重传, 保留模式缓冲复用被架空).
+            bool const InputChanged = !(Input == LastInput);
+            LastInput = Input;
+            mirfak::ui::UISubmission UISub;
+            if (RetainedList && UIReady) {
+                mirfak::ui::UIDrawList Merged = *RetainedList;
+                appendImmediateUI(Merged, Input, InputChanged);
+                UISub.DrawLists.push_back(std::move(Merged));
+            } else {
+                UISub = buildUI(Input);
+            }
 
-        mirfak::scene::SceneSubmission Submission = mirfak::scene::SceneSubmission::fromScene(Scene);
-        Submission.DebugLines = Debug;
-        // W4: 非阻塞投递(帧包三槽轮转); 队列满/线程未运行返回 false 时丢帧
-        // 且不打日志刷屏 —— 渲染线程滞后不得阻塞主线程事件泵/watchdog 心跳。
-        if (!mirfak::RenderService::self().submitFrame(
-                std::move(Submission), std::move(UiSub), FrameIndex++)) {
-            // 丢帧(渲染线程滞后或关闭中): 刻意静默, 下一帧继续投递。
+            mirfak::scene::SceneSubmission Submission = mirfak::scene::SceneSubmission::fromScene(Scene);
+            Submission.DebugLines = Debug;
+            // W4: 非阻塞投递(帧包三槽轮转); 队列满/线程未运行返回 false 时丢帧
+            // 且不打日志刷屏 —— 渲染线程滞后不得阻塞主线程事件泵/watchdog 心跳。
+            if (!mirfak::RenderService::self().submitFrame(
+                    std::move(Submission), std::move(UISub), FrameIndex++)) {
+                // 丢帧(容量刚被抢占): 刻意静默, 下一帧继续投递。
+            }
         }
         // 最近完成帧状态(渲染线程异步回传): DeviceLost 等语义保留。
         switch (mirfak::RenderService::self().lastFrameStatus()) {
@@ -377,6 +396,35 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
             case mirfak::EFrameStatus::SwapchainOutOfDate:
                 break;   // 跳帧/交换链重建由渲染服务内部处理
         }
+
+        // FPS 统计(每秒滑动窗口): 界面显示 + 启动后前 10 秒每秒写日志(诊断).
+        // 渲染帧数 = 渲染线程已消费帧包数的差分 —— lastFrameStatus 是粘性
+        // 状态, 高频轮询直接计数会把同一状态重复统计(实测"渲染==tick"假象).
+        ++TickCounter;
+        auto const FpsNow = std::chrono::steady_clock::now();
+        if (FpsWindowStart == std::chrono::steady_clock::time_point{}) {
+            FpsWindowStart = FpsNow;
+        }
+        double const FpsElapsed =
+            std::chrono::duration<double>(FpsNow - FpsWindowStart).count();
+        if (FpsElapsed >= 1.0) {
+            uint64_t const Consumed = mirfak::RenderService::self().consumedFrames();
+            RenderFps = static_cast<double>(Consumed - LastConsumedFrames) / FpsElapsed;
+            LastConsumedFrames = Consumed;
+            TickFps = static_cast<double>(TickCounter) / FpsElapsed;
+            TickCounter = 0;
+            FpsWindowStart = FpsNow;
+            if (FpsLogCount < 10) {
+                ++FpsLogCount;
+                double GpuMs = 0.0;
+                if (auto const GpuNs =
+                        mirfak::RenderService::self().lastGpuFrameTimeNs()) {
+                    GpuMs = *GpuNs / 1e6;
+                }
+                LOG_INFO(LogGame, "FPS 采样 {}: 渲染 {:.1f} / tick {:.1f} / GPU {:.2f}ms",
+                         FpsLogCount, RenderFps, TickFps, GpuMs);
+            }
+        }
     } catch (std::exception const& E) {
         LOG_ERROR(LogGame, "tick 异常(单帧丢弃, 继续运行): {}", E.what());
     } catch (...) {
@@ -385,7 +433,8 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
 }
 
 // 把立即模式控制窗口追加到保留模式绘制列表尾部(同坐标空间; 顶点/索引平移).
-void Game::appendImmediateUi(mirfak::ui::UIDrawList& Merged, GameInput const& Input) {
+void Game::appendImmediateUI(mirfak::ui::UIDrawList& Merged, GameInput const& Input,
+                             bool InputChanged) {
     mirfak::ui::UISubmission const Immediate = buildUI(Input);
     if (Immediate.DrawLists.empty()) {
         return;
@@ -407,7 +456,9 @@ void Game::appendImmediateUi(mirfak::ui::UIDrawList& Merged, GameInput const& In
         OutCmd.FirstIndex += IBase;
         Merged.Commands.push_back(OutCmd);
     }
-    Merged.Changed = true;   // 每帧都含控制窗口(交互态), 需重新上传
+    // 评审 P0-3: 输入变化才置脏(与保留列表自身的 Changed 取或; 输入不变时
+    // 合并产物与上帧逐字节一致, 可复用 GPU 缓冲).
+    Merged.Changed = Merged.Changed || InputChanged;
 }
 
 void Game::update(float DeltaSeconds) {

@@ -42,7 +42,7 @@ struct RenderBackend::Impl
         : Uploads(Device, FrameSlots)
         , Binder(Device)
         , Meshes(Device)
-        , Ui(Device)
+        , Ui(Device, FrameSlots)   // UI 几何/UBO/上传按同槽位数 ring(P0-3)
     {
     }
 };

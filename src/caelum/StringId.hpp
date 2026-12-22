@@ -1,6 +1,6 @@
 // StringId.hpp — 驻留字符串句柄(引擎无关版).
 //
-// 语义对齐 infra::internedString 与设计文档 §2.1 UiId:
+// 语义对齐 infra::internedString 与设计文档 §2.1 UIId:
 //   4 字节(24 位槽 + 8 位代次), 比较/哈希退化为整数操作;
 //   raw == 0 保留为无效值; 代次检测表重建后的悬垂句柄.
 //

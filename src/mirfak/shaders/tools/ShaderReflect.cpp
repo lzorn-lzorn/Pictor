@@ -669,13 +669,23 @@ std::string StageMaskComment(uint32_t Mask)
     return Out.empty() ? std::string("-") : Out;
 }
 
-// 清单键 → 生成函数后缀("scene_unlit" → "SceneUnlit")。
+// 清单键 → 生成函数后缀("scene_unlit" → "SceneUnlit"; "ui" 词为缩写,
+// 全大写 → "ui_rect" → "UIRect", 与仓库 UI 前缀统一大写约定一致)。
 std::string PascalCase(std::string_view Key)
 {
     std::string Out;
     bool Upper = true;
-    for (char C : Key) {
+    for (size_t Pos = 0; Pos < Key.size(); ++Pos) {
+        char const C = Key[Pos];
         if (C == '_' || C == '-' || C == '.') { Upper = true; continue; }
+        // 独立的 "ui" 词作为缩写全大写(与仓库 UI 前缀统一大写约定一致)。
+        if (Upper && C == 'u' && Pos + 1 < Key.size() && Key[Pos + 1] == 'i' &&
+            (Pos + 2 >= Key.size() || Key[Pos + 2] == '_' || Key[Pos + 2] == '-' ||
+             Key[Pos + 2] == '.')) {
+            Out += "UI";
+            ++Pos;   // 跳过 'i'
+            continue;
+        }
         Out += Upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(C)))
                      : static_cast<char>(C);
         Upper = false;

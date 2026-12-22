@@ -7,22 +7,24 @@
 
 #include "TestHarness.hpp"
 
-#include <caelum/Button.hpp>
-#include <caelum/CanvasPanel.hpp>
+#include <caelum/widgets/Button.hpp>
+#include <caelum/widgets/CanvasPanel.hpp>
 #include <caelum/Root.hpp>
-#include <caelum/UiApplication.hpp>
-#include <caelum/UiHandlerRegistry.hpp>
-#include <caelum/UiLoader.hpp>
-#include <caelum/UiManifest.hpp>
-#include <caelum/UiMediaRouter.hpp>
-#include <caelum/UiRouter.hpp>
-#include <caelum/UiShortcut.hpp>
-#include <caelum/UiWindowBus.hpp>
-#include <caelum/UiWindowLoader.hpp>
-#include <caelum/UiWindowManager.hpp>
+#include <caelum/UIApplication.hpp>
+#include <caelum/UIHandlerRegistry.hpp>
+#include <caelum/UILoader.hpp>
+#include <caelum/UIManifest.hpp>
+#include <caelum/UIMediaRouter.hpp>
+#include <caelum/UIRouter.hpp>
+#include <caelum/UIShortcut.hpp>
+#include <caelum/UIWindowBus.hpp>
+#include <caelum/UIWindowLoader.hpp>
+#include <caelum/UIWindowManager.hpp>
+#include <caelum/widgets/Panel.hpp>
 
 #include <infra/serde/SerdeJsonEngine.hpp>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -120,7 +122,7 @@ TEST_CASE(WindowLoaderParsesSchemaAndRoot)
           "slot": { "position": [0, 0], "size": [100, 40] } }
       ]}
     })");
-    auto Loaded = UiWindowLoader::load(Adt);
+    auto Loaded = UIWindowLoader::load(Adt);
     REQUIRE(Loaded.has_value());
     CHECK_EQ(Loaded->Schema.Title, "Settings");
     CHECK_EQ(Loaded->Schema.Key, "settings");
@@ -157,7 +159,7 @@ TEST_CASE(WindowLoaderUnknownEnumDegradesWithWarning)
       "schema": { "title": "Bad", "window_type": "NoSuchType" },
       "root": { "type": "Canvas" }
     })");
-    auto Loaded = UiWindowLoader::load(Adt);
+    auto Loaded = UIWindowLoader::load(Adt);
     REQUIRE(Loaded.has_value());
     CHECK(Loaded->Schema.WindowType == EWindowType::Normal);   // 缺省兜底
     bool HasWarning = false;
@@ -180,25 +182,25 @@ TEST_CASE(WindowOpenCloseLifecycleWithVeto)
         windowJson("life_win",
                    R"(, "events": { "on_open": "life_open", "on_close": "life_close",
                        "on_destroy": "life_destroy" })"));
-    UiWindowManager Manager;
-    UiHandlerRegistry& Handlers = UiHandlerRegistry::instance();
+    UIWindowManager Manager;
+    UIHandlerRegistry& Handlers = UIHandlerRegistry::instance();
     int32_t OpenCount = 0, CloseCount = 0, DestroyCount = 0;
-    Handlers.registerWindowHandler("life_open", [&](UiWindow&, EWindowEvent Event) {
+    Handlers.registerWindowHandler("life_open", [&](UIWindow&, EWindowEvent Event) {
         if (Event == EWindowEvent::Open) ++OpenCount;
         return true;
     });
-    Handlers.registerWindowHandler("life_close", [&](UiWindow&, EWindowEvent) {
+    Handlers.registerWindowHandler("life_close", [&](UIWindow&, EWindowEvent) {
         ++CloseCount;
         return CloseCount > 1;   // 第一次否决, 第二次放行
     });
-    Handlers.registerWindowHandler("life_destroy", [&](UiWindow&, EWindowEvent) {
+    Handlers.registerWindowHandler("life_destroy", [&](UIWindow&, EWindowEvent) {
         ++DestroyCount;
         return true;
     });
 
     auto Opened = Manager.open(Path);
     REQUIRE(Opened.has_value());
-    UiWindow* Window = *Opened;
+    UIWindow* Window = *Opened;
     CHECK(Window->isShown());
     CHECK_EQ(OpenCount, 1);
 
@@ -220,7 +222,7 @@ TEST_CASE(SingletonAndReuseOpenModes)
 {
     std::string const Path = writeTempFile(
         "caelum_test_mode.ui", windowJson("mode_win", R"(, "open_mode_default": "Singleton")"));
-    UiWindowManager Manager;
+    UIWindowManager Manager;
     auto First = Manager.open(Path);
     REQUIRE(First.has_value());
     // 缺省模式 = Singleton: 第二次打开聚焦已有实例.
@@ -231,7 +233,7 @@ TEST_CASE(SingletonAndReuseOpenModes)
 
     // Reuse: 隐藏后复用同一实例.
     Manager.hide(**Second);
-    UiOpenOptions ReuseOptions;
+    UIOpenOptions ReuseOptions;
     ReuseOptions.Mode = EOpenMode::Reuse;
     auto Third = Manager.open(Path, ReuseOptions);
     REQUIRE(Third.has_value());
@@ -239,7 +241,7 @@ TEST_CASE(SingletonAndReuseOpenModes)
     CHECK((*Third)->isShown());
 
     // New: 新建第二实例.
-    UiOpenOptions NewOptions;
+    UIOpenOptions NewOptions;
     NewOptions.Mode = EOpenMode::New;
     auto Fourth = Manager.open(Path, NewOptions);
     REQUIRE(Fourth.has_value());
@@ -257,11 +259,11 @@ TEST_CASE(ZOrderTripleOrdersWindows)
         windowJson("zb", R"(, "zorder": 9, "position": [0, 0], "size": [100, 100])"));
     std::string const PathC = writeTempFile("caelum_test_zc.ui",
         windowJson("zc", R"(, "zorder": 1, "always_on_top": true, "position": [0, 0], "size": [100, 100])"));
-    UiWindowManager Manager;
+    UIWindowManager Manager;
     REQUIRE(Manager.open(PathA));
     REQUIRE(Manager.open(PathB));
     REQUIRE(Manager.open(PathC));
-    std::vector<UiWindow*> const Ordered = Manager.orderedWindows();
+    std::vector<UIWindow*> const Ordered = Manager.orderedWindows();
     REQUIRE(Ordered.size() == 3u);
     CHECK_EQ(std::string(Ordered[0]->key()), "zc");   // Top 层最高
     CHECK_EQ(std::string(Ordered[1]->key()), "zb");   // zorder 9 > 1
@@ -283,20 +285,20 @@ TEST_CASE(DeclaredChildAndOwnedCascadeOnOpen)
                         "owned_default_position": [40, 50],
                         "child_windows": ["caelum_test_child.ui"],
                         "owned_windows": ["caelum_test_owned.ui"])"));
-    UiWindowManager Manager;
+    UIWindowManager Manager;
     auto Opened = Manager.open(ParentPath);
     REQUIRE(Opened.has_value());
-    UiWindow* Parent = *Opened;
+    UIWindow* Parent = *Opened;
     CHECK_EQ(Parent->childWindows().size(), 1u);
     CHECK_EQ(Parent->ownedWindows().size(), 1u);
 
-    UiWindow* Child = Parent->childWindows()[0];
+    UIWindow* Child = Parent->childWindows()[0];
     CHECK(Child->parentWindow() == Parent);
     // 子窗口默认位置 = 父位置 + child_default_position(§1.5).
     CHECK(Child->position().x() == 120.0f);
     CHECK(Child->position().y() == 130.0f);
 
-    UiWindow* Owned = Parent->ownedWindows()[0];
+    UIWindow* Owned = Parent->ownedWindows()[0];
     // 被持有窗口 zorder 强制 = 持有者 + 1(§1.4).
     CHECK_EQ(Owned->zorder(), Parent->zorder() + 1);
 
@@ -318,15 +320,15 @@ TEST_CASE(CascadeCloseOrderIsChildThenParent)
         windowJson("cc_parent",
                    R"(, "child_windows": ["caelum_test_cc_child.ui"],
                         "events": { "on_destroy": "cc_parent_destroy" })"));
-    UiWindowManager Manager;
+    UIWindowManager Manager;
     std::vector<std::string> DestroyOrder;
-    UiHandlerRegistry::instance().registerWindowHandler(
-        "cc_child_destroy", [&](UiWindow&, EWindowEvent) {
+    UIHandlerRegistry::instance().registerWindowHandler(
+        "cc_child_destroy", [&](UIWindow&, EWindowEvent) {
             DestroyOrder.push_back("child");
             return true;
         });
-    UiHandlerRegistry::instance().registerWindowHandler(
-        "cc_parent_destroy", [&](UiWindow&, EWindowEvent) {
+    UIHandlerRegistry::instance().registerWindowHandler(
+        "cc_parent_destroy", [&](UIWindow&, EWindowEvent) {
             DestroyOrder.push_back("parent");
             return true;
         });
@@ -347,7 +349,7 @@ TEST_CASE(ExclusiveWindowMinimizesAndRestores)
         windowJson("norm_win", R"(, "position": [0, 0], "size": [100, 100])"));
     std::string const ExclusivePath = writeTempFile("caelum_test_excl.ui",
         windowJson("excl_win", R"(, "exclusive": true, "position": [0, 0], "size": [100, 100])"));
-    UiWindowManager Manager;
+    UIWindowManager Manager;
     auto Normal = Manager.open(NormalPath);
     REQUIRE(Normal.has_value());
     CHECK((*Normal)->isShown());
@@ -368,7 +370,7 @@ TEST_CASE(LayoutCacheRestoresGeometry)
     std::string const Path = writeTempFile("caelum_test_geom.ui",
         windowJson("geom_win", R"(, "restore_geometry": true, "layout_profile": "default",
                      "position": [0, 0], "size": [100, 100])"));
-    UiWindowManager Manager;
+    UIWindowManager Manager;
     auto Opened = Manager.open(Path);
     REQUIRE(Opened.has_value());
     Manager.moveWindow(**Opened, {123.0f, 456.0f});
@@ -392,7 +394,7 @@ TEST_CASE(ActivationPolicyConstraints)
         windowJson("act_auto", R"(, "activation_policy": "Auto")"));
     std::string const PathAlways = writeTempFile("caelum_test_acty.ui",
         windowJson("act_always", R"(, "activation_policy": "Always", "zorder": 5)"));
-    UiApplication App;
+    UIApplication App;
     auto Never = App.windows().open(PathNever);
     auto Auto = App.windows().open(PathAuto);
     auto Always = App.windows().open(PathAlways);
@@ -429,7 +431,7 @@ TEST_CASE(TransientWindowClosesOnFocusLoss)
         windowJson("trans_win", R"(, "lifetime": "Transient")"));
     std::string const NormalPath = writeTempFile("caelum_test_trans_n.ui",
         windowJson("trans_norm"));
-    UiApplication App;
+    UIApplication App;
     auto Transient = App.windows().open(TransientPath);
     auto Normal = App.windows().open(NormalPath);
     REQUIRE(Transient.has_value());
@@ -451,8 +453,8 @@ TEST_CASE(TransientWindowClosesOnFocusLoss)
 TEST_CASE(RouterMatchesNavigatesAndKeepsHistory)
 {
     std::string const Path = writeTempFile("caelum_test_route.ui", windowJson("route_win"));
-    UiApplication App;
-    UiRouteDesc Desc;
+    UIApplication App;
+    UIRouteDesc Desc;
     Desc.Path = "/settings/:tab";
     Desc.Window = Path;
     Desc.Mode = EOpenMode::Reuse;
@@ -460,7 +462,7 @@ TEST_CASE(RouterMatchesNavigatesAndKeepsHistory)
     REQUIRE(App.router().registerRoute(Desc));
 
     CHECK(App.router().navigate("/settings/audio"));
-    UiWindow* Window = App.windows().find("route_win");
+    UIWindow* Window = App.windows().find("route_win");
     REQUIRE(Window != nullptr);
     CHECK_EQ(Window->params().at("tab"), "audio");
     CHECK_EQ(Window->routePath(), "/settings/audio");
@@ -498,19 +500,19 @@ TEST_CASE(RouterMatchesNavigatesAndKeepsHistory)
 TEST_CASE(RouterLiteralBeatsParamPattern)
 {
     std::string const Path = writeTempFile("caelum_test_route2.ui", windowJson("route_win2"));
-    UiApplication App;
-    UiRouteDesc ParamDesc;
+    UIApplication App;
+    UIRouteDesc ParamDesc;
     ParamDesc.Path = "/settings/:tab";
     ParamDesc.Window = Path;
     ParamDesc.Params = {{"tab", "{tab}"}};
     REQUIRE(App.router().registerRoute(ParamDesc));
-    UiRouteDesc LiteralDesc;
+    UIRouteDesc LiteralDesc;
     LiteralDesc.Path = "/settings/audio";
     LiteralDesc.Window = Path;
     LiteralDesc.Params = {{"tab", "literal"}};
     REQUIRE(App.router().registerRoute(LiteralDesc));
     CHECK(App.router().navigate("/settings/audio"));
-    UiWindow* Window = App.windows().find("route_win2");
+    UIWindow* Window = App.windows().find("route_win2");
     REQUIRE(Window != nullptr);
     // 最长前缀优先: 字面段评分高于参数段(§3.1).
     CHECK_EQ(Window->params().at("tab"), "literal");
@@ -521,28 +523,28 @@ TEST_CASE(RouterLiteralBeatsParamPattern)
 
 TEST_CASE(AudioBusArbitrationDucksAndSuspends)
 {
-    UiMediaRouter Media;
+    UIMediaRouter Media;
     std::string Error;
     REQUIRE(Media.addBus({"master", "", 1.0f}, &Error));
     REQUIRE(Media.addBus({"music", "master", 0.5f}, &Error));
     CHECK(Media.busVolume("music") == 0.5f);
 
-    UiWindowSchema SchemaA;
+    UIWindowSchema SchemaA;
     SchemaA.Audio.Bus = "music";
     SchemaA.Audio.Policy = EAudioPolicy::Auto;
     SchemaA.Audio.DuckVolume = 0.25f;
-    UiWindow A(SchemaA, "a", 0);
+    UIWindow A(SchemaA, "a", 0);
 
-    UiWindowSchema SchemaB;
+    UIWindowSchema SchemaB;
     SchemaB.Audio.Bus = "music";
     SchemaB.Audio.Policy = EAudioPolicy::DuckOthers;
-    UiWindow B(SchemaB, "b", 0);
+    UIWindow B(SchemaB, "b", 0);
 
-    UiWindowSchema SchemaC;
+    UIWindowSchema SchemaC;
     SchemaC.Audio.Bus = "music";
     SchemaC.Audio.Policy = EAudioPolicy::Exclusive;
     SchemaC.Audio.Priority = 2;
-    UiWindow C(SchemaC, "c", 0);
+    UIWindow C(SchemaC, "c", 0);
 
     CHECK(Media.beginAudio(A));
     CHECK(Media.volumeFor(A) == 0.5f);
@@ -561,23 +563,23 @@ TEST_CASE(AudioBusArbitrationDucksAndSuspends)
 
 TEST_CASE(ExclusiveLoserSuspendsAndHandlerVetoes)
 {
-    UiMediaRouter Media;
+    UIMediaRouter Media;
     Media.addBus({"master", "", 1.0f});
-    UiWindowSchema SchemaWinner;
+    UIWindowSchema SchemaWinner;
     SchemaWinner.Audio.Policy = EAudioPolicy::Exclusive;
     SchemaWinner.Audio.Priority = 10;
-    UiWindow Winner(SchemaWinner, "winner", 0);
+    UIWindow Winner(SchemaWinner, "winner", 0);
 
-    UiWindowSchema SchemaLoser;
+    UIWindowSchema SchemaLoser;
     SchemaLoser.Audio.Policy = EAudioPolicy::Exclusive;
     SchemaLoser.Audio.Priority = 1;
     SchemaLoser.setEventHandler(EWindowEvent::AudioFocusLoss, intern("loser_loss"));
-    UiWindow Loser(SchemaLoser, "loser", 0);
+    UIWindow Loser(SchemaLoser, "loser", 0);
 
     int32_t LossCount = 0;
     bool Veto = false;
-    UiHandlerRegistry::instance().registerWindowHandler(
-        "loser_loss", [&](UiWindow&, EWindowEvent) {
+    UIHandlerRegistry::instance().registerWindowHandler(
+        "loser_loss", [&](UIWindow&, EWindowEvent) {
             ++LossCount;
             return !Veto;   // 返回 false = 阻止默认暂停
         });
@@ -601,14 +603,14 @@ TEST_CASE(ExclusiveLoserSuspendsAndHandlerVetoes)
 
 TEST_CASE(FullscreenGroupIsExclusive)
 {
-    UiMediaRouter Media;
-    UiWindowSchema SchemaA;
+    UIMediaRouter Media;
+    UIWindowSchema SchemaA;
     SchemaA.setEventHandler(EWindowEvent::FullscreenChange, intern("fa_fs"));
-    UiWindow A(SchemaA, "fa", 0);
-    UiWindow B({}, "fb", 0);
+    UIWindow A(SchemaA, "fa", 0);
+    UIWindow B({}, "fb", 0);
     int32_t ExitCount = 0;
-    UiHandlerRegistry::instance().registerWindowHandler(
-        "fa_fs", [&](UiWindow&, EWindowEvent) {
+    UIHandlerRegistry::instance().registerWindowHandler(
+        "fa_fs", [&](UIWindow&, EWindowEvent) {
             ++ExitCount;
             return true;
         });
@@ -623,11 +625,11 @@ TEST_CASE(FullscreenGroupIsExclusive)
 
 TEST_CASE(BusPublishesTopicsAndTargetedSend)
 {
-    UiApplication App;
+    UIApplication App;
     int32_t Received = 0;
     std::string LastTopic, LastPayload;
-    Delegate<void(UiBusMessage const&)> Handler;
-    Handler.subscribe([&](UiBusMessage const& Message) {
+    Delegate<void(UIBusMessage const&)> Handler;
+    Handler.subscribe([&](UIBusMessage const& Message) {
         ++Received;
         LastTopic = Message.Topic;
         LastPayload = Message.Payload;
@@ -640,8 +642,8 @@ TEST_CASE(BusPublishesTopicsAndTargetedSend)
 
     // 内置 topic: 窗口打开发布 window.opened(§3.3).
     int32_t OpenedCount = 0;
-    Delegate<void(UiBusMessage const&)> OpenedHandler;
-    OpenedHandler.subscribe([&](UiBusMessage const& Message) {
+    Delegate<void(UIBusMessage const&)> OpenedHandler;
+    OpenedHandler.subscribe([&](UIBusMessage const& Message) {
         if (Message.Topic == "window.opened") ++OpenedCount;
     });
     App.bus().subscribe("window.opened", std::move(OpenedHandler));
@@ -656,18 +658,18 @@ TEST_CASE(BusPublishesTopicsAndTargetedSend)
     CHECK_EQ(OpenedCount, 2);
 
     int32_t AMessages = 0, BMessages = 0;
-    (*A)->OnMessage.subscribe([&](UiBusMessage const&) { ++AMessages; });
-    (*B)->OnMessage.subscribe([&](UiBusMessage const&) { ++BMessages; });
+    (*A)->OnMessage.subscribe([&](UIBusMessage const&) { ++AMessages; });
+    (*B)->OnMessage.subscribe([&](UIBusMessage const&) { ++BMessages; });
 
     // 定向: key / group / tag / broadcast(§3.3).
-    App.sendBusTarget({UiBusTarget::EKind::Key, "bus_a"}, {"t", "key", nullptr});
+    App.sendBusTarget({UIBusTarget::EKind::Key, "bus_a"}, {"t", "key", nullptr});
     CHECK_EQ(AMessages, 1);
     CHECK_EQ(BMessages, 0);
-    App.sendBusTarget({UiBusTarget::EKind::Group, "g2"}, {"t", "group", nullptr});
+    App.sendBusTarget({UIBusTarget::EKind::Group, "g2"}, {"t", "group", nullptr});
     CHECK_EQ(BMessages, 1);
-    App.sendBusTarget({UiBusTarget::EKind::Tag, "tagX"}, {"t", "tag", nullptr});
+    App.sendBusTarget({UIBusTarget::EKind::Tag, "tagX"}, {"t", "tag", nullptr});
     CHECK_EQ(AMessages, 2);
-    App.sendBusTarget({UiBusTarget::EKind::Broadcast, ""}, {"t", "all", nullptr});
+    App.sendBusTarget({UIBusTarget::EKind::Broadcast, ""}, {"t", "all", nullptr});
     CHECK_EQ(AMessages, 3);
     CHECK_EQ(BMessages, 2);
     removeTempFile(PathA);
@@ -687,20 +689,20 @@ TEST_CASE(ShortcutParseAndScopePriority)
     CHECK(!parseShortcutKeys("Ctrl++", Key, Modifiers));
     CHECK(!parseShortcutKeys("Ctrl+", Key, Modifiers));
 
-    UiShortcutManager Manager;
+    UIShortcutManager Manager;
     std::string Error;
-    UiShortcutDesc Desc{"Ctrl+O", EShortcutScope::Workspace, "file.open", "", "", false};
+    UIShortcutDesc Desc{"Ctrl+O", EShortcutScope::Workspace, "file.open", "", "", false};
     REQUIRE(Manager.addShortcut(Desc, &Error));
     CHECK(!Manager.addShortcut(Desc, &Error));   // 同 scope 同键位重复 → 拒绝(§6)
-    UiShortcutDesc Bad{"Ctrl+O", EShortcutScope::Global, "cmd", "handler", "", false};
+    UIShortcutDesc Bad{"Ctrl+O", EShortcutScope::Global, "cmd", "handler", "", false};
     CHECK(!Manager.addShortcut(Bad, &Error));    // command+handler 并存 → 拒绝
 
     int32_t InvokeCount = 0;
-    Manager.OnInvoke = [&](UiShortcutDesc const&) {
+    Manager.OnInvoke = [&](UIShortcutDesc const&) {
         ++InvokeCount;
         return true;
     };
-    UiKeyEvent Event;
+    UIKeyEvent Event;
     Event.Down = true;
     Event.Key = EKey::O;
     Event.Modifiers = EKeyModifier::Control;
@@ -736,7 +738,7 @@ TEST_CASE(ManifestParsesAndStartsWindows)
         { "id": "music", "parent": "master", "volume": 0.8 }
       ]}
     })"));
-    UiApplication App;
+    UIApplication App;
     auto Loaded = App.loadManifest(ManifestPath);
     REQUIRE(Loaded.has_value());
     CHECK_EQ(App.media().busCount(), 2u);
@@ -744,7 +746,7 @@ TEST_CASE(ManifestParsesAndStartsWindows)
 
     App.startup();
     App.frame();
-    UiWindow* Window = App.windows().find("mwin");
+    UIWindow* Window = App.windows().find("mwin");
     REQUIRE(Window != nullptr);
     CHECK(App.activeWindow() == Window);
 
@@ -776,10 +778,10 @@ TEST_CASE(WidgetJsonHandlersFireThroughDispatcher)
           "slot": { "position": [10, 10], "size": [120, 40] } }
       ]}
     })");
-    auto Loaded = UiLoader::load(Adt);
+    auto Loaded = UILoader::load(Adt);
     REQUIRE(Loaded.has_value());
 
-    UiRoot Root;
+    UIRoot Root;
     Root.setLogicalSize({800.0f, 600.0f});
     Root.attachChild(std::move(Loaded->Root));
     // 根下挂接的 Canvas 无锚点: 开启自动尺寸, 使其按内容展开(可命中).
@@ -790,25 +792,25 @@ TEST_CASE(WidgetJsonHandlersFireThroughDispatcher)
     Root.frame();   // 消费失效并排布(命中测试依赖已排布的 bounds)
 
     int32_t Click = 0, Pressed = 0, Focus = 0, Blur = 0;
-    UiHandlerRegistry& Handlers = UiHandlerRegistry::instance();
-    Handlers.registerWidgetHandler("btn_click", [&](UiWidgetEvent const& Event) {
+    UIHandlerRegistry& Handlers = UIHandlerRegistry::instance();
+    Handlers.registerWidgetHandler("btn_click", [&](UIWidgetEvent const& Event) {
         if (Event.Target && Event.Target->id() == intern("btn")) ++Click;
         return true;
     });
-    Handlers.registerWidgetHandler("btn_pressed", [&](UiWidgetEvent const&) {
+    Handlers.registerWidgetHandler("btn_pressed", [&](UIWidgetEvent const&) {
         ++Pressed;
         return false;   // 未消费
     });
-    Handlers.registerWidgetHandler("btn_focus", [&](UiWidgetEvent const&) {
+    Handlers.registerWidgetHandler("btn_focus", [&](UIWidgetEvent const&) {
         ++Focus;
         return false;
     });
-    Handlers.registerWidgetHandler("btn_blur", [&](UiWidgetEvent const&) {
+    Handlers.registerWidgetHandler("btn_blur", [&](UIWidgetEvent const&) {
         ++Blur;
         return false;
     });
 
-    UiPointerEvent Down;
+    UIPointerEvent Down;
     Down.Action = EPointerAction::Down;
     Down.X = 20.0f;
     Down.Y = 20.0f;
@@ -817,7 +819,7 @@ TEST_CASE(WidgetJsonHandlersFireThroughDispatcher)
     CHECK_EQ(Pressed, 1);
     CHECK_EQ(Focus, 1);   // 按下即聚焦(§2.2 Click 策略)
 
-    UiPointerEvent Up = Down;
+    UIPointerEvent Up = Down;
     Up.Action = EPointerAction::Up;
     Root.processPointerEvent(Up);
     CHECK_EQ(Click, 1);
@@ -835,14 +837,14 @@ TEST_CASE(PointerRoutesToTopmostWindow)
         windowJson("ptr_top", R"(, "zorder": 2, "position": [0, 0], "size": [200, 200])"));
     std::string const BottomPath = writeTempFile("caelum_test_ptr_bot.ui",
         windowJson("ptr_bot", R"(, "zorder": 1, "position": [0, 0], "size": [200, 200])"));
-    UiApplication App;
+    UIApplication App;
     auto Bottom = App.windows().open(BottomPath);
     auto Top = App.windows().open(TopPath);
     REQUIRE(Bottom.has_value());
     REQUIRE(Top.has_value());
     // 顶层窗口遮挡: 命中与激活都归它(§3.2).
     CHECK(App.hitTestWindow({50.0f, 50.0f}) == *Top);
-    UiPointerEvent Down;
+    UIPointerEvent Down;
     Down.Action = EPointerAction::Down;
     Down.X = 50.0f;
     Down.Y = 50.0f;
@@ -859,19 +861,19 @@ TEST_CASE(MoveableWindowDragsFromEmptyArea)
     std::string const Path = writeTempFile("caelum_test_drag.ui",
         windowJson("drag_win", R"(, "moveable": true, "position": [100, 100],
                      "size": [300, 300], "zorder": 1)"));
-    UiApplication App;
+    UIApplication App;
     auto Opened = App.windows().open(Path);
     REQUIRE(Opened.has_value());
-    UiWindow* Window = *Opened;
+    UIWindow* Window = *Opened;
 
-    UiPointerEvent Down;
+    UIPointerEvent Down;
     Down.Action = EPointerAction::Down;
     Down.X = 150.0f;   // 窗口内空区(无子控件)
     Down.Y = 150.0f;
     Down.Clicks = 1;
     App.processPointerEvent(Down);
 
-    UiPointerEvent Move;
+    UIPointerEvent Move;
     Move.Action = EPointerAction::Move;
     Move.X = 200.0f;
     Move.Y = 180.0f;
@@ -880,8 +882,186 @@ TEST_CASE(MoveableWindowDragsFromEmptyArea)
     CHECK(Window->position().x() == 150.0f);
     CHECK(Window->position().y() == 130.0f);
 
-    UiPointerEvent Up = Move;
+    UIPointerEvent Up = Move;
     Up.Action = EPointerAction::Up;
     App.processPointerEvent(Up);
     removeTempFile(Path);
+}
+
+// ============================ 绘制内核回归 ===================================
+// 评审 P1-9: 恢复分段缓存/绘制路径的 frame()/paint/DrawList 级断言 ——
+// 覆盖 P0-1(干净控件重发射双重变换)与局部重绘两证。
+
+namespace {
+
+// 计数面板: 记录 onPaint 调用次数(验证局部重绘跳过干净控件).
+class CountingPanel final : public Panel
+{
+public:
+    using Panel::Panel;
+    void onPaint(PaintContext& Context) const override
+    {
+        ++PaintCount;
+        Panel::onPaint(Context);
+    }
+    mutable int PaintCount{0};
+};
+
+// 画布槽位定位(根为 CanvasPanel, 子控件挂 CanvasSlot).
+void placeCanvasChild(Widget& Child, float X, float Y, float W, float H)
+{
+    auto* Slot = static_cast<CanvasSlot*>(Child.slot());
+    Slot->setPosition({X, Y});
+    Slot->setSize({W, H});
+}
+
+// 批次裁剪矩形集合.
+std::vector<Rect> batchClips(UIDrawList const& List)
+{
+    std::vector<Rect> Out;
+    for (auto const& Batch : List.Batches)
+    {
+        if (Batch.Clip)
+        {
+            Out.push_back(*Batch.Clip);
+        }
+    }
+    return Out;
+}
+
+bool hasVertexAt(UIDrawList const& List, Point P, float Eps = 0.5f)
+{
+    for (auto const& V : List.Vertices)
+    {
+        if (std::fabs(V.Position.x() - P.x()) <= Eps && std::fabs(V.Position.y() - P.y()) <= Eps)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hasClipNear(std::vector<Rect> const& Clips, Rect R, float Eps = 0.5f)
+{
+    for (Rect const& C : Clips)
+    {
+        if (std::fabs(C.X - R.X) <= Eps && std::fabs(C.Y - R.Y) <= Eps &&
+            std::fabs(C.W - R.W) <= Eps && std::fabs(C.H - R.H) <= Eps)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+TEST_CASE(P2PartialRepaintSkipsCleanSibling)
+{
+    UIRoot Root;
+    Root.setLogicalSize({800, 600});
+
+    auto A = std::make_unique<CountingPanel>();
+    A->setBackgroundColor({1, 1, 1, 1});
+    A->setCornerRadius(0);   // 直角: 断言顶点落于精确角落
+    CountingPanel* APtr = A.get();
+    REQUIRE(Root.attachChild(std::move(A)));
+    placeCanvasChild(*APtr, 100, 50, 200, 40);
+
+    auto B = std::make_unique<CountingPanel>();
+    B->setBackgroundColor({1, 0, 0, 1});
+    B->setCornerRadius(0);
+    CountingPanel* BPtr = B.get();
+    REQUIRE(Root.attachChild(std::move(B)));
+    placeCanvasChild(*BPtr, 400, 50, 100, 40);
+
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK_EQ(BPtr->PaintCount, 1);
+    // 记录帧: A 顶点烘焙到根空间 (100,50)-(300,90), 裁剪 = (100,50,200,40).
+    CHECK(hasVertexAt(Root.drawList(), {100, 50}));
+    CHECK(hasVertexAt(Root.drawList(), {300, 90}));
+    CHECK(hasClipNear(batchClips(Root.drawList()), {100, 50, 200, 40}));
+
+    // 只弄脏 B: A 干净 → 分段缓存重发射(不重记录 onPaint).
+    BPtr->setBackgroundColor({0, 1, 0, 1});
+    CHECK(Root.frame());
+    CHECK_EQ(BPtr->PaintCount, 2);
+    CHECK_EQ(APtr->PaintCount, 1);
+    // 评审 P0-1 症状: 旧实现此处 A 顶点双移 (200,100)-(400,140) 且裁剪
+    // 塌缩为空矩形 (200,100,100,0) 整批消失 —— 修复后保持原位置且裁剪非空.
+    CHECK(hasVertexAt(Root.drawList(), {100, 50}));
+    CHECK(hasVertexAt(Root.drawList(), {300, 90}));
+    CHECK(!hasVertexAt(Root.drawList(), {400, 140}));
+    CHECK(hasClipNear(batchClips(Root.drawList()), {100, 50, 200, 40}));
+    for (Rect const& C : batchClips(Root.drawList()))
+    {
+        CHECK(C.W > 0.0f);
+        CHECK(C.H > 0.0f);
+    }
+}
+
+TEST_CASE(P2PartialRepaintReemitsWithAncestorTransform)
+{
+    UIRoot Root;
+    Root.setLogicalSize({800, 600});
+
+    auto A = std::make_unique<CountingPanel>();
+    A->setBackgroundColor({1, 1, 1, 1});
+    A->setCornerRadius(0);   // 直角: 断言顶点落于精确角落
+    CountingPanel* APtr = A.get();
+    REQUIRE(Root.attachChild(std::move(A)));
+    placeCanvasChild(*APtr, 100, 50, 200, 40);
+
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {100, 50}));
+
+    // 祖先(根)渲染变换平移 (50,25): 干净子控件按新祖先变换重发射, 恰好烘焙一次.
+    RenderTransform RT;
+    RT.Translation = {50, 25};
+    Root.setRenderTransform(RT);
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);   // 未重记录
+    CHECK(hasVertexAt(Root.drawList(), {150, 75}));
+    CHECK(hasVertexAt(Root.drawList(), {350, 115}));
+    // 旧实现双重变换的特征点(平移被烘两次)不得出现.
+    CHECK(!hasVertexAt(Root.drawList(), {250, 125}));
+    CHECK(hasClipNear(batchClips(Root.drawList()), {150, 75, 200, 40}));
+}
+
+TEST_CASE(P0SegmentCacheReplayPreservesWidgetSpaceAfterMove)
+{
+    UIRoot Root;
+    Root.setLogicalSize({800, 600});
+
+    auto A = std::make_unique<CountingPanel>();
+    A->setBackgroundColor({1, 1, 1, 1});
+    A->setCornerRadius(0);   // 直角: 断言顶点落于精确角落
+    CountingPanel* APtr = A.get();
+    REQUIRE(Root.attachChild(std::move(A)));
+    placeCanvasChild(*APtr, 100, 50, 200, 40);
+
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+
+    // 控件自身移动: 槽位 IVisual 只到父级, arrange 直接改 bounds, 子控件
+    // 不重记录 —— 分段缓存为局部空间, 重发射按新 wrapper 烘焙一次即到位
+    // (旧实现双重变换: 顶点 (400,150)-(600,190), 与父裁剪相交只剩 100 宽可见).
+    placeCanvasChild(*APtr, 300, 100, 200, 40);
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {300, 100}));
+    CHECK(hasVertexAt(Root.drawList(), {500, 140}));
+    CHECK(!hasVertexAt(Root.drawList(), {400, 150}));
+    CHECK(hasClipNear(batchClips(Root.drawList()), {300, 100, 200, 40}));
+
+    // 根级重绘(自身透明度变化, 传播到根) → A 干净重发射, 位置不变.
+    Root.setOpacity(0.999f);
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {300, 100}));
+    CHECK(hasVertexAt(Root.drawList(), {500, 140}));
+    CHECK(!hasVertexAt(Root.drawList(), {400, 150}));
+    CHECK(hasClipNear(batchClips(Root.drawList()), {300, 100, 200, 40}));
 }
