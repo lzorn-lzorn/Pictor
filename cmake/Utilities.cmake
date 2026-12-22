@@ -42,3 +42,45 @@ function(pictor_enable_pic)
             POSITION_INDEPENDENT_CODE ON)
     endforeach()
 endfunction()
+
+# -----------------------------------------------------------------------------
+# pictor_configure_host — 宿主可执行文件的公共配置(入口来源无关)
+# -----------------------------------------------------------------------------
+function(pictor_configure_host Target)
+    # @brief  为宿主可执行文件应用公共配置: include 目录、启动库链接
+    #         (InfraLauncher, 经其 PUBLIC 依赖传递 InfraModuleLoader)、
+    #         警告选项、产物落点 —— 与入口来源(infra 注入的 main 或
+    #         使用者的 main)无关, 供根 CMakeLists 的两种
+    #         PICTOR_CUSTOM_MAIN 形态共用.
+    #
+    # @param  Target  宿主可执行目标名(须已由 add_executable 创建).
+    # @param  ARGN    额外的链接依赖(如默认入口链的 InfraMain), 可选.
+    #
+    # @return 无返回值; 副作用: 目标获得宿主通用配置.
+    #
+    # @notice 根/游戏模块真实文件名(PICTOR_*_MODULE_NAME)不在本函数注入 ——
+    #         它们属于 InfraLauncher(宿主启动流程)的编译定义. 本函数假定由
+    #         根 CMakeLists 调用(CMAKE_CURRENT_SOURCE_DIR = 项目根).
+    #
+    # @usage  pictor_configure_host(Pictor)               # 自定义 main 路径
+    #         pictor_configure_host(Pictor InfraMain)     # 默认注入路径
+
+    if(ARGC LESS 1)
+        message(FATAL_ERROR "pictor_configure_host: 缺少宿主可执行目标名")
+    endif()
+
+    target_include_directories(${Target} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # InfraModuleLoader 经 InfraLauncher 的 PUBLIC 依赖传递, 无需重复列出.
+    target_link_libraries(${Target} PRIVATE InfraLauncher ${ARGN})
+
+    if(MSVC)
+        target_compile_options(${Target} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${Target} PRIVATE -Wall -Wextra)
+    endif()
+
+    # 最终二进制落点
+    set_target_properties(${Target} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endfunction()

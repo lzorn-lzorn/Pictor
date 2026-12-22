@@ -69,30 +69,47 @@ endif()
 option(PICTOR_BUILD_TESTS "构建测试目标(AssetTests, EXCLUDE_FROM_ALL)" OFF)
 
 # ---------------------------------------------------------------------------
-# 宿主可执行文件 —— 唯一最终目标.
-# 入口源文件 HostMain.cpp 位于 infra/launcher/host: 加载根模块(engine.dll /
-# game.dll)→ 调用其 C 链接入口 PictorRootEntry → 句柄析构自动卸载. 宿主不
-# 链接任何基础模块(日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
+# 宿主可执行文件 —— 入口可切换(SDL 式开关, 详见 docs/自定义宿主main.md):
+#   PICTOR_CUSTOM_MAIN=OFF (默认): infra 注入 main(InfraMain 的 HostMain.cpp)
+#      转发仓库默认 PictorMain(DefaultPictorMain.cpp)→ RunPictorHost, 即旧
+#      "infra 劫持 main"行为: 加载根模块(engine.dll / game.dll)→ 调用其
+#      C 链接入口 PictorRootEntry → 句柄析构自动卸载;
+#   PICTOR_CUSTOM_MAIN=ON: 宿主改用使用者提供的 main(PICTOR_MAIN_SOURCE),
+#      自动定义 PICTOR_MAIN_HANDLED(与 <infra/launcher/PictorMain.hpp> 契约
+#      一致), 不链接 InfraMain. 使用者的 main 可调用 infra::RunPictorHost
+#      复用模块化宿主流程, 或自行驱动 InfraDriver.
+# 两种形态共享 pictor_configure_host 的公共配置; 宿主不链接任何基础模块
+# (日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
 # ---------------------------------------------------------------------------
-add_executable(Pictor ${CMAKE_CURRENT_SOURCE_DIR}/src/infra/launcher/host/HostMain.cpp)
-target_include_directories(Pictor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(Pictor PRIVATE InfraModuleLoader)
-target_compile_definitions(Pictor PRIVATE
-    PICTOR_WITH_ENGINE=$<BOOL:${PICTOR_WITH_ENGINE}>
-    # 根/游戏模块的真实文件名由 CMake 注入(Windows: engine.dll/game.dll,
-    # macOS: libEngine.dylib/libGame.so, Linux: libEngine.so/libGame.so),
-    # 宿主与引擎不再硬编码 Windows 后缀.
-    PICTOR_GAME_MODULE_NAME="$<TARGET_FILE_NAME:Game>")
-if(PICTOR_WITH_ENGINE)
-    target_compile_definitions(Pictor PRIVATE
-        PICTOR_ENGINE_MODULE_NAME="$<TARGET_FILE_NAME:Engine>")
-endif()
+option(PICTOR_CUSTOM_MAIN
+       "宿主可执行文件使用使用者提供的 main(PICTOR_MAIN_SOURCE), 而非 infra 注入的 main"
+       OFF)
+set(PICTOR_MAIN_SOURCE "" CACHE FILEPATH
+    "PICTOR_CUSTOM_MAIN=ON 时作为宿主可执行文件入口的源文件(绝对或相对路径)")
+option(PICTOR_BUILD_HOST
+       "构建 Pictor 宿主可执行文件与运行期部署目标(外部经 add_subdirectory 消费时置 OFF)"
+       ON)
 
-if(MSVC)
-    target_compile_options(Pictor PRIVATE /W4 /utf-8)
-else()
-    target_compile_options(Pictor PRIVATE -Wall -Wextra)
-endif()
+if(PICTOR_BUILD_HOST)
+    if(PICTOR_CUSTOM_MAIN)
+        if(NOT PICTOR_MAIN_SOURCE)
+            message(FATAL_ERROR
+                "PICTOR_CUSTOM_MAIN=ON 要求用 -DPICTOR_MAIN_SOURCE=<使用者的 main 源文件> 指定入口")
+        endif()
+        get_filename_component(PICTOR_MAIN_SOURCE_ABS "${PICTOR_MAIN_SOURCE}"
+            ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        add_executable(Pictor "${PICTOR_MAIN_SOURCE_ABS}")
+        # 与 <infra/launcher/PictorMain.hpp> 契约一致: 使用者自持入口, 无注入.
+        target_compile_definitions(Pictor PRIVATE PICTOR_MAIN_HANDLED)
+        pictor_configure_host(Pictor)
+    else()
+        # 默认入口链: infra 的 main(InfraMain: HostMain.cpp)→ 仓库默认
+        # PictorMain(DefaultPictorMain.cpp)→ RunPictorHost(InfraLauncher).
+        # 可执行目标显式列出源文件(CMake 4 要求), 入口 TU 仍在 infra.
+        add_executable(Pictor
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/infra/launcher/host/DefaultPictorMain.cpp)
+        pictor_configure_host(Pictor InfraMain)
+    endif()
 
 # 运行期模块(engine.dll / game.dll / 第三方 DLL)拷贝到宿主旁, 开箱即跑.
 # 根目录不感知模块内部依赖: RUNTIME_DLLS 由 CMake 按目标链接图展开.
@@ -116,7 +133,4 @@ add_custom_target(PictorDeploy ALL
     COMMAND_EXPAND_LISTS
     COMMENT "Copying runtime modules next to the host"
     VERBATIM)
-
-# 最终二进制落点
-set_target_properties(Pictor PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+endif()  # PICTOR_BUILD_HOST
