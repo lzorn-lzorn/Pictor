@@ -18,6 +18,9 @@
 //   --transparent 立方体标记半透明(alpha 0.35; #3 透明 pass: 后→前、深度
 //              只读、alpha 混合 —— 与不透明相比立方体区域应显著变暗)
 //   --spotrect 加 1 盏聚光(锥角软边)+ 1 盏矩形光(MRP 面积光;#6 验证)
+//   --tonemap  启用曝光 + ACES 色调映射(#10)
+//   --ssao     启用 SSAO(#10; 参数 PostProcess.SsaoParams 默认)
+//   --taa      启用 TAA(#10; 抖动 + 历史重投影)
 
 #include <mirfak/Mirfak.hpp>
 
@@ -36,7 +39,7 @@ using namespace pictor::mirfak;
 
 bool RunDemo(std::string const& OutputPath, bool EnableShadow, bool EnableBloom,
              int ExtraPointLights, bool EnableMaterial, bool EnableTransparent,
-             bool EnableSpotRect)
+             bool EnableSpotRect, bool EnableTonemap, bool EnableSsao, bool EnableTaa)
 {
     offline::OfflineSettings Settings;
     Settings.Width = 640;
@@ -47,6 +50,16 @@ bool RunDemo(std::string const& OutputPath, bool EnableShadow, bool EnableBloom,
     Settings.Render.Post.Bloom = EnableBloom;
     if (EnableBloom) {
         Settings.Render.Post.BloomStrength = 0.6f;
+    }
+    // #10 后处理开关与数值参数。
+    Settings.Render.Post.SSAO = EnableSsao;
+    Settings.Render.Post.TAA = EnableTaa;
+    if (EnableTonemap) {
+        Settings.Render.PostProcess.Exposure = {1.0f, 0.0f, 0.0f, 0.0f};
+        Settings.Render.PostProcess.ToneMapParams = {1.0f, 0.0f, 0.0f, 0.0f};
+    }
+    if (EnableSsao) {
+        Settings.Render.PostProcess.SsaoParams = {1.2f, 2.2f, 1.5f, 0.02f};
     }
 
     offline::OfflineSession Session;
@@ -317,6 +330,9 @@ int main(int Argc, char** Argv)
     bool EnableMaterial = false;
     bool EnableTransparent = false;
     bool EnableSpotRect = false;
+    bool EnableTonemap = false;
+    bool EnableSsao = false;
+    bool EnableTaa = false;
     int ExtraPointLights = 0;
     // 修复: --lights 解析改用 std::from_chars + 钳制 [0,1024]; 缺参/垃圾输入/
     // 未知参数报错退出(此前 atoi 垃圾输入静默为 0, 未知参数被当输出路径)。
@@ -332,6 +348,12 @@ int main(int Argc, char** Argv)
             EnableTransparent = true;
         } else if (Arg == "--spotrect") {
             EnableSpotRect = true;
+        } else if (Arg == "--tonemap") {
+            EnableTonemap = true;
+        } else if (Arg == "--ssao") {
+            EnableSsao = true;
+        } else if (Arg == "--taa") {
+            EnableTaa = true;
         } else if (Arg == "--lights") {
             if (I + 1 >= Argc) {
                 std::fprintf(stderr, "[offline] --lights 缺少数值参数\n");
@@ -354,9 +376,11 @@ int main(int Argc, char** Argv)
             OutputPath = Argv[I];
         }
     }
-    std::fprintf(stderr, "[offline] 参数: shadow=%d bloom=%d pointLights=%d material=%d transparent=%d spotrect=%d\n",
+    std::fprintf(stderr, "[offline] 参数: shadow=%d bloom=%d pointLights=%d material=%d transparent=%d spotrect=%d tonemap=%d ssao=%d taa=%d\n",
                  EnableShadow ? 1 : 0, EnableBloom ? 1 : 0, ExtraPointLights,
-                 EnableMaterial ? 1 : 0, EnableTransparent ? 1 : 0, EnableSpotRect ? 1 : 0);
+                 EnableMaterial ? 1 : 0, EnableTransparent ? 1 : 0, EnableSpotRect ? 1 : 0,
+                 EnableTonemap ? 1 : 0, EnableSsao ? 1 : 0, EnableTaa ? 1 : 0);
     return RunDemo(OutputPath, EnableShadow, EnableBloom, ExtraPointLights,
-                   EnableMaterial, EnableTransparent, EnableSpotRect) ? 0 : 1;
+                   EnableMaterial, EnableTransparent, EnableSpotRect,
+                   EnableTonemap, EnableSsao, EnableTaa) ? 0 : 1;
 }

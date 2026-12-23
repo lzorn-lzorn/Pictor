@@ -113,5 +113,8 @@ inline constexpr std::string_view CullShader{"cull"};             // GPU 视锥�
 inline constexpr std::string_view ClusterShader{"cluster"};       // 前向+灯光聚类(compute)
 inline constexpr std::string_view BrdfLutShader{"brdf_lut"};      // #9 BRDF 积分 LUT(compute)
 inline constexpr std::string_view EnvCubemapShader{"env_cubemap"}; // #9 程序化环境立方图(compute)
+inline constexpr std::string_view SsaoShader{"ssao"};             // #10 SSAO(compute)
+inline constexpr std::string_view SsaoBlurShader{"ssao_blur"};    // #10 SSAO 模糊(compute)
+inline constexpr std::string_view TaaShader{"taa"};               // #10 TAA 重投影(compute)
 
 } // namespace pictor::mirfak::shaders

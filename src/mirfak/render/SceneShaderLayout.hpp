@@ -25,22 +25,24 @@
 
 namespace pictor::mirfak::render {
 
-/** @brief 帧级常量(set0/binding0): 256 字节。 */
+/** @brief 帧级常量(set0/binding0): 352 字节(#10 起含 TAA 段)。 */
 struct ScenePerFrameUniforms
 {
-    std::array<float, 16> ViewProj{};     // 列主序
+    std::array<float, 16> ViewProj{};     // 列主序(已含 TAA 抖动偏移)
     std::array<float, 16> InvViewProj{};  // 列主序
     std::array<float, 4>  CameraPos{};    // w = 1
     std::array<float, 4>  ViewParams{};   // near, far, width, height
     std::array<float, 4>  FrameParams{};  // frameIndex, time, shadowEnabled(0/1), ShadowMapSize
     std::array<float, 4>  Ambient{};      // rgb, pad
-    // ---- W6: 后处理数值级占位段(64B, 原 Pad 段重命名) ----
-    // 4×float4 = 64B, 总大小 256B 不变。语义 M3 才填充(tonemap/SSAO/曝光等);
-    // 本次由 SceneRenderGraph::writePerFrameUniforms 每帧写入
-    // RenderSettings::PostProcess 快照。HLSL 侧同名成员 PostProcess[4]。
+    // ---- W6: 后处理数值级占位段(64B; M3 填语义) ----
     std::array<std::array<float, 4>, 4> PostProcess{};
+    // ---- #10 TAA: 上一帧抖动后 VP(运动重投影)+ 抖动参数 ----
+    // JitterParams: x/y = 本帧 NDC 抖动, z/w = 上帧 NDC 抖动(历史重投影)。
+    std::array<float, 16> PrevViewProj{};
+    std::array<float, 4>  JitterParams{};
+    std::array<float, 4>  PadTail{};      // 对齐补齐(352B)
 };
-static_assert(sizeof(ScenePerFrameUniforms) == 256);
+static_assert(sizeof(ScenePerFrameUniforms) == 352);
 
 /** @brief 最大灯光数(灯光数组 UBO 容量; 点光/聚光由 B2 前向+聚类消费)。 */
 inline constexpr uint32_t MaxSceneLights = 64;

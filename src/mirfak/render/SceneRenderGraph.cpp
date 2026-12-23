@@ -163,6 +163,13 @@ struct SceneRenderGraph::Impl
         std::array<std::array<float, 16>, MaxShadowCascades> CsmViewProj{};
         std::array<float, 4>                      CascadeSplits{};
         uint32_t                                 ShadowCellSize{0};   // 图集单元格纹素
+        // ---- #10 SSAO/TAA 每帧数据 ----
+        bool          SsaoEnabled{false};
+        bool          TaaEnabled{false};
+        rdg::ResourceId PostSync{rdg::InvalidId};    // 后处理链排序 token(ssao→blur→taa→composite)
+        bool          TaaOutputUsed{false};          // HdrOutput = TAA 设备纹理(否则 SceneColor)
+        std::shared_ptr<rhi::RImageView> TaaReadHistory;   // 本帧历史读取视图
+        std::shared_ptr<rhi::RImageView> TaaWriteHistory;  // 本帧历史写入视图
         rdg::ResourceId          SceneColor{rdg::InvalidId};
         rdg::ResourceId          Depth{rdg::InvalidId};
         rdg::ResourceId          ShadowMap{rdg::InvalidId};
@@ -359,6 +366,38 @@ struct SceneRenderGraph::Impl
     std::shared_ptr<rhi::RImage>           DefaultLut;
     std::shared_ptr<rhi::RImageView>       DefaultLutView;
 
+    // ---- #10 后处理: SSAO + TAA ----
+    std::shared_ptr<rhi::RSampler>         DepthSampler;        // Nearest + ClampToEdge
+    std::shared_ptr<rhi::RBindGroupLayout> SsaoLayout;          // {b0 UBO, b1 CIS, b2 StorageImage}
+    std::shared_ptr<rhi::RPipelineLayout>  SsaoPipelineLayout;
+    std::shared_ptr<rhi::RPipeline>        SsaoPipeline;
+    std::shared_ptr<rhi::RBindGroupLayout> SsaoBlurLayout;      // {b0 SI, b1 SI}
+    std::shared_ptr<rhi::RPipelineLayout>  SsaoBlurPipelineLayout;
+    std::shared_ptr<rhi::RPipeline>        SsaoBlurPipeline;
+    std::shared_ptr<rhi::RBindGroupLayout> TaaLayout;           // {b0 UBO, b1 CIS, b2 CIS, b3 CIS, b4 SI, b5 SI}
+    std::shared_ptr<rhi::RPipelineLayout>  TaaPipelineLayout;
+    std::shared_ptr<rhi::RPipeline>        TaaPipeline;
+    std::array<std::shared_ptr<rhi::RImage>, 2>     TaaHistoryImages;
+    std::array<std::shared_ptr<rhi::RImageView>, 2> TaaHistoryViews;
+    std::array<bool, 2>                            TaaHistoryValid{false, false};
+    uint32_t TaaHistoryParity{0};
+    // SSAO/TAA 输出为设备级纹理 + 手工屏障(RDG 瞬态纹理的存储图写入路径
+    // 实测不可靠, 与 env/LUT 同模式; RDG 侧仅保留排序 token)。
+    std::shared_ptr<rhi::RImage>     SsaoImage;
+    std::shared_ptr<rhi::RImageView> SsaoView;
+    std::shared_ptr<rhi::RImage>     SsaoBlurImage;
+    std::shared_ptr<rhi::RImageView> SsaoBlurView;
+    uint32_t SsaoWidth{0};
+    uint32_t SsaoHeight{0};
+    std::shared_ptr<rhi::RImage>     TaaOutputImage;
+    std::shared_ptr<rhi::RImageView> TaaOutputView;
+    uint32_t TaaOutputWidth{0};
+    uint32_t TaaOutputHeight{0};
+    // TAA 重投影状态(每帧更新; 写入帧 UBO)。
+    std::array<float, 16> PrevViewProj{};
+    float PrevJitterX{0.0f};
+    float PrevJitterY{0.0f};
+
     // 白图上传改为帧内录制(评审 2026-12-23): 旧直提提交(独立命令列表 +
     // Queue->submit + Fence->wait)与 RhiThread 的帧提交并发使用同一 VkQueue
     // (getQueue 返回的 VulkanQueue 包装实例各自持锁, 锁不互斥) → 校验层
@@ -370,7 +409,7 @@ struct SceneRenderGraph::Impl
 
     // ---- Bloom 绑定组缓存(执行期视图每帧新建 → build 每帧清零, 无跨帧增长;
     //      键 = 两个视图指针; 绑定组持视图引用, 指针不可能被回收复用) ----
-    std::vector<std::pair<std::pair<uintptr_t, uintptr_t>, std::shared_ptr<rhi::RBindGroup>>> BloomBindGroups;
+    std::vector<std::pair<std::tuple<uintptr_t, uintptr_t, uintptr_t>, std::shared_ptr<rhi::RBindGroup>>> BloomBindGroups;
 
     // ---- set1 绑定组跨帧缓存(2026-12-22 实机 1fps 修复收尾): RDG 瞬态缓冲
     //      现已跨帧复用(见 rdg/RDG.cpp 材质化缓存), 键(缓冲指针元组)跨帧稳定,
@@ -460,6 +499,30 @@ struct SceneRenderGraph::Impl
         std::string_view name() const override { return "TransparentPass"; }
         void declare(ScenePassDeclare& D) override { Owner->declareTransparent(D); }
     };
+    // #10 SSAO(半分辨率 compute)。
+    struct SsaoPass final : IScenePass
+    {
+        Impl* Owner{nullptr};
+        explicit SsaoPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "SsaoPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareSsao(D); }
+    };
+    // #10 SSAO 模糊(邻近平均)。
+    struct SsaoBlurPass final : IScenePass
+    {
+        Impl* Owner{nullptr};
+        explicit SsaoBlurPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "SsaoBlurPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareSsaoBlur(D); }
+    };
+    // #10 TAA(相机重投影 + 历史混合)。
+    struct TaaPass final : IScenePass
+    {
+        Impl* Owner{nullptr};
+        explicit TaaPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "TaaPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareTaa(D); }
+    };
     struct CountReadbackPass final : IScenePass
     {
         Impl* Owner{nullptr};
@@ -510,6 +573,9 @@ struct SceneRenderGraph::Impl
         Passes.push_back(std::make_unique<GeometryPass>(this));
         Passes.push_back(std::make_unique<TransparentPass>(this));
         Passes.push_back(std::make_unique<DebugLinesPass>(this));
+        Passes.push_back(std::make_unique<SsaoPass>(this));
+        Passes.push_back(std::make_unique<SsaoBlurPass>(this));
+        Passes.push_back(std::make_unique<TaaPass>(this));
         Passes.push_back(std::make_unique<CountReadbackPass>(this));
         Passes.push_back(std::make_unique<AtmospherePass>(this));
         Passes.push_back(std::make_unique<ParticlePass>(this));
@@ -865,6 +931,14 @@ struct SceneRenderGraph::Impl
         });
         BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
             1,
+            rhi::EDescriptorType::CombinedImageSampler,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
+            {},
+        });
+        // #10: binding2 = AO(composite 消费; bright/blur 着色器不使用)。
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            2,
             rhi::EDescriptorType::CombinedImageSampler,
             1,
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
@@ -2144,6 +2218,303 @@ struct SceneRenderGraph::Impl
         return Backend->device().createBindGroup(Desc);
     }
 
+    // ========================================================================
+    // #10 后处理: SSAO + TAA
+    // ========================================================================
+
+    bool ensureDepthSampler()
+    {
+        if (DepthSampler) {
+            return true;
+        }
+        rhi::SamplerDescriptor Desc;
+        Desc.MinFilter = rhi::EFilterMode::Nearest;
+        Desc.MagFilter = rhi::EFilterMode::Nearest;
+        Desc.MipFilter = rhi::EFilterMode::Nearest;
+        Desc.AddressU = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.AddressV = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.AddressW = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.MaxAnisotropy = 1.0f;
+        Desc.DebugName = "scene_depth_sampler";
+        DepthSampler = Backend->device().createSampler(Desc);
+        return DepthSampler != nullptr;
+    }
+
+    bool ensureSsaoLayouts()
+    {
+        if (SsaoLayout && SsaoPipelineLayout && SsaoPipeline) {
+            return true;
+        }
+        rhi::RDevice& Device = Backend->device();
+        if (!SsaoLayout) {
+            rhi::BindGroupLayoutDescriptor BglDesc;
+            BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                0, rhi::EDescriptorType::UniformBuffer, 1,
+                infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                1, rhi::EDescriptorType::CombinedImageSampler, 1,
+                infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                2, rhi::EDescriptorType::StorageImage, 1,
+                infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            BglDesc.DebugName = "ssao_set0";
+            SsaoLayout = Device.createBindGroupLayout(BglDesc);
+            if (!SsaoLayout) {
+                LOG_ERROR(LogSceneGraph, "SSAO 布局创建失败");
+                return false;
+            }
+            rhi::PipelineLayoutDescriptor LayoutDesc;
+            LayoutDesc.BindGroupLayouts = {SsaoLayout};
+            LayoutDesc.DebugName = "ssao_pipeline_layout";
+            SsaoPipelineLayout = Device.createPipelineLayout(LayoutDesc);
+            if (!SsaoPipelineLayout) {
+                LOG_ERROR(LogSceneGraph, "SSAO 管线布局创建失败");
+                return false;
+            }
+        }
+        if (!SsaoPipeline) {
+            auto Cs = Backend->shaders().get(Device, shaders::SsaoShader, rhi::EShaderStage_t::Compute);
+            if (!Cs) {
+                return false;
+            }
+            rhi::ComputePipelineDescriptor Desc;
+            Desc.Layout = SsaoPipelineLayout;
+            Desc.Compute = {Cs, {}};
+            Desc.DebugName = "ssao_pipeline";
+            SsaoPipeline = Device.createComputePipeline(Desc);
+        }
+        return SsaoPipeline != nullptr;
+    }
+
+    bool ensureSsaoBlurLayouts()
+    {
+        if (SsaoBlurLayout && SsaoBlurPipelineLayout && SsaoBlurPipeline) {
+            return true;
+        }
+        rhi::RDevice& Device = Backend->device();
+        if (!SsaoBlurLayout) {
+            rhi::BindGroupLayoutDescriptor BglDesc;
+            BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                0, rhi::EDescriptorType::StorageImage, 1,
+                infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                1, rhi::EDescriptorType::StorageImage, 1,
+                infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            BglDesc.DebugName = "ssao_blur_set0";
+            SsaoBlurLayout = Device.createBindGroupLayout(BglDesc);
+            if (!SsaoBlurLayout) {
+                LOG_ERROR(LogSceneGraph, "SSAO blur 布局创建失败");
+                return false;
+            }
+            rhi::PipelineLayoutDescriptor LayoutDesc;
+            LayoutDesc.BindGroupLayouts = {SsaoBlurLayout};
+            LayoutDesc.DebugName = "ssao_blur_pipeline_layout";
+            SsaoBlurPipelineLayout = Device.createPipelineLayout(LayoutDesc);
+            if (!SsaoBlurPipelineLayout) {
+                LOG_ERROR(LogSceneGraph, "SSAO blur 管线布局创建失败");
+                return false;
+            }
+        }
+        if (!SsaoBlurPipeline) {
+            auto Cs = Backend->shaders().get(Device, shaders::SsaoBlurShader, rhi::EShaderStage_t::Compute);
+            if (!Cs) {
+                return false;
+            }
+            rhi::ComputePipelineDescriptor Desc;
+            Desc.Layout = SsaoBlurPipelineLayout;
+            Desc.Compute = {Cs, {}};
+            Desc.DebugName = "ssao_blur_pipeline";
+            SsaoBlurPipeline = Device.createComputePipeline(Desc);
+        }
+        return SsaoBlurPipeline != nullptr;
+    }
+
+    bool ensureTaaLayouts()
+    {
+        if (TaaLayout && TaaPipelineLayout && TaaPipeline) {
+            return true;
+        }
+        rhi::RDevice& Device = Backend->device();
+        if (!TaaLayout) {
+            rhi::BindGroupLayoutDescriptor BglDesc;
+            BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                0, rhi::EDescriptorType::UniformBuffer, 1,
+                infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            for (uint32_t B : {1u, 2u, 3u}) {
+                BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                    B, rhi::EDescriptorType::CombinedImageSampler, 1,
+                    infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            }
+            for (uint32_t B : {4u, 5u}) {
+                BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+                    B, rhi::EDescriptorType::StorageImage, 1,
+                    infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute), {}});
+            }
+            BglDesc.DebugName = "taa_set0";
+            TaaLayout = Device.createBindGroupLayout(BglDesc);
+            if (!TaaLayout) {
+                LOG_ERROR(LogSceneGraph, "TAA 布局创建失败");
+                return false;
+            }
+            rhi::PipelineLayoutDescriptor LayoutDesc;
+            LayoutDesc.BindGroupLayouts = {TaaLayout};
+            LayoutDesc.DebugName = "taa_pipeline_layout";
+            TaaPipelineLayout = Device.createPipelineLayout(LayoutDesc);
+            if (!TaaPipelineLayout) {
+                LOG_ERROR(LogSceneGraph, "TAA 管线布局创建失败");
+                return false;
+            }
+        }
+        if (!TaaPipeline) {
+            auto Cs = Backend->shaders().get(Device, shaders::TaaShader, rhi::EShaderStage_t::Compute);
+            if (!Cs) {
+                return false;
+            }
+            rhi::ComputePipelineDescriptor Desc;
+            Desc.Layout = TaaPipelineLayout;
+            Desc.Compute = {Cs, {}};
+            Desc.DebugName = "taa_pipeline";
+            TaaPipeline = Device.createComputePipeline(Desc);
+        }
+        return TaaPipeline != nullptr;
+    }
+
+    /** @brief SSAO 设备纹理(R16F 半分辨率 × 2; 尺寸变化重建; 手工屏障)。 */
+    void ensureSsaoDeviceResources(uint32_t Width, uint32_t Height)
+    {
+        uint32_t const HalfW = std::max(1u, Width / 2);
+        uint32_t const HalfH = std::max(1u, Height / 2);
+        if (SsaoView && SsaoBlurView && SsaoWidth == HalfW && SsaoHeight == HalfH) {
+            return;
+        }
+        rhi::RDevice& Device = Backend->device();
+        SsaoImage.reset();
+        SsaoView.reset();
+        SsaoBlurImage.reset();
+        SsaoBlurView.reset();
+        for (int I = 0; I < 2; ++I) {
+            rhi::ImageDescriptor Desc;
+            Desc.Format = rhi::EFormat::R16_Float;
+            Desc.Dimension = rhi::EImageDimension::Texture2D;
+            Desc.Width = HalfW;
+            Desc.Height = HalfH;
+            Desc.Depth = 1;
+            Desc.MipLevels = 1;
+            Desc.ArrayLayers = 1;
+            Desc.Samples = rhi::ESampleCount::Count1;
+            Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled)
+                | rhi::EImageUsage_t::Storage;
+            Desc.SharingMode = rhi::ESharingMode::Exclusive;
+            Desc.Tiling = rhi::EImageTiling::Optimal;
+            Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+            Desc.DebugName = I == 0 ? "ssao" : "ssao_blur";
+            std::shared_ptr<rhi::RImage> Img = Device.createImage(Desc);
+            std::shared_ptr<rhi::RImageView> View =
+                Img ? Device.createImageView(rhi::ImageViewDescriptor{
+                          Img, rhi::EFormat::R16_Float, rhi::EImageDimension::Texture2D,
+                          rhi::EImageAspect::Color, 0, 1, 0, 1})
+                    : nullptr;
+            if (!Img || !View) {
+                LOG_ERROR(LogSceneGraph, "SSAO 设备纹理创建失败({})", I);
+                SsaoImage.reset();
+                SsaoView.reset();
+                SsaoBlurImage.reset();
+                SsaoBlurView.reset();
+                SsaoWidth = 0;
+                SsaoHeight = 0;
+                return;
+            }
+            if (I == 0) {
+                SsaoImage = Img;
+                SsaoView = View;
+            } else {
+                SsaoBlurImage = Img;
+                SsaoBlurView = View;
+            }
+        }
+        SsaoWidth = HalfW;
+        SsaoHeight = HalfH;
+    }
+
+    /** @brief TAA 输出设备纹理(RGBA16F 全分辨率; 尺寸变化重建)。 */
+    void ensureTaaOutputDevice(uint32_t Width, uint32_t Height)
+    {
+        if (TaaOutputView && TaaOutputWidth == Width && TaaOutputHeight == Height) {
+            return;
+        }
+        rhi::RDevice& Device = Backend->device();
+        TaaOutputImage.reset();
+        TaaOutputView.reset();
+        rhi::ImageDescriptor Desc;
+        Desc.Format = rhi::EFormat::RGBA16_Float;
+        Desc.Dimension = rhi::EImageDimension::Texture2D;
+        Desc.Width = Width;
+        Desc.Height = Height;
+        Desc.Depth = 1;
+        Desc.MipLevels = 1;
+        Desc.ArrayLayers = 1;
+        Desc.Samples = rhi::ESampleCount::Count1;
+        Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled)
+            | rhi::EImageUsage_t::Storage;
+        Desc.SharingMode = rhi::ESharingMode::Exclusive;
+        Desc.Tiling = rhi::EImageTiling::Optimal;
+        Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+        Desc.DebugName = "taa_output";
+        TaaOutputImage = Device.createImage(Desc);
+        TaaOutputView = TaaOutputImage
+                            ? Device.createImageView(rhi::ImageViewDescriptor{
+                                  TaaOutputImage, rhi::EFormat::RGBA16_Float,
+                                  rhi::EImageDimension::Texture2D, rhi::EImageAspect::Color,
+                                  0, 1, 0, 1})
+                            : nullptr;
+        if (!TaaOutputImage || !TaaOutputView) {
+            LOG_ERROR(LogSceneGraph, "TAA 输出纹理创建失败");
+            TaaOutputImage.reset();
+            TaaOutputView.reset();
+            return;
+        }
+        TaaOutputWidth = Width;
+        TaaOutputHeight = Height;
+    }
+
+    /** @brief TAA 历史 ping-pong(设备级; 尺寸变化时重建; 懒建)。 */
+    void ensureTaaHistory(uint32_t Width, uint32_t Height)
+    {
+        if (TaaHistoryViews[0] && TaaHistoryViews[1]) {
+            return;
+        }
+        rhi::RDevice& Device = Backend->device();
+        for (uint32_t I = 0; I < 2; ++I) {
+            rhi::ImageDescriptor Desc;
+            Desc.Format = rhi::EFormat::RGBA16_Float;
+            Desc.Dimension = rhi::EImageDimension::Texture2D;
+            Desc.Width = Width;
+            Desc.Height = Height;
+            Desc.Depth = 1;
+            Desc.MipLevels = 1;
+            Desc.ArrayLayers = 1;
+            Desc.Samples = rhi::ESampleCount::Count1;
+            Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled)
+                | rhi::EImageUsage_t::Storage;
+            Desc.SharingMode = rhi::ESharingMode::Exclusive;
+            Desc.Tiling = rhi::EImageTiling::Optimal;
+            Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+            Desc.DebugName = "taa_history";
+            TaaHistoryImages[I] = Device.createImage(Desc);
+            TaaHistoryViews[I] = TaaHistoryImages[I]
+                                     ? Device.createImageView(rhi::ImageViewDescriptor{
+                                           TaaHistoryImages[I], rhi::EFormat::RGBA16_Float,
+                                           rhi::EImageDimension::Texture2D, rhi::EImageAspect::Color,
+                                           0, 1, 0, 1})
+                                     : nullptr;
+            TaaHistoryValid[I] = false;   // 首帧内容未定义
+            if (!TaaHistoryViews[I]) {
+                LOG_ERROR(LogSceneGraph, "TAA 历史纹理创建失败({})", I);
+                return;
+            }
+        }
+    }
+
 
     // ---- 白图/默认纹理/IBL 启动帧上传 pass(声明期在 Passes 首位; 仅挂起时存在) ----
     void declareWhiteUpload(ScenePassDeclare& D)
@@ -2343,15 +2714,17 @@ struct SceneRenderGraph::Impl
     // ========================================================================
 
     std::shared_ptr<rhi::RBindGroup> ensureBloomBindGroup(std::shared_ptr<rhi::RImageView> const& V0,
-                                                          std::shared_ptr<rhi::RImageView> const& V1)
+                                                          std::shared_ptr<rhi::RImageView> const& V1,
+                                                          std::shared_ptr<rhi::RImageView> const& Ao)
     {
-        if (!ensureBloomLayout() || !V0 || !ensureBloomLinearSampler()) {
+        if (!ensureBloomLayout() || !V0 || !Ao || !ensureBloomLinearSampler()) {
             return nullptr;
         }
         uintptr_t const K0 = reinterpret_cast<uintptr_t>(V0.get());
         uintptr_t const K1 = V1 ? reinterpret_cast<uintptr_t>(V1.get()) : K0;
+        uintptr_t const KA = reinterpret_cast<uintptr_t>(Ao.get());
         for (auto const& [Key, Group] : BloomBindGroups) {
-            if (Key.first == K0 && Key.second == K1) {
+            if (std::get<0>(Key) == K0 && std::get<1>(Key) == K1 && std::get<2>(Key) == KA) {
                 return Group;
             }
         }
@@ -2362,13 +2735,15 @@ struct SceneRenderGraph::Impl
             0, 0, rhi::CombinedImageSamplerBinding{V0, BloomLinearSampler}});
         Desc.Entries.push_back(rhi::BindGroupEntry{
             1, 0, rhi::CombinedImageSamplerBinding{Second, BloomLinearSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            2, 0, rhi::CombinedImageSamplerBinding{Ao, BloomLinearSampler}});
         Desc.DebugName = "bloom_bindgroup";
         auto Group = Backend->device().createBindGroup(Desc);
         if (!Group) {
             LOG_ERROR(LogSceneGraph, "Bloom bind group 创建失败");
             return nullptr;
         }
-        BloomBindGroups.emplace_back(std::make_pair(K0, K1), Group);
+        BloomBindGroups.emplace_back(std::make_tuple(K0, K1, KA), Group);
         return Group;
     }
 
@@ -2385,7 +2760,28 @@ struct SceneRenderGraph::Impl
         // W4 多视图参数化: 相机取自 FrameView(SceneCapture/3DView 子图传入
         // 自己的相机; 主帧路径 View.Camera = Scene.camera(), 行为不变)。
         scene::CameraComponent const& Camera = View.Camera;
-        infra::Mat4f const ViewProj = Camera.viewProj(Aspect);
+        infra::Mat4f const ViewProjBase = Camera.viewProj(Aspect);
+        // #10 TAA: Halton(2,3) 抖动 → 裁剪空间平移(TAA 关闭时抖动为 0)。
+        auto Halton = [](uint32_t Index, uint32_t Base) {
+            float F = 1.0f, R = 0.0f;
+            uint32_t I = Index;
+            while (I > 0) {
+                F /= static_cast<float>(Base);
+                R += F * static_cast<float>(I % Base);
+                I /= Base;
+            }
+            return R;
+        };
+        float Jx = 0.0f, Jy = 0.0f;
+        if (Build.TaaEnabled && View.Width > 0 && View.Height > 0) {
+            Jx = (Halton(View.FrameIndex + 1, 2) * 2.0f - 1.0f) / static_cast<float>(View.Width);
+            Jy = (Halton(View.FrameIndex + 1, 3) * 2.0f - 1.0f) / static_cast<float>(View.Height);
+        }
+        // T = 裁剪空间平移(NDC 偏移); 列主序: col3 = (Jx, Jy, 0, 1)。
+        infra::Mat4f JitterMat = infra::Mat4f::identity();
+        JitterMat[3][0] = Jx;
+        JitterMat[3][1] = Jy;
+        infra::Mat4f const ViewProj = JitterMat * ViewProjBase;
         storeMat4ColumnMajor(ViewProj, U.ViewProj);
         storeMat4ColumnMajor(ViewProj.inverse(), U.InvViewProj);
 
@@ -2409,6 +2805,14 @@ struct SceneRenderGraph::Impl
         U.PostProcess[1] = Settings.PostProcess.Exposure;
         U.PostProcess[2] = Settings.PostProcess.ToneMapParams;
         U.PostProcess[3] = Settings.PostProcess.SsaoParams;
+
+        // ---- #10 TAA 重投影数据(上一帧抖动后 VP + 双帧抖动) ----
+        U.PrevViewProj = PrevViewProj;
+        U.JitterParams = {Jx, Jy, PrevJitterX, PrevJitterY};
+        // 状态推进(下一帧消费; 每帧仅写当前槽位, 单写者安全)。
+        storeMat4ColumnMajor(ViewProj, PrevViewProj);
+        PrevJitterX = Jx;
+        PrevJitterY = Jy;
 
         std::memcpy(Dst, &U, sizeof(U));
     }
@@ -2677,7 +3081,11 @@ struct SceneRenderGraph::Impl
         Depth.Load = rhi::ELoadOp::Load;
         bool const HasDebug = Build.DebugLines != nullptr && !Build.DebugLines->lines().empty();
         bool const HasTransparent = !Build.TransparentSorted.empty();
-        Depth.Store = (HasDebug || HasTransparent) ? rhi::EStoreOp::Store : rhi::EStoreOp::DontCare;
+        // #10: SSAO/TAA 在几何后采样深度 → 内容必须保留。
+        bool const PostReadsDepth = Build.SsaoEnabled || Build.TaaEnabled;
+        Depth.Store = (HasDebug || HasTransparent || PostReadsDepth)
+                          ? rhi::EStoreOp::Store
+                          : rhi::EStoreOp::DontCare;
         [[maybe_unused]] rdg::PassId const GeometryPassId = D.Graph.addRenderPass(
             "geometry", Colors, Depth, [this](rdg::PassContext& Ctx) { recordGeometry(Ctx); });
     }
@@ -2701,6 +3109,49 @@ struct SceneRenderGraph::Impl
             "transparent", Colors, Depth, [this](rdg::PassContext& Ctx) { recordTransparent(Ctx); });
     }
 
+    void declareSsao(ScenePassDeclare& D)
+    {
+        if (!Build.SsaoEnabled) {
+            return;
+        }
+        // 深度采样(几何产出 → 本 pass 读); AO 输出为设备纹理(手工屏障),
+        // RDG 仅承担排序: 写 token → blur/taa/composite 相继消费。
+        D.Graph.read(D.Depth, rdg::ERdgState::ShaderReadOnly);
+        if (Build.PostSync.isValid()) {
+            D.Graph.write(Build.PostSync, rdg::ERdgState::CopyDst);
+        }
+        [[maybe_unused]] rdg::PassId const PassId = D.Graph.addComputePass(
+            "ssao", [this](rdg::PassContext& Ctx) { recordSsao(Ctx); });
+    }
+
+    void declareSsaoBlur(ScenePassDeclare& D)
+    {
+        if (!Build.SsaoEnabled) {
+            return;
+        }
+        if (Build.PostSync.isValid()) {
+            D.Graph.read(Build.PostSync, rdg::ERdgState::CopyDst);   // ssao → 本 pass
+            D.Graph.write(Build.PostSync, rdg::ERdgState::CopyDst);  // 本 pass → taa
+        }
+        [[maybe_unused]] rdg::PassId const PassId = D.Graph.addComputePass(
+            "ssao_blur", [this](rdg::PassContext& Ctx) { recordSsaoBlur(Ctx); });
+    }
+
+    void declareTaa(ScenePassDeclare& D)
+    {
+        if (!Build.TaaEnabled) {
+            return;
+        }
+        D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
+        D.Graph.read(D.Depth, rdg::ERdgState::ShaderReadOnly);
+        if (Build.PostSync.isValid()) {
+            D.Graph.read(Build.PostSync, rdg::ERdgState::CopyDst);   // blur → 本 pass
+            D.Graph.write(Build.PostSync, rdg::ERdgState::CopyDst);  // 本 pass → composite
+        }
+        [[maybe_unused]] rdg::PassId const PassId = D.Graph.addComputePass(
+            "taa", [this](rdg::PassContext& Ctx) { recordTaa(Ctx); });
+    }
+
     void declareDebugLines(ScenePassDeclare& D)
     {
         if (Build.DebugLines == nullptr || Build.DebugLines->lines().empty()) {
@@ -2716,7 +3167,10 @@ struct SceneRenderGraph::Impl
         Depth.Resource = D.Depth;
         Depth.ReadOnly = false;
         Depth.Load = rhi::ELoadOp::Load;        // 深度测试需要既有深度
-        Depth.Store = rhi::EStoreOp::DontCare;
+        // #10: SSAO/TAA 在本 pass 之后采样深度 → 内容必须保留(评审修复:
+        // 原恒 DontCare, 后处理读到的深度未定义 → 满屏伪 AO)。
+        Depth.Store = (Build.SsaoEnabled || Build.TaaEnabled) ? rhi::EStoreOp::Store
+                                                              : rhi::EStoreOp::DontCare;
         [[maybe_unused]] rdg::PassId const DebugPassId = D.Graph.addRenderPass(
             "debug_lines", Colors, Depth, [this](rdg::PassContext& Ctx) { recordDebugLines(Ctx); });
     }
@@ -2724,8 +3178,10 @@ struct SceneRenderGraph::Impl
     void declareBloom(ScenePassDeclare& D)
     {
         if (D.BloomEnabled) {
-            // bright: SceneColor → BloomA(半分辨率, soft-knee 提取)。
-            D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
+            // bright: HdrOutput → BloomA(半分辨率, soft-knee 提取)。
+            if (!Build.TaaOutputUsed) {
+                D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
+            }
             std::array<rdg::RenderTargetDesc, 1> const BrightColors{
                 rdg::RenderTargetDesc{D.BloomA, rhi::ELoadOp::DontCare, rhi::EStoreOp::Store, std::nullopt},
             };
@@ -2753,8 +3209,14 @@ struct SceneRenderGraph::Impl
 
             D.Graph.read(D.BloomA, rdg::ERdgState::ShaderReadOnly);
         }
-        // composite(恒在): SceneColor + BloomA×Strength → backbuffer。
-        D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
+        // composite(恒在): HdrOutput + BloomA×Strength → (曝光/ACES/×AO) → backbuffer。
+        if (!Build.TaaOutputUsed) {
+            D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
+        }
+        // 后处理链顺序: ssao → blur → taa → composite(经 PostSync token)。
+        if (Build.PostSync.isValid()) {
+            D.Graph.read(Build.PostSync, rdg::ERdgState::CopyDst);
+        }
         // 评审修复: 交换链图像 acquire 后布局恒为 Undefined, Load=Load 的
         // initialLayout 与 Undefined 不兼容(VUID)且内容本就不保留 ——
         // ClearBackbuffer=false 改走 Load=DontCare(全屏三角形全覆盖, 等价
@@ -3203,6 +3665,147 @@ struct SceneRenderGraph::Impl
         }
     }
 
+    void recordSsao(rdg::PassContext& Ctx)
+    {
+        BuildContext const& B = Build;
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureSsaoLayouts() ? SsaoPipeline : nullptr;
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RImageView> const DepthView = Ctx.view(B.Depth);
+        if (!Pipeline || !DepthView || !SsaoView || !ensureDepthSampler()) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        // 手工屏障(设备纹理): 上帧 composite 采样后为 ShaderReadOnly → 本帧写。
+        rhi::ImageBarrier ToWrite{SsaoImage, rhi::EResourceState::ShaderReadOnly,
+                                  rhi::EResourceState::ShaderStorage,
+                                  {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                  std::nullopt, std::nullopt};
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToWrite, 1));
+
+        rhi::BindGroupDescriptor Desc;
+        Desc.Layout = SsaoLayout;
+        Desc.Entries.push_back(rhi::BindGroupEntry{0, 0, rhi::BufferBinding{Ubo.FrameBuffer, 0, FrameUboBytes}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{1, 0, rhi::CombinedImageSamplerBinding{DepthView, DepthSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{2, 0, rhi::StorageTextureBinding{SsaoView}});
+        Desc.DebugName = "ssao_bindgroup";
+        std::shared_ptr<rhi::RBindGroup> const Group = Backend->device().createBindGroup(Desc);
+        if (!Group) {
+            return;
+        }
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{Group};
+        CommandList.bindBindGroups(SsaoPipelineLayout, 0, Groups);
+        CommandList.dispatch((SsaoWidth + 7) / 8, (SsaoHeight + 7) / 8, 1);
+    }
+
+    void recordSsaoBlur(rdg::PassContext& Ctx)
+    {
+        BuildContext const& B = Build;
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureSsaoBlurLayouts() ? SsaoBlurPipeline : nullptr;
+        if (!Pipeline || !SsaoView || !SsaoBlurView) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        // 模糊输出写侧(内容下帧被 ssao 覆盖? 否 —— blur 输出仅 composite 采样,
+        // 保持简单: 每帧 ShaderReadOnly → ShaderStorage)。
+        rhi::ImageBarrier ToWrite{SsaoBlurImage, rhi::EResourceState::ShaderReadOnly,
+                                  rhi::EResourceState::ShaderStorage,
+                                  {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                  std::nullopt, std::nullopt};
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToWrite, 1));
+
+        rhi::BindGroupDescriptor Desc;
+        Desc.Layout = SsaoBlurLayout;
+        Desc.Entries.push_back(rhi::BindGroupEntry{0, 0, rhi::StorageTextureBinding{SsaoView}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{1, 0, rhi::StorageTextureBinding{SsaoBlurView}});
+        Desc.DebugName = "ssao_blur_bindgroup";
+        std::shared_ptr<rhi::RBindGroup> const Group = Backend->device().createBindGroup(Desc);
+        if (!Group) {
+            return;
+        }
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{Group};
+        CommandList.bindBindGroups(SsaoBlurPipelineLayout, 0, Groups);
+        CommandList.dispatch((SsaoWidth + 7) / 8, (SsaoHeight + 7) / 8, 1);
+
+        // 写后 → 可采样(composite 消费)。
+        rhi::ImageBarrier ToRead{SsaoBlurImage, rhi::EResourceState::ShaderStorage,
+                                 rhi::EResourceState::ShaderReadOnly,
+                                 {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                 std::nullopt, std::nullopt};
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+    }
+
+    void recordTaa(rdg::PassContext& Ctx)
+    {
+        BuildContext const& B = Build;
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureTaaLayouts() ? TaaPipeline : nullptr;
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RImageView> const CurrentView = Ctx.view(B.SceneColor);
+        std::shared_ptr<rhi::RImageView> const DepthView = Ctx.view(B.Depth);
+        if (!Pipeline || !CurrentView || !DepthView || !TaaOutputView
+            || !B.TaaReadHistory || !B.TaaWriteHistory || !ensureDepthSampler()
+            || !ensureBloomLinearSampler()) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+
+        // 历史写侧: ShaderReadOnly → ShaderStorage(跨帧布局转换; 首帧 Undefined)。
+        bool const WriteValid = TaaHistoryValid[TaaHistoryParity ^ 1];
+        if (!WriteValid) {
+            rhi::ImageBarrier ToWrite{TaaHistoryImages[TaaHistoryParity ^ 1],
+                                      rhi::EResourceState::Undefined,
+                                      rhi::EResourceState::ShaderStorage,
+                                      {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                      std::nullopt, std::nullopt};
+            CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToWrite, 1));
+        }
+        if (!TaaHistoryValid[TaaHistoryParity]) {
+            rhi::ImageBarrier ToRead{TaaHistoryImages[TaaHistoryParity],
+                                     rhi::EResourceState::Undefined,
+                                     rhi::EResourceState::ShaderReadOnly,
+                                     {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                     std::nullopt, std::nullopt};
+            CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+        }
+        // 输出写侧: 上帧 bloom/composite 采样后 ShaderReadOnly → 本帧写。
+        rhi::ImageBarrier ToOutWrite{TaaOutputImage, rhi::EResourceState::ShaderReadOnly,
+                                     rhi::EResourceState::ShaderStorage,
+                                     {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                     std::nullopt, std::nullopt};
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToOutWrite, 1));
+
+        rhi::BindGroupDescriptor Desc;
+        Desc.Layout = TaaLayout;
+        Desc.Entries.push_back(rhi::BindGroupEntry{0, 0, rhi::BufferBinding{Ubo.FrameBuffer, 0, FrameUboBytes}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{1, 0, rhi::CombinedImageSamplerBinding{CurrentView, BloomLinearSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{2, 0, rhi::CombinedImageSamplerBinding{B.TaaReadHistory, BloomLinearSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{3, 0, rhi::CombinedImageSamplerBinding{DepthView, DepthSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{4, 0, rhi::StorageTextureBinding{TaaOutputView}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{5, 0, rhi::StorageTextureBinding{B.TaaWriteHistory}});
+        Desc.DebugName = "taa_bindgroup";
+        std::shared_ptr<rhi::RBindGroup> const Group = Backend->device().createBindGroup(Desc);
+        if (!Group) {
+            return;
+        }
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{Group};
+        CommandList.bindBindGroups(TaaPipelineLayout, 0, Groups);
+        CommandList.dispatch((B.View.Width + 7) / 8, (B.View.Height + 7) / 8, 1);
+
+        // 历史写侧/输出 → ShaderReadOnly(下帧读)。
+        std::array<rhi::ImageBarrier, 2> const ToRead{{
+            {TaaHistoryImages[TaaHistoryParity ^ 1], rhi::EResourceState::ShaderStorage,
+             rhi::EResourceState::ShaderReadOnly, {rhi::EImageAspect::Color, 0, 1, 0, 1},
+             std::nullopt, std::nullopt},
+            {TaaOutputImage, rhi::EResourceState::ShaderStorage,
+             rhi::EResourceState::ShaderReadOnly, {rhi::EImageAspect::Color, 0, 1, 0, 1},
+             std::nullopt, std::nullopt},
+        }};
+        CommandList.imageBarriers(ToRead);
+        TaaHistoryValid[TaaHistoryParity ^ 1] = true;
+    }
+
     void recordDebugLines(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
@@ -3260,8 +3863,10 @@ struct SceneRenderGraph::Impl
     {
         BuildContext const& B = Build;
         std::shared_ptr<rhi::RPipeline> const Pipeline = ensureBloomBrightPipeline();
-        std::shared_ptr<rhi::RImageView> const SceneView = Ctx.view(B.SceneColor);
-        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(SceneView, nullptr);
+        std::shared_ptr<rhi::RImageView> const SceneView = B.TaaOutputUsed
+                                                               ? TaaOutputView
+                                                               : Ctx.view(B.SceneColor);
+        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(SceneView, nullptr, SceneView);
         if (!Pipeline || !BindGroup) {
             return;
         }
@@ -3289,7 +3894,7 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RPipeline> const Pipeline = ensureBloomBlurPipeline();
         // H: 读 BloomA 写 BloomB; V: 读 BloomB 写 BloomA。
         std::shared_ptr<rhi::RImageView> const Src = Horizontal ? Ctx.view(B.BloomA) : Ctx.view(B.BloomB);
-        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(Src, nullptr);
+        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(Src, nullptr, Src);
         if (!Pipeline || !BindGroup) {
             return;
         }
@@ -3319,10 +3924,16 @@ struct SceneRenderGraph::Impl
     {
         BuildContext const& B = Build;
         std::shared_ptr<rhi::RPipeline> const Pipeline = ensureCompositePipeline(B.View.BackbufferFormat);
-        std::shared_ptr<rhi::RImageView> const SceneView = Ctx.view(B.SceneColor);
+        std::shared_ptr<rhi::RImageView> const SceneView = B.TaaOutputUsed
+                                                               ? TaaOutputView
+                                                               : Ctx.view(B.SceneColor);
         // Bloom 关闭: binding1 绑场景色自身 + Strength=0 → 直通。
         std::shared_ptr<rhi::RImageView> const BloomView = B.BloomEnabled ? Ctx.view(B.BloomA) : SceneView;
-        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(SceneView, BloomView);
+        // #10 SSAO: 禁用时 AO 绑场景色自身 + AoStrength=0(直通)。
+        std::shared_ptr<rhi::RImageView> const AoView = (B.SsaoEnabled && SsaoBlurView)
+                                                           ? SsaoBlurView
+                                                           : SceneView;
+        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(SceneView, BloomView, AoView);
         if (!Pipeline || !BindGroup) {
             return;
         }
@@ -3334,10 +3945,16 @@ struct SceneRenderGraph::Impl
         struct CompositePush
         {
             float Strength;
-            float Pad0, Pad1, Pad2;
+            float Exposure;
+            float ToneMapStrength;
+            float AoStrength;
         };
-        CompositePush const Push{B.BloomEnabled ? Settings.Post.BloomStrength : 0.0f,
-                                 0.0f, 0.0f, 0.0f};
+        CompositePush const Push{
+            B.BloomEnabled ? Settings.Post.BloomStrength : 0.0f,
+            Settings.PostProcess.Exposure[0],
+            Settings.PostProcess.ToneMapParams[0],
+            B.SsaoEnabled ? Settings.PostProcess.SsaoParams[1] : 0.0f,
+        };
         CommandList.pushConstants(BloomPipelineLayout,
                           infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
                           0,
@@ -3403,6 +4020,17 @@ struct SceneRenderGraph::Impl
         EnvCubemapPipeline.reset();
         BrdfLutComputeGroup.reset();
         EnvComputeGroup.reset();
+        // #10 后处理: SSAO/TAA 布局/管线失效。
+        SsaoLayout.reset();
+        SsaoPipelineLayout.reset();
+        SsaoPipeline.reset();
+        SsaoBlurLayout.reset();
+        SsaoBlurPipelineLayout.reset();
+        SsaoBlurPipeline.reset();
+        TaaLayout.reset();
+        TaaPipelineLayout.reset();
+        TaaPipeline.reset();
+        DepthSampler.reset();
         // 绑定组缓存(布局对象已作废; 缓冲/映射保留, 由 ensure* 懒重建)。
         BloomBindGroups.clear();
         CullSet1Groups.clear();
@@ -3464,6 +4092,12 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     B.CsmViewProj = {};
     B.CascadeSplits = {};
     B.ShadowCellSize = 0;
+    B.SsaoEnabled = Impl->Settings.Post.SSAO;
+    B.TaaEnabled = Impl->Settings.Post.TAA;
+    B.PostSync = rdg::ResourceId{rdg::InvalidId};
+    B.TaaOutputUsed = false;
+    B.TaaReadHistory = nullptr;
+    B.TaaWriteHistory = nullptr;
     B.ShadowMapSize = std::max(1u, Impl->Settings.ShadowMapSize);
     B.SceneColor = rdg::ResourceId{rdg::InvalidId};
     B.Depth = rdg::ResourceId{rdg::InvalidId};
@@ -3533,10 +4167,12 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     SceneColorDesc.Name = "scene_color";
     B.SceneColor = Graph.createTexture(SceneColorDesc);
 
-    // ---- 深度(瞬态, 仅几何/调试 Pass 使用) ----
+    // ---- 深度(瞬态, 几何/调试/SSAO/TAA 使用; SSAO/TAA 采样 → 必须携带
+    //      Sampled 位, 否则采样视图非法(无校验层下读到垃圾深度)) ----
     rdg::TextureDesc DepthDesc;
     DepthDesc.Format = rhi::EFormat::D32_Float;
-    DepthDesc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::DepthStencil);
+    DepthDesc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::DepthStencil)
+        | rhi::EImageUsage_t::Sampled;
     DepthDesc.Width = View.Width;
     DepthDesc.Height = View.Height;
     DepthDesc.Transient = true;
@@ -3799,6 +4435,29 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
         B.BloomB = Graph.createTexture(BloomDesc);
     }
 
+    // ---- #10 后处理: 设备纹理(SSAO/TAA 输出, 手工屏障)+ 排序 token ----
+    {
+        rdg::BufferDesc SyncDesc;
+        SyncDesc.Size = 16;
+        SyncDesc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Storage)
+            | rhi::EBufferUsage_t::TransferDst;
+        SyncDesc.Transient = true;
+        SyncDesc.Name = "post_sync";
+        B.PostSync = Graph.createBuffer(SyncDesc);
+    }
+    if (B.SsaoEnabled) {
+        Impl->ensureSsaoDeviceResources(View.Width, View.Height);
+    }
+    if (B.TaaEnabled) {
+        Impl->ensureTaaOutputDevice(View.Width, View.Height);
+        Impl->ensureTaaHistory(View.Width, View.Height);
+        B.TaaReadHistory = Impl->TaaHistoryViews[Impl->TaaHistoryParity];
+        B.TaaWriteHistory = Impl->TaaHistoryViews[Impl->TaaHistoryParity ^ 1];
+        // 历史 ping-pong 换向(下一帧 build 生效)。
+        Impl->TaaHistoryParity ^= 1;
+    }
+    B.TaaOutputUsed = B.TaaEnabled && Impl->TaaOutputView != nullptr;
+
     // ---- UI 上传(在 build 内、执行器之外完成; 与录制同线程) ----
     // 多列表: prepare(span) 合并进同一 VB/IB; ReuseUIBuffers = 所有列表 !Changed。
     if (UISubmission != nullptr && !UISubmission->DrawLists.empty()) {
@@ -3859,6 +4518,25 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     Impl->DefaultEnvCubeView.reset();
     Impl->DefaultLut.reset();
     Impl->DefaultLutView.reset();
+    // #10 TAA 历史随设备失效清空(ensureTaaHistory 懒重建)。
+    Impl->TaaHistoryImages = {};
+    Impl->TaaHistoryViews = {};
+    Impl->TaaHistoryValid = {false, false};
+    Impl->TaaHistoryParity = 0;
+    Impl->PrevViewProj = {};
+    Impl->PrevJitterX = 0.0f;
+    Impl->PrevJitterY = 0.0f;
+    // #10 SSAO/TAA 输出设备纹理随设备失效清空(懒重建)。
+    Impl->SsaoImage.reset();
+    Impl->SsaoView.reset();
+    Impl->SsaoBlurImage.reset();
+    Impl->SsaoBlurView.reset();
+    Impl->SsaoWidth = 0;
+    Impl->SsaoHeight = 0;
+    Impl->TaaOutputImage.reset();
+    Impl->TaaOutputView.reset();
+    Impl->TaaOutputWidth = 0;
+    Impl->TaaOutputHeight = 0;
     Impl->FrameUboRing.clear();
     Impl->DebugVbRing.clear();
     Impl->InstanceSsbRing.clear();

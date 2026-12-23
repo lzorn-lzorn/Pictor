@@ -22,6 +22,9 @@ struct SceneFrame
     float4   FrameParams;   // frameIndex, time, shadowEnabled, ShadowMapSize
     float4   Ambient;       // rgb, pad
     float4   PostProcess[4]; // 后处理数值段(64B, W6 占位; M3 填语义); 192B → 256B
+    float4x4 PrevViewProj;   // #10 TAA: 上一帧抖动后 VP
+    float4   JitterParams;   // xy = 本帧 NDC 抖动, zw = 上帧
+    float4   PadTail;
 };
 
 struct SceneLightEntry

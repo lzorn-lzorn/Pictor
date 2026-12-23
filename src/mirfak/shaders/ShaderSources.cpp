@@ -33,6 +33,9 @@
 #include "cluster_comp_spv.h"
 #include "brdf_lut_comp_spv.h"
 #include "env_cubemap_comp_spv.h"
+#include "ssao_comp_spv.h"
+#include "ssao_blur_comp_spv.h"
+#include "taa_comp_spv.h"
 
 namespace pictor::mirfak::shaders {
 
@@ -67,6 +70,9 @@ BuiltinShader const GBuiltinShaders[] = {
     { ClusterShader,        rhi::EShaderStage_t::Compute, SpvSpan(cluster_comp_spv) },
     { BrdfLutShader,        rhi::EShaderStage_t::Compute, SpvSpan(brdf_lut_comp_spv) },
     { EnvCubemapShader,     rhi::EShaderStage_t::Compute, SpvSpan(env_cubemap_comp_spv) },
+    { SsaoShader,           rhi::EShaderStage_t::Compute, SpvSpan(ssao_comp_spv) },
+    { SsaoBlurShader,       rhi::EShaderStage_t::Compute, SpvSpan(ssao_blur_comp_spv) },
+    { TaaShader,            rhi::EShaderStage_t::Compute, SpvSpan(taa_comp_spv) },
 };
 
 } // namespace
