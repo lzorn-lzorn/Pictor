@@ -42,7 +42,8 @@ set(MirfakShaderManifests
     "env_cubemap:env_cubemap.comp"
     "ssao:ssao.comp"
     "ssao_blur:ssao_blur.comp"
-    "taa:taa.comp")
+    "taa:taa.comp"
+    "ssr:ssr.comp")
 
 mirfak_configure_shaders(MirfakShaders ${CMAKE_CURRENT_SOURCE_DIR}/hlsl
     REFLECT_TARGET MirfakShaderReflect

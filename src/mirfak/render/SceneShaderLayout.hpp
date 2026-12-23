@@ -44,8 +44,10 @@ struct ScenePerFrameUniforms
     // ---- #11 雾: FogParams[0] = {color.rgb, density}; [1] = {heightFalloff,
     //      heightStart, heightEnd, enabled} ----
     std::array<std::array<float, 4>, 2> FogParams{};
+    // ---- #12 SSR: {步长, 步数, 强度, 细化步数} ----
+    std::array<float, 4> SsrParams{0.5f, 32.0f, 0.6f, 6.0f};
 };
-static_assert(sizeof(ScenePerFrameUniforms) == 384);
+static_assert(sizeof(ScenePerFrameUniforms) == 400);
 
 /** @brief 最大灯光数(灯光数组 UBO 容量; 点光/聚光由 B2 前向+聚类消费)。 */
 inline constexpr uint32_t MaxSceneLights = 64;

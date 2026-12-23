@@ -21,6 +21,7 @@ struct SceneFrame
     float4   JitterParams;   // xy = 本帧 NDC 抖动, zw = 上帧
     float4   PadTail;
     float4   FogParams[2];  // #11 雾: [0]={color,density}, [1]={heightFalloff,start,end,enabled}
+    float4   SsrParams;      // #12 SSR: {步长, 步数, 强度, 细化步数}
 };
 
 struct SceneLightEntry

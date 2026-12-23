@@ -116,5 +116,6 @@ inline constexpr std::string_view EnvCubemapShader{"env_cubemap"}; // #9 程序�
 inline constexpr std::string_view SsaoShader{"ssao"};             // #10 SSAO(compute)
 inline constexpr std::string_view SsaoBlurShader{"ssao_blur"};    // #10 SSAO 模糊(compute)
 inline constexpr std::string_view TaaShader{"taa"};               // #10 TAA 重投影(compute)
+inline constexpr std::string_view SsrShader{"ssr"};               // #12 屏幕空间反射(compute)
 
 } // namespace pictor::mirfak::shaders

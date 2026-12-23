@@ -36,6 +36,7 @@
 #include "ssao_comp_spv.h"
 #include "ssao_blur_comp_spv.h"
 #include "taa_comp_spv.h"
+#include "ssr_comp_spv.h"
 
 namespace pictor::mirfak::shaders {
 
@@ -73,6 +74,7 @@ BuiltinShader const GBuiltinShaders[] = {
     { SsaoShader,           rhi::EShaderStage_t::Compute, SpvSpan(ssao_comp_spv) },
     { SsaoBlurShader,       rhi::EShaderStage_t::Compute, SpvSpan(ssao_blur_comp_spv) },
     { TaaShader,            rhi::EShaderStage_t::Compute, SpvSpan(taa_comp_spv) },
+    { SsrShader,            rhi::EShaderStage_t::Compute, SpvSpan(ssr_comp_spv) },
 };
 
 } // namespace

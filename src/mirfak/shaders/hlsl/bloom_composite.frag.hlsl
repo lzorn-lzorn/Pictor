@@ -12,6 +12,8 @@
 [[vk::combinedImageSampler]] [[vk::binding(2, 0)]] SamplerState AoSmp      : register(s2);
 [[vk::combinedImageSampler]] [[vk::binding(3, 0)]] Texture2D    DepthTex   : register(t3);
 [[vk::combinedImageSampler]] [[vk::binding(3, 0)]] SamplerState DepthSmp   : register(s3);
+[[vk::combinedImageSampler]] [[vk::binding(5, 0)]] Texture2D    SsrTex     : register(t5);
+[[vk::combinedImageSampler]] [[vk::binding(5, 0)]] SamplerState SsrSmp     : register(s5);
 
 struct SceneFrame
 {
@@ -35,6 +37,10 @@ struct BloomCompositePush
     float Exposure;
     float ToneMapStrength;
     float AoStrength;
+    float SsrStrength;
+    float Pad0;
+    float Pad1;
+    float Pad2;
 };
 
 [[vk::push_constant]] BloomCompositePush Push;
@@ -113,5 +119,8 @@ float4 main(PSInput Input) : SV_Target
 
     float Ao = AoTex.Sample(AoSmp, Input.UV).r;
     Color *= lerp(1.0, Ao, Push.AoStrength);
+    // #12 SSR: 屏幕空间反射叠加(强度经 push; 关闭时纹理=场景色自身 + 强度 0)。
+    float3 Ssr = SsrTex.Sample(SsrSmp, Input.UV).rgb;
+    Color += Ssr * Push.SsrStrength;
     return float4(Color, 1.0);
 }

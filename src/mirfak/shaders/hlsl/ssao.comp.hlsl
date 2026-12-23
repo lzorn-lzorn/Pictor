@@ -19,6 +19,7 @@ struct SceneFrame
     float4   JitterParams;
     float4   PadTail;
     float4   FogParams[2];  // #11 雾: [0]={color,density}, [1]={heightFalloff,start,end,enabled}
+    float4   SsrParams;      // #12 SSR: {步长, 步数, 强度, 细化步数}
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneFrame> Frame : register(b0);
