@@ -80,7 +80,7 @@ Message Message::deserialize(const std::string &Str) {
     const std::size_t text_offset = version == 2 ? 9 : 7;
     if (version == 2) {
         output.Destination = LogDestination(
-                                            static_cast<LogDestination::underlying>(std::stoul(fields[7])));
+                                            static_cast<LogDestination::Underlying>(std::stoul(fields[7])));
         output.IsVerbose = fields[8] == "1";
     }
 

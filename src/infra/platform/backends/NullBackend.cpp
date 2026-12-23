@@ -91,6 +91,99 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool setNativeWindowMinimizable(uint64_t Token, bool Minimizable) override {
+        (void)Token; (void)Minimizable;
+        return true;  // headless: 行为策略由前端执行
+    }
+
+    [[nodiscard]] bool setNativeWindowMaximizable(uint64_t Token, bool Maximizable) override {
+        (void)Token; (void)Maximizable;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowClosable(uint64_t Token, bool Closable) override {
+        (void)Token; (void)Closable;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowDecorated(uint64_t Token, bool Decorated) override {
+        (void)Token; (void)Decorated;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowTransparent(uint64_t Token, bool Transparent) override {
+        (void)Token; (void)Transparent;
+        return true;  // headless: 空操作
+    }
+
+    [[nodiscard]] bool setNativeWindowFocusable(uint64_t Token, bool Focusable) override {
+        (void)Token; (void)Focusable;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowModal(uint64_t Token, bool Modal) override {
+        (void)Token; (void)Modal;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowOpacity(uint64_t Token, float Opacity) override {
+        (void)Token; (void)Opacity;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowAspectRatio(uint64_t Token, float MinAspect,
+                                                  float MaxAspect) override {
+        (void)Token; (void)MinAspect; (void)MaxAspect;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowIcon(uint64_t Token, uint32_t Width, uint32_t Height,
+                                           std::span<uint8_t const> Rgba) override {
+        (void)Token; (void)Width; (void)Height; (void)Rgba;
+        return true;  // headless: 空操作
+    }
+
+    [[nodiscard]] bool setNativeWindowShape(uint64_t Token, uint32_t Width, uint32_t Height,
+                                            std::span<uint8_t const> Alpha) override {
+        (void)Token; (void)Width; (void)Height; (void)Alpha;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowTaskbarProgress(uint64_t Token, float Progress) override {
+        (void)Token; (void)Progress;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowMouseGrab(uint64_t Token, bool MouseGrab) override {
+        (void)Token; (void)MouseGrab;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowKeyboardGrab(uint64_t Token, bool KeyboardGrab) override {
+        (void)Token; (void)KeyboardGrab;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowRelativeMouseMode(uint64_t Token, bool Enabled) override {
+        (void)Token; (void)Enabled;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowMouseRect(uint64_t Token, Rectangle Rect) override {
+        (void)Token; (void)Rect;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowDarkTitlebar(uint64_t Token, bool DarkTitlebar) override {
+        (void)Token; (void)DarkTitlebar;
+        return true;
+    }
+
+    [[nodiscard]] bool setNativeWindowHitTest(uint64_t Token, WindowHitTestArea const& Area) override {
+        (void)Token; (void)Area;
+        return true;
+    }
+
     [[nodiscard]] bool setNativeWindowAlwaysOnTop(uint64_t Token, bool AlwaysOnTop) override {
         (void)Token; (void)AlwaysOnTop;
         return true;

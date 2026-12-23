@@ -17,6 +17,9 @@
 #if defined(SDL_PLATFORM_MACOS)
 #    include <SDL3/SDL_metal.h>
 #endif
+#if defined(SDL_PLATFORM_WINDOWS)
+#    include <windows.h>   // 窗口按钮开关(GWL_STYLE / GetSystemMenu / SC_CLOSE)
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -80,6 +83,15 @@ public:
         Capabilities.FontMatching      = FontCaps.Matching;
         Capabilities.FontFallbackChain = FontCaps.FallbackChain;
         Capabilities.VariableFonts     = FontCaps.VariableFonts;
+        // 窗口能力: 透明窗口/原生模态为 SDL3 通用能力; 最小化/最大化/关闭
+        // 按钮的原生开关当前仅 Windows 路径实现(GWL_STYLE/SC_CLOSE).
+        Capabilities.TransparentWindow = true;
+        Capabilities.WindowModal       = true;
+        Capabilities.WindowHitTestRegions = true;   // SDL_SetWindowHitTest
+        Capabilities.WindowShaped      = true;      // SDL_SetWindowShape(需透明窗口)
+#if defined(SDL_PLATFORM_WINDOWS)
+        Capabilities.WindowButtonControl = true;
+#endif
     }
 
     ~SDL3Backend() override = default;
@@ -160,8 +172,27 @@ public:
         if (Desc.Resizable) {
             Flags |= SDL_WINDOW_RESIZABLE;
         }
-        if (Desc.Borderless) {
+        if (Desc.Borderless || !Desc.Decorated) {
             Flags |= SDL_WINDOW_BORDERLESS;
+        }
+        if (Desc.Transparent) {
+            Flags |= SDL_WINDOW_TRANSPARENT;   // 仅创建期可设
+        }
+        if (!Desc.Focusable) {
+            Flags |= SDL_WINDOW_NOT_FOCUSABLE;
+        }
+        if (Desc.Modal) {
+            Flags |= SDL_WINDOW_MODAL;
+        }
+        switch (Desc.WindowType) {
+            case EWindowType::Popup:
+                Flags |= SDL_WINDOW_POPUP_MENU;   // 原生弹层(不抢焦点)
+                break;
+            case EWindowType::Tooltip:
+                Flags |= SDL_WINDOW_TOOLTIP;      // 工具提示(不接收焦点)
+                break;
+            default:
+                break;
         }
         if (Desc.AlwaysOnTop) {
             Flags |= SDL_WINDOW_ALWAYS_ON_TOP;
@@ -221,6 +252,13 @@ public:
             SDL_SetWindowMaximumSize(Window,
                 static_cast<int>(Desc.MaxWidth), static_cast<int>(Desc.MaxHeight));
         }
+        // 创建期数据型属性(创建后应用).
+        if (Desc.Opacity != 1.0f) {
+            SDL_SetWindowOpacity(Window, Desc.Opacity);
+        }
+        if (Desc.MinAspect > 0.0f || Desc.MaxAspect > 0.0f) {
+            SDL_SetWindowAspectRatio(Window, Desc.MinAspect, Desc.MaxAspect);
+        }
         return true;
     }
 
@@ -239,6 +277,7 @@ public:
 #endif
         SDL_DestroyWindow(Found->second);
         TokenToWindow.erase(Found);
+        HitTestAreas.erase(Token);
         // WindowIdToToken 中的残留条目随窗口销毁自然失效, 惰性清理
         for (auto It = WindowIdToToken.begin(); It != WindowIdToToken.end();) {
             if (It->second == Token) {
@@ -289,6 +328,191 @@ public:
             return false;
         }
         return SDL_SetWindowResizable(Window, Resizable);
+    }
+
+    [[nodiscard]] bool setNativeWindowMinimizable(uint64_t Token, bool Minimizable) override {
+        return setNativeWindowButtonStyle(Token, Minimizable, EWindowButton::Minimize);
+    }
+
+    [[nodiscard]] bool setNativeWindowMaximizable(uint64_t Token, bool Maximizable) override {
+        return setNativeWindowButtonStyle(Token, Maximizable, EWindowButton::Maximize);
+    }
+
+    [[nodiscard]] bool setNativeWindowClosable(uint64_t Token, bool Closable) override {
+        return setNativeWindowButtonStyle(Token, Closable, EWindowButton::Close);
+    }
+
+    [[nodiscard]] bool setNativeWindowDecorated(uint64_t Token, bool Decorated) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        return SDL_SetWindowBordered(Window, Decorated);
+    }
+
+    [[nodiscard]] bool setNativeWindowTransparent(uint64_t Token, bool Transparent) override {
+        (void)Token; (void)Transparent;
+        // SDL3: SDL_WINDOW_TRANSPARENT 仅创建期标志, 运行时不支持切换;
+        // 透明窗口请在 WindowDescriptor.Transparent 创建期声明.
+        setBackendError("SDL3: 透明窗口仅创建期可设置(SDL_WINDOW_TRANSPARENT)");
+        return false;
+    }
+
+    [[nodiscard]] bool setNativeWindowFocusable(uint64_t Token, bool Focusable) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        return SDL_SetWindowFocusable(Window, Focusable);
+    }
+
+    [[nodiscard]] bool setNativeWindowModal(uint64_t Token, bool Modal) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        return SDL_SetWindowModal(Window, Modal);
+    }
+
+    // ---- 数据型窗口属性 ----
+
+    [[nodiscard]] bool setNativeWindowOpacity(uint64_t Token, float Opacity) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        return SDL_SetWindowOpacity(Window, Opacity);
+    }
+
+    [[nodiscard]] bool setNativeWindowAspectRatio(uint64_t Token, float MinAspect,
+                                                  float MaxAspect) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        return SDL_SetWindowAspectRatio(Window, MinAspect, MaxAspect);
+    }
+
+    [[nodiscard]] bool setNativeWindowIcon(uint64_t Token, uint32_t Width, uint32_t Height,
+                                           std::span<uint8_t const> Rgba) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        if (Width == 0 || Height == 0 || Rgba.size() < static_cast<size_t>(Width) * Height * 4) {
+            setBackendError("图标像素数据长度不足");
+            return false;
+        }
+        SDL_Surface *Surface = SDL_CreateSurface(static_cast<int>(Width),
+                                                 static_cast<int>(Height),
+                                                 SDL_PIXELFORMAT_RGBA8888);
+        if (!Surface) {
+            setBackendError(std::string("SDL_CreateSurface 失败: ") + SDL_GetError());
+            return false;
+        }
+        // 按行拷贝(尊重 SDL surface 的 pitch).
+        uint8_t const *Src = Rgba.data();
+        for (int Row = 0; Row < static_cast<int>(Height); ++Row) {
+            std::memcpy(static_cast<uint8_t *>(Surface->pixels) + Row * Surface->pitch,
+                        Src + Row * static_cast<size_t>(Width) * 4,
+                        static_cast<size_t>(Width) * 4);
+        }
+        // SDL_SetWindowIcon 内部拷贝(SDL_ConvertSurface), 调用后即可释放.
+        bool const Ok = SDL_SetWindowIcon(Window, Surface);
+        SDL_DestroySurface(Surface);
+        return Ok;
+    }
+
+    [[nodiscard]] bool setNativeWindowShape(uint64_t Token, uint32_t Width, uint32_t Height,
+                                            std::span<uint8_t const> Alpha) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        if (Width == 0 || Height == 0 || Alpha.size() < static_cast<size_t>(Width) * Height) {
+            setBackendError("形状遮罩数据长度不足");
+            return false;
+        }
+        // 形状由 alpha 通道定义(SDL_SetWindowShape 内部拷贝; 需透明窗口).
+        SDL_Surface *Surface = SDL_CreateSurface(static_cast<int>(Width),
+                                                 static_cast<int>(Height),
+                                                 SDL_PIXELFORMAT_ARGB8888);
+        if (!Surface) {
+            setBackendError(std::string("SDL_CreateSurface 失败: ") + SDL_GetError());
+            return false;
+        }
+        for (uint32_t Y = 0; Y < Height; ++Y) {
+            uint8_t *Row = static_cast<uint8_t *>(Surface->pixels) + Y * Surface->pitch;
+            for (uint32_t X = 0; X < Width; ++X) {
+                uint32_t const A = Alpha[static_cast<size_t>(Y) * Width + X];
+                Row[X * 4 + 0] = 0xFF;   // B(内容与形状无关, 仅 alpha 生效)
+                Row[X * 4 + 1] = 0xFF;   // G
+                Row[X * 4 + 2] = 0xFF;   // R
+                Row[X * 4 + 3] = static_cast<uint8_t>(A);
+            }
+        }
+        bool const Ok = SDL_SetWindowShape(Window, Surface);
+        SDL_DestroySurface(Surface);
+        return Ok;
+    }
+
+    [[nodiscard]] bool setNativeWindowTaskbarProgress(uint64_t Token, float Progress) override {
+        (void)Token; (void)Progress;
+        // 无 SDL 原语: Win32 ITaskbarList3 / macOS dock progress 为平台代码.
+        setBackendError("SDL3: 任务栏进度无通用原语(平台代码待补)");
+        return false;
+    }
+
+    // ---- 输入抓取/光标限制 ----
+
+    [[nodiscard]] bool setNativeWindowMouseGrab(uint64_t Token, bool MouseGrab) override {
+        SDL_Window *Window = findWindow(Token);
+        return Window && SDL_SetWindowMouseGrab(Window, MouseGrab);
+    }
+
+    [[nodiscard]] bool setNativeWindowKeyboardGrab(uint64_t Token, bool KeyboardGrab) override {
+        SDL_Window *Window = findWindow(Token);
+        return Window && SDL_SetWindowKeyboardGrab(Window, KeyboardGrab);
+    }
+
+    [[nodiscard]] bool setNativeWindowRelativeMouseMode(uint64_t Token, bool Enabled) override {
+        SDL_Window *Window = findWindow(Token);
+        return Window && SDL_SetWindowRelativeMouseMode(Window, Enabled);
+    }
+
+    [[nodiscard]] bool setNativeWindowMouseRect(uint64_t Token, Rectangle Rect) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        if (Rect.Width == 0 || Rect.Height == 0) {
+            return SDL_SetWindowMouseRect(Window, nullptr);   // 解除限制
+        }
+        SDL_Rect const SdlRect = toSdlRect(Rect);
+        return SDL_SetWindowMouseRect(Window, &SdlRect);
+    }
+
+    // ---- 外观/命中测试 ----
+
+    [[nodiscard]] bool setNativeWindowDarkTitlebar(uint64_t Token, bool DarkTitlebar) override {
+        (void)Token; (void)DarkTitlebar;
+        // 无 SDL 原语: Win32 DWMWA_USE_IMMERSIVE_DARK_MODE / Cocoa NSAppearance.
+        setBackendError("SDL3: 深色标题栏无通用原语(平台代码待补)");
+        return false;
+    }
+
+    [[nodiscard]] bool setNativeWindowHitTest(uint64_t Token,
+                                              WindowHitTestArea const& Area) override {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+        HitTestAreas[Token] = Area;
+        // 空区域 = 整个窗口 Normal: 卸载回调恢复系统默认.
+        if (Area.DragAreas.empty() && Area.ResizeBorder == 0) {
+            return SDL_SetWindowHitTest(Window, nullptr, nullptr);
+        }
+        return SDL_SetWindowHitTest(Window, &SDL3Backend::HitTestCallback, this);
     }
 
     [[nodiscard]] bool setNativeWindowAlwaysOnTop(uint64_t Token, bool AlwaysOnTop) override {
@@ -1003,6 +1227,112 @@ private:
 
     // ============================ 查询辅助 =================================
 
+    /// @brief EWindowHitZone → SDL_HitTestResult.
+    [[nodiscard]] static SDL_HitTestResult toSdlHitZone(EWindowHitZone Zone) noexcept {
+        switch (Zone) {
+            case EWindowHitZone::Draggable:        return SDL_HITTEST_DRAGGABLE;
+            case EWindowHitZone::ResizeTopLeft:    return SDL_HITTEST_RESIZE_TOPLEFT;
+            case EWindowHitZone::ResizeTop:        return SDL_HITTEST_RESIZE_TOP;
+            case EWindowHitZone::ResizeTopRight:   return SDL_HITTEST_RESIZE_TOPRIGHT;
+            case EWindowHitZone::ResizeRight:      return SDL_HITTEST_RESIZE_RIGHT;
+            case EWindowHitZone::ResizeBottomRight:return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+            case EWindowHitZone::ResizeBottom:     return SDL_HITTEST_RESIZE_BOTTOM;
+            case EWindowHitZone::ResizeBottomLeft: return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+            case EWindowHitZone::ResizeLeft:       return SDL_HITTEST_RESIZE_LEFT;
+            case EWindowHitZone::Normal:
+            default:
+                return SDL_HITTEST_NORMAL;
+        }
+    }
+
+    /// @brief 原生 hit-test 回调(callback_data = SDL3Backend 实例):
+    ///        按窗口已注册的命中测试区域返回区域类别.
+    static SDL_HitTestResult SDLCALL HitTestCallback(SDL_Window *Win,
+                                                     SDL_Point const *Point,
+                                                     void *Data) noexcept {
+        auto *Self = static_cast<SDL3Backend *>(Data);
+        if (!Self || !Win || !Point) {
+            return SDL_HITTEST_NORMAL;
+        }
+        auto const IdIt = Self->WindowIdToToken.find(SDL_GetWindowID(Win));
+        if (IdIt == Self->WindowIdToToken.end()) {
+            return SDL_HITTEST_NORMAL;
+        }
+        auto const AreaIt = Self->HitTestAreas.find(IdIt->second);
+        if (AreaIt == Self->HitTestAreas.end()) {
+            return SDL_HITTEST_NORMAL;
+        }
+        WindowHitTestArea const& Area = AreaIt->second;
+        for (Rectangle const& DragArea : Area.DragAreas) {
+            if (DragArea.contains(Point->x, Point->y)) {
+                return SDL_HITTEST_DRAGGABLE;
+            }
+        }
+        if (Area.ResizeBorder > 0) {
+            int W = 0, H = 0;
+            SDL_GetWindowSize(Win, &W, &H);
+            int64_t const B = Area.ResizeBorder;
+            bool const L = Point->x < B, R = Point->x >= static_cast<int64_t>(W) - B;
+            bool const T = Point->y < B, Btm = Point->y >= static_cast<int64_t>(H) - B;
+            if (L && T)     return SDL_HITTEST_RESIZE_TOPLEFT;
+            if (R && T)     return SDL_HITTEST_RESIZE_TOPRIGHT;
+            if (L && Btm)   return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+            if (R && Btm)   return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+            if (T)          return SDL_HITTEST_RESIZE_TOP;
+            if (Btm)        return SDL_HITTEST_RESIZE_BOTTOM;
+            if (L)          return SDL_HITTEST_RESIZE_LEFT;
+            if (R)          return SDL_HITTEST_RESIZE_RIGHT;
+        }
+        return SDL_HITTEST_NORMAL;
+    }
+
+    /// @brief 最小化/最大化/关闭按钮的原生开关(视觉; 行为策略在前端).
+    /// @note SDL3 无此原语: Windows 走 GWL_STYLE/SC_CLOSE, 其余平台
+    ///       返回 false(前端策略仍生效, 见 WindowManagerImpl).
+    enum class EWindowButton : uint8_t { Minimize, Maximize, Close };
+
+    [[nodiscard]] bool setNativeWindowButtonStyle(uint64_t Token, bool Enabled,
+                                                  EWindowButton Button) noexcept {
+        SDL_Window *Window = findWindow(Token);
+        if (!Window) {
+            return false;
+        }
+#if defined(SDL_PLATFORM_WINDOWS)
+        HWND const Hwnd = static_cast<HWND>(SDL_GetPointerProperty(
+            SDL_GetWindowProperties(Window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+        if (!Hwnd) {
+            setBackendError("窗口原生句柄(HWND)不可用");
+            return false;
+        }
+        if (Button == EWindowButton::Close) {
+            HMENU const SystemMenu = GetSystemMenu(Hwnd, FALSE);
+            if (!SystemMenu) {
+                setBackendError("GetSystemMenu 失败");
+                return false;
+            }
+            EnableMenuItem(SystemMenu, SC_CLOSE,
+                           MF_BYCOMMAND | (Enabled ? MF_ENABLED : MF_GRAYED));
+            return true;
+        }
+        LONG_PTR const Bit = (Button == EWindowButton::Minimize) ? WS_MINIMIZEBOX
+                                                                 : WS_MAXIMIZEBOX;
+        LONG_PTR Style = GetWindowLongPtrW(Hwnd, GWL_STYLE);
+        Style = Enabled ? (Style | Bit) : (Style & ~Bit);
+        SetWindowLongPtrW(Hwnd, GWL_STYLE, Style);
+        // 样式变化后重刷非客户区(SWP_FRAMECHANGED).
+        SetWindowPos(Hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_FRAMECHANGED);
+        return true;
+#else
+        // macOS(NSWindow styleMask)/X11(_MOTIF_WM_HINTS)需平台原生代码;
+        // 前端策略(minimizable=false 拒绝最小化等)在所有平台生效.
+        setBackendError("当前平台不支持原生按钮开关(策略已在前端生效)");
+        (void)Button;
+        return false;
+#endif
+    }
+
     [[nodiscard]] SDL_Window *findWindow(uint64_t Token) const noexcept {
         auto const Found = TokenToWindow.find(Token);
         return Found == TokenToWindow.end() ? nullptr : Found->second;
@@ -1050,6 +1380,7 @@ private:
 
     std::unordered_map<uint64_t, SDL_Window *>   TokenToWindow;    // 后端 token → SDL_Window
     std::unordered_map<SDL_WindowID, uint64_t>   WindowIdToToken;  // SDL_WindowID → 后端 token
+    std::unordered_map<uint64_t, WindowHitTestArea> HitTestAreas;  // 后端 token → 命中测试区域
     std::map<ECursorShape, SDL_Cursor *>         CursorCache;      // 形状 → 系统光标(缓存)
 #if defined(SDL_PLATFORM_MACOS)
     std::unordered_map<uint64_t, SDL_MetalView>  MetalViews;       // 后端 token → Metal 视图

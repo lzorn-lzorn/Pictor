@@ -199,12 +199,8 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
 
 [[nodiscard]] inline vk::ShaderStageFlags toVkShaderStages(EShaderStage Stages) noexcept {
     vk::ShaderStageFlags Out{};
-    for (uint32_t Bit = 0; Bit < 14; ++Bit) {
-        const auto Stage = static_cast<EShaderStage_t>(1u << Bit);
-        if (Stages.has(Stage)) {
-            Out |= toVkShaderStage(Stage);
-        }
-    }
+    // forEachSet: 迭代次数等于置位数(tzcnt + blsr), 而非固定扫描 14 位.
+    Stages.forEachSet([&Out](EShaderStage_t Stage) { Out |= toVkShaderStage(Stage); });
     return Out;
 }
 
@@ -230,20 +226,20 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
 
 [[nodiscard]] inline vk::PipelineStageFlags toVkPipelineStages(EShaderStage Stages) noexcept {
     vk::PipelineStageFlags Out{};
-    if (Stages.has(EShaderStage_t::Vertex))         Out |= vk::PipelineStageFlagBits::eVertexShader;
-    if (Stages.has(EShaderStage_t::Pixel))          Out |= vk::PipelineStageFlagBits::eFragmentShader;
-    if (Stages.has(EShaderStage_t::Geometry))       Out |= vk::PipelineStageFlagBits::eGeometryShader;
-    if (Stages.has(EShaderStage_t::TessControl))    Out |= vk::PipelineStageFlagBits::eTessellationControlShader;
-    if (Stages.has(EShaderStage_t::TessEvaluation)) Out |= vk::PipelineStageFlagBits::eTessellationEvaluationShader;
-    if (Stages.has(EShaderStage_t::Compute))        Out |= vk::PipelineStageFlagBits::eComputeShader;
-    if (Stages.has(EShaderStage_t::Mesh))           Out |= vk::PipelineStageFlagBits::eMeshShaderEXT;
-    if (Stages.has(EShaderStage_t::Task))           Out |= vk::PipelineStageFlagBits::eTaskShaderEXT;
-    if (Stages.has(EShaderStage_t::RayGeneration))  Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
-    if (Stages.has(EShaderStage_t::AnyHit))         Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
-    if (Stages.has(EShaderStage_t::ClosestHit))     Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
-    if (Stages.has(EShaderStage_t::Miss))           Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
-    if (Stages.has(EShaderStage_t::Intersection))   Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
-    if (Stages.has(EShaderStage_t::Callable))       Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
+    if (Stages.hasAny(EShaderStage_t::Vertex))         Out |= vk::PipelineStageFlagBits::eVertexShader;
+    if (Stages.hasAny(EShaderStage_t::Pixel))          Out |= vk::PipelineStageFlagBits::eFragmentShader;
+    if (Stages.hasAny(EShaderStage_t::Geometry))       Out |= vk::PipelineStageFlagBits::eGeometryShader;
+    if (Stages.hasAny(EShaderStage_t::TessControl))    Out |= vk::PipelineStageFlagBits::eTessellationControlShader;
+    if (Stages.hasAny(EShaderStage_t::TessEvaluation)) Out |= vk::PipelineStageFlagBits::eTessellationEvaluationShader;
+    if (Stages.hasAny(EShaderStage_t::Compute))        Out |= vk::PipelineStageFlagBits::eComputeShader;
+    if (Stages.hasAny(EShaderStage_t::Mesh))           Out |= vk::PipelineStageFlagBits::eMeshShaderEXT;
+    if (Stages.hasAny(EShaderStage_t::Task))           Out |= vk::PipelineStageFlagBits::eTaskShaderEXT;
+    if (Stages.hasAny(EShaderStage_t::RayGeneration))  Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
+    if (Stages.hasAny(EShaderStage_t::AnyHit))         Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
+    if (Stages.hasAny(EShaderStage_t::ClosestHit))     Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
+    if (Stages.hasAny(EShaderStage_t::Miss))           Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
+    if (Stages.hasAny(EShaderStage_t::Intersection))   Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
+    if (Stages.hasAny(EShaderStage_t::Callable))       Out |= vk::PipelineStageFlagBits::eRayTracingShaderKHR;
     return Out;
 }
 
@@ -252,28 +248,28 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
 // ---------------------------------------------------------------------------
 [[nodiscard]] inline vk::BufferUsageFlags toVkBufferUsage(EBufferUsage Usage) noexcept {
     vk::BufferUsageFlags Out{};
-    if (Usage.has(EBufferUsage_t::Vertex))       Out |= vk::BufferUsageFlagBits::eVertexBuffer;
-    if (Usage.has(EBufferUsage_t::Index))        Out |= vk::BufferUsageFlagBits::eIndexBuffer;
-    if (Usage.has(EBufferUsage_t::Uniform))      Out |= vk::BufferUsageFlagBits::eUniformBuffer;
-    if (Usage.has(EBufferUsage_t::Storage))      Out |= vk::BufferUsageFlagBits::eStorageBuffer;
-    if (Usage.has(EBufferUsage_t::Indirect))     Out |= vk::BufferUsageFlagBits::eIndirectBuffer;
-    if (Usage.has(EBufferUsage_t::TransferSrc))  Out |= vk::BufferUsageFlagBits::eTransferSrc;
-    if (Usage.has(EBufferUsage_t::TransferDst))  Out |= vk::BufferUsageFlagBits::eTransferDst;
-    if (Usage.has(EBufferUsage_t::UniformTexel)) Out |= vk::BufferUsageFlagBits::eUniformTexelBuffer;
-    if (Usage.has(EBufferUsage_t::StorageTexel)) Out |= vk::BufferUsageFlagBits::eStorageTexelBuffer;
-    if (Usage.has(EBufferUsage_t::DeviceAddress)) Out |= vk::BufferUsageFlagBits::eShaderDeviceAddress;
+    if (Usage.hasAny(EBufferUsage_t::Vertex))       Out |= vk::BufferUsageFlagBits::eVertexBuffer;
+    if (Usage.hasAny(EBufferUsage_t::Index))        Out |= vk::BufferUsageFlagBits::eIndexBuffer;
+    if (Usage.hasAny(EBufferUsage_t::Uniform))      Out |= vk::BufferUsageFlagBits::eUniformBuffer;
+    if (Usage.hasAny(EBufferUsage_t::Storage))      Out |= vk::BufferUsageFlagBits::eStorageBuffer;
+    if (Usage.hasAny(EBufferUsage_t::Indirect))     Out |= vk::BufferUsageFlagBits::eIndirectBuffer;
+    if (Usage.hasAny(EBufferUsage_t::TransferSrc))  Out |= vk::BufferUsageFlagBits::eTransferSrc;
+    if (Usage.hasAny(EBufferUsage_t::TransferDst))  Out |= vk::BufferUsageFlagBits::eTransferDst;
+    if (Usage.hasAny(EBufferUsage_t::UniformTexel)) Out |= vk::BufferUsageFlagBits::eUniformTexelBuffer;
+    if (Usage.hasAny(EBufferUsage_t::StorageTexel)) Out |= vk::BufferUsageFlagBits::eStorageTexelBuffer;
+    if (Usage.hasAny(EBufferUsage_t::DeviceAddress)) Out |= vk::BufferUsageFlagBits::eShaderDeviceAddress;
     return Out;
 }
 
 [[nodiscard]] inline vk::ImageUsageFlags toVkImageUsage(EImageUsage Usage) noexcept {
     vk::ImageUsageFlags Out{};
-    if (Usage.has(EImageUsage_t::Sampled))         Out |= vk::ImageUsageFlagBits::eSampled;
-    if (Usage.has(EImageUsage_t::Storage))         Out |= vk::ImageUsageFlagBits::eStorage;
-    if (Usage.has(EImageUsage_t::Target))          Out |= vk::ImageUsageFlagBits::eColorAttachment;
-    if (Usage.has(EImageUsage_t::DepthStencil))    Out |= vk::ImageUsageFlagBits::eDepthStencilAttachment;
-    if (Usage.has(EImageUsage_t::TransferSrc))     Out |= vk::ImageUsageFlagBits::eTransferSrc;
-    if (Usage.has(EImageUsage_t::TransferDst))     Out |= vk::ImageUsageFlagBits::eTransferDst;
-    if (Usage.has(EImageUsage_t::InputAttachment)) Out |= vk::ImageUsageFlagBits::eInputAttachment;
+    if (Usage.hasAny(EImageUsage_t::Sampled))         Out |= vk::ImageUsageFlagBits::eSampled;
+    if (Usage.hasAny(EImageUsage_t::Storage))         Out |= vk::ImageUsageFlagBits::eStorage;
+    if (Usage.hasAny(EImageUsage_t::Target))          Out |= vk::ImageUsageFlagBits::eColorAttachment;
+    if (Usage.hasAny(EImageUsage_t::DepthStencil))    Out |= vk::ImageUsageFlagBits::eDepthStencilAttachment;
+    if (Usage.hasAny(EImageUsage_t::TransferSrc))     Out |= vk::ImageUsageFlagBits::eTransferSrc;
+    if (Usage.hasAny(EImageUsage_t::TransferDst))     Out |= vk::ImageUsageFlagBits::eTransferDst;
+    if (Usage.hasAny(EImageUsage_t::InputAttachment)) Out |= vk::ImageUsageFlagBits::eInputAttachment;
     return Out;
 }
 
@@ -479,10 +475,10 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
 
 [[nodiscard]] inline vk::ColorComponentFlags toVkColorWriteMask(EColorWriteMask Mask) noexcept {
     vk::ColorComponentFlags Out{};
-    if (Mask.has(EColorWriteMask_t::R)) Out |= vk::ColorComponentFlagBits::eR;
-    if (Mask.has(EColorWriteMask_t::G)) Out |= vk::ColorComponentFlagBits::eG;
-    if (Mask.has(EColorWriteMask_t::B)) Out |= vk::ColorComponentFlagBits::eB;
-    if (Mask.has(EColorWriteMask_t::A)) Out |= vk::ColorComponentFlagBits::eA;
+    if (Mask.hasAny(EColorWriteMask_t::R)) Out |= vk::ColorComponentFlagBits::eR;
+    if (Mask.hasAny(EColorWriteMask_t::G)) Out |= vk::ColorComponentFlagBits::eG;
+    if (Mask.hasAny(EColorWriteMask_t::B)) Out |= vk::ColorComponentFlagBits::eB;
+    if (Mask.hasAny(EColorWriteMask_t::A)) Out |= vk::ColorComponentFlagBits::eA;
     return Out;
 }
 
@@ -548,17 +544,17 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
 
 [[nodiscard]] inline vk::QueryPipelineStatisticFlags toVkPipelineStatistics(EPipelineStatistics Stats) noexcept {
     vk::QueryPipelineStatisticFlags Out{};
-    if (Stats.has(EPipelineStatistic_t::InputAssemblyVertices))     Out |= vk::QueryPipelineStatisticFlagBits::eInputAssemblyVertices;
-    if (Stats.has(EPipelineStatistic_t::InputAssemblyPrimitives))   Out |= vk::QueryPipelineStatisticFlagBits::eInputAssemblyPrimitives;
-    if (Stats.has(EPipelineStatistic_t::VertexShaderInvocations))   Out |= vk::QueryPipelineStatisticFlagBits::eVertexShaderInvocations;
-    if (Stats.has(EPipelineStatistic_t::GeometryShaderInvocations)) Out |= vk::QueryPipelineStatisticFlagBits::eGeometryShaderInvocations;
-    if (Stats.has(EPipelineStatistic_t::GeometryShaderPrimitives))  Out |= vk::QueryPipelineStatisticFlagBits::eGeometryShaderPrimitives;
-    if (Stats.has(EPipelineStatistic_t::ClippingInvocations))       Out |= vk::QueryPipelineStatisticFlagBits::eClippingInvocations;
-    if (Stats.has(EPipelineStatistic_t::ClippingPrimitives))        Out |= vk::QueryPipelineStatisticFlagBits::eClippingPrimitives;
-    if (Stats.has(EPipelineStatistic_t::PixelShaderInvocations))    Out |= vk::QueryPipelineStatisticFlagBits::eFragmentShaderInvocations;
-    if (Stats.has(EPipelineStatistic_t::TessControlShaderPatches))  Out |= vk::QueryPipelineStatisticFlagBits::eTessellationControlShaderPatches;
-    if (Stats.has(EPipelineStatistic_t::TessEvalShaderInvocations)) Out |= vk::QueryPipelineStatisticFlagBits::eTessellationEvaluationShaderInvocations;
-    if (Stats.has(EPipelineStatistic_t::ComputeShaderInvocations))  Out |= vk::QueryPipelineStatisticFlagBits::eComputeShaderInvocations;
+    if (Stats.hasAny(EPipelineStatistic_t::InputAssemblyVertices))     Out |= vk::QueryPipelineStatisticFlagBits::eInputAssemblyVertices;
+    if (Stats.hasAny(EPipelineStatistic_t::InputAssemblyPrimitives))   Out |= vk::QueryPipelineStatisticFlagBits::eInputAssemblyPrimitives;
+    if (Stats.hasAny(EPipelineStatistic_t::VertexShaderInvocations))   Out |= vk::QueryPipelineStatisticFlagBits::eVertexShaderInvocations;
+    if (Stats.hasAny(EPipelineStatistic_t::GeometryShaderInvocations)) Out |= vk::QueryPipelineStatisticFlagBits::eGeometryShaderInvocations;
+    if (Stats.hasAny(EPipelineStatistic_t::GeometryShaderPrimitives))  Out |= vk::QueryPipelineStatisticFlagBits::eGeometryShaderPrimitives;
+    if (Stats.hasAny(EPipelineStatistic_t::ClippingInvocations))       Out |= vk::QueryPipelineStatisticFlagBits::eClippingInvocations;
+    if (Stats.hasAny(EPipelineStatistic_t::ClippingPrimitives))        Out |= vk::QueryPipelineStatisticFlagBits::eClippingPrimitives;
+    if (Stats.hasAny(EPipelineStatistic_t::PixelShaderInvocations))    Out |= vk::QueryPipelineStatisticFlagBits::eFragmentShaderInvocations;
+    if (Stats.hasAny(EPipelineStatistic_t::TessControlShaderPatches))  Out |= vk::QueryPipelineStatisticFlagBits::eTessellationControlShaderPatches;
+    if (Stats.hasAny(EPipelineStatistic_t::TessEvalShaderInvocations)) Out |= vk::QueryPipelineStatisticFlagBits::eTessellationEvaluationShaderInvocations;
+    if (Stats.hasAny(EPipelineStatistic_t::ComputeShaderInvocations))  Out |= vk::QueryPipelineStatisticFlagBits::eComputeShaderInvocations;
     return Out;
 }
 

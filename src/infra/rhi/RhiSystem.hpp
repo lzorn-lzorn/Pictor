@@ -69,7 +69,8 @@ public:
     RhiThread(const RhiThread &) = delete;
     RhiThread &operator=(const RhiThread &) = delete;
 
-    bool start(std::shared_ptr<RQueue> Queue, std::shared_ptr<RSwapchain> Swapchain, uint32_t SlotCount);
+    bool start(std::shared_ptr<RDevice> Device, std::shared_ptr<RQueue> Queue,
+               std::shared_ptr<RSwapchain> Swapchain, uint32_t SlotCount);
     void stop() noexcept;
     void submitFrame(FrameSubmit &&Submit);
     // 取回一个已完成任务(提交+呈现均已入队); 无则返回 false
@@ -92,6 +93,10 @@ public:
 private:
     void run() noexcept;
 
+    // 设备引用(评审 2026-12-23: Resize 任务的 waitIdle 归一化到本线程 ——
+    // 渲染线程直调 Device->waitIdle 与在途提交并发使用队列, 触发校验层
+    // vkDeviceWaitIdle / vkQueueSubmit2 THREADING ERROR).
+    std::shared_ptr<RDevice> Device;
     std::shared_ptr<RQueue> Queue;
     std::shared_ptr<RSwapchain> Swapchain;   // 呈现目标(线程持有引用)
     std::thread Worker;

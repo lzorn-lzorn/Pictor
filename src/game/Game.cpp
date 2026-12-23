@@ -15,6 +15,7 @@
 #include <caelum/UIWindowLoader.hpp>
 #include <caelum/widgets/Button.hpp>
 #include <caelum/widgets/ImageWidget.hpp>
+#include <caelum/widgets/TextWidget.hpp>
 
 #include <engine/module/UISubsystem.hpp>
 
@@ -176,11 +177,23 @@ void Game::loadUI() {
         return true;
     });
 
+    // FPS 标签(界面左下角; tick 的每秒采样窗口刷新).
+    if (caelum::ui::Widget* W = Tree->findById(caelum::intern("fpsLabel"))) {
+        FpsLabel = dynamic_cast<caelum::ui::TextWidget*>(W);
+    }
+
     UIReady = true;
     LOG_INFO(LogGame, "test_ui1.json 控件树已挂接(根子节点数: {})", Tree->getChildCount());
 }
 
 void Game::shutdownUI() noexcept {
+    // 评审 2026-12-23 退出 SIGSEGV: 本模块注册的处理器 lambda 位于 libGame.so,
+    // 模块卸载(ModuleManager 析构)后 UIHandlerRegistry 单例在进程退出时析构
+    // std::function → 调用已卸载代码 → EXC_BAD_ACCESS. 关闭前必须注销.
+    auto& Handlers = caelum::ui::UIHandlerRegistry::instance();
+    Handlers.unregisterWidgetHandler("OnOpenDirectory");
+    Handlers.unregisterWidgetHandler("OnOpenFile");
+    Handlers.unregisterWidgetHandler("OnRecent");
     UIReady = false;
     UITree.reset();
     UIRootPtr = nullptr;
@@ -248,6 +261,14 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
             TickFps = static_cast<double>(TickCounter) / FpsElapsed;
             TickCounter = 0;
             FpsWindowStart = FpsNow;
+            // 界面显示: 每秒刷新一次 fpsLabel(文本不变不重设, 避免逐帧失效重排).
+            if (FpsLabel) {
+                std::string const Label =
+                    "FPS " + std::to_string(static_cast<int>(std::lround(RenderFps)));
+                if (FpsLabel->text() != Label) {
+                    FpsLabel->setText(Label);
+                }
+            }
             if (FpsLogCount < 10) {
                 ++FpsLogCount;
                 double GpuMs = 0.0;

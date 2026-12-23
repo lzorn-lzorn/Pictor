@@ -8,6 +8,7 @@
 #include <infra/platform/font/FontTypes.hpp>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -113,7 +114,53 @@ public:
     [[nodiscard]] virtual bool setNativeWindowMinimumSize(uint64_t Token, uint32_t Width, uint32_t Height) = 0;
     [[nodiscard]] virtual bool setNativeWindowMaximumSize(uint64_t Token, uint32_t Width, uint32_t Height) = 0;
     [[nodiscard]] virtual bool setNativeWindowResizable(uint64_t Token, bool Resizable) = 0;
+    /// @brief 最小化按钮开关(视觉); 无该能力的平台返回 false(前端策略仍生效).
+    [[nodiscard]] virtual bool setNativeWindowMinimizable(uint64_t Token, bool Minimizable) = 0;
+    /// @brief 最大化按钮开关(视觉); 无该能力的平台返回 false(前端策略仍生效).
+    [[nodiscard]] virtual bool setNativeWindowMaximizable(uint64_t Token, bool Maximizable) = 0;
+    /// @brief 关闭按钮/菜单项开关(视觉); 无该能力的平台返回 false(前端策略仍生效).
+    [[nodiscard]] virtual bool setNativeWindowClosable(uint64_t Token, bool Closable) = 0;
+    /// @brief 系统边框开关(运行时可切换).
+    [[nodiscard]] virtual bool setNativeWindowDecorated(uint64_t Token, bool Decorated) = 0;
+    /// @brief 透明窗口开关(多数平台仅创建期可设; 已创建窗口返回 false).
+    [[nodiscard]] virtual bool setNativeWindowTransparent(uint64_t Token, bool Transparent) = 0;
+    /// @brief 是否可获得焦点.
+    [[nodiscard]] virtual bool setNativeWindowFocusable(uint64_t Token, bool Focusable) = 0;
+    /// @brief 原生模态开关(阻塞其他窗口输入).
+    [[nodiscard]] virtual bool setNativeWindowModal(uint64_t Token, bool Modal) = 0;
     [[nodiscard]] virtual bool setNativeWindowAlwaysOnTop(uint64_t Token, bool AlwaysOnTop) = 0;
+
+    // ---- 数据型窗口属性 ----
+
+    /// @brief 窗口不透明度(0..1).
+    [[nodiscard]] virtual bool setNativeWindowOpacity(uint64_t Token, float Opacity) = 0;
+    /// @brief 宽高比约束(min/max; 0 = 不限).
+    [[nodiscard]] virtual bool setNativeWindowAspectRatio(uint64_t Token, float MinAspect,
+                                                          float MaxAspect) = 0;
+    /// @brief 窗口图标(RGBA8 像素; 后端拷贝后调用方可释放).
+    [[nodiscard]] virtual bool setNativeWindowIcon(uint64_t Token, uint32_t Width, uint32_t Height,
+                                                   std::span<uint8_t const> Rgba) = 0;
+    /// @brief 不规则形状窗口(alpha 遮罩; 要求透明窗口).
+    [[nodiscard]] virtual bool setNativeWindowShape(uint64_t Token, uint32_t Width, uint32_t Height,
+                                                    std::span<uint8_t const> Alpha) = 0;
+    /// @brief 任务栏进度(0..1; <0 清除); 无能力平台返回 false.
+    [[nodiscard]] virtual bool setNativeWindowTaskbarProgress(uint64_t Token, float Progress) = 0;
+
+    // ---- 输入抓取/光标限制 ----
+
+    [[nodiscard]] virtual bool setNativeWindowMouseGrab(uint64_t Token, bool MouseGrab) = 0;
+    [[nodiscard]] virtual bool setNativeWindowKeyboardGrab(uint64_t Token, bool KeyboardGrab) = 0;
+    [[nodiscard]] virtual bool setNativeWindowRelativeMouseMode(uint64_t Token, bool Enabled) = 0;
+    /// @brief 光标限制矩形(窗口本地坐标); W/H == 0 解除.
+    [[nodiscard]] virtual bool setNativeWindowMouseRect(uint64_t Token, Rectangle Rect) = 0;
+
+    // ---- 外观/命中测试 ----
+
+    /// @brief 深色标题栏; 无能力平台返回 false(前端属性仍生效).
+    [[nodiscard]] virtual bool setNativeWindowDarkTitlebar(uint64_t Token, bool DarkTitlebar) = 0;
+    /// @brief 命中测试区域(drag/resize 边框带; 空区域 = 整个窗口 Normal).
+    [[nodiscard]] virtual bool setNativeWindowHitTest(uint64_t Token,
+                                                      WindowHitTestArea const& Area) = 0;
     [[nodiscard]] virtual bool setNativeWindowFullscreen(uint64_t Token, EFullscreenMode Mode, uint64_t MonitorToken) = 0;
     [[nodiscard]] virtual bool showNativeWindow(uint64_t Token) = 0;
     [[nodiscard]] virtual bool hideNativeWindow(uint64_t Token) = 0;

@@ -268,6 +268,14 @@ struct SceneRenderGraph::Impl
     std::shared_ptr<rhi::RImage>      ShadowWhiteImage;
     std::shared_ptr<rhi::RImageView>  ShadowWhiteView;
     std::shared_ptr<rhi::RSampler>    ShadowCompareSampler;   // LessEqual + ClampToBorder(白)
+    // 白图上传改为帧内录制(评审 2026-12-23): 旧直提提交(独立命令列表 +
+    // Queue->submit + Fence->wait)与 RhiThread 的帧提交并发使用同一 VkQueue
+    // (getQueue 返回的 VulkanQueue 包装实例各自持锁, 锁不互斥) → 校验层
+    // vkQueueSubmit2 THREADING ERROR. 现在 ensureShadowWhite 只备资源并置
+    // WhiteUploadPending, WhiteUploadPass 在首帧命令流中录制 barrier+copy,
+    // 随 RhiThread 帧提交统一执行.
+    std::shared_ptr<rhi::RBuffer>     ShadowWhiteStaging;     // 2 字节 0xFFFF(持久映射)
+    bool                              WhiteUploadPending{false};
 
     // ---- Bloom 绑定组缓存(执行期视图每帧新建 → build 每帧清零, 无跨帧增长;
     //      键 = 两个视图指针; 绑定组持视图引用, 指针不可能被回收复用) ----
@@ -294,6 +302,14 @@ struct SceneRenderGraph::Impl
     // ========================================================================
     // Pass 注册表条目(嵌套于 Impl: 可访问私有类型; 执行回调只捕获 Impl 指针)
     // ========================================================================
+
+    struct WhiteUploadPass final : IScenePass
+    {
+        explicit WhiteUploadPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "WhiteUploadPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareWhiteUpload(D); }
+        Impl* Owner{nullptr};
+    };
 
     struct ShadowPass final : IScenePass
     {
@@ -378,6 +394,7 @@ struct SceneRenderGraph::Impl
     void registerPasses()
     {
         Passes.clear();
+        Passes.push_back(std::make_unique<WhiteUploadPass>(this));
         Passes.push_back(std::make_unique<ShadowPass>(this));
         Passes.push_back(std::make_unique<CullClearPass>(this));
         Passes.push_back(std::make_unique<CullPass>(this));
@@ -1468,74 +1485,81 @@ struct SceneRenderGraph::Impl
                 return false;
             }
         }
-        // 上传 1.0(D16 UNorm = 0xFFFF)。独立命令列表 + 提交等待(一次性冷路径;
-        // 渲染通道外执行, 与 UIRenderer 白图同约定)。
-        rhi::BufferDescriptor StagingDesc;
-        StagingDesc.Size = 2;
-        StagingDesc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::TransferSrc);
-        StagingDesc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
-        StagingDesc.PersistentlyMapped = true;
-        StagingDesc.DebugName = "scene_shadow_white_staging";
-        auto Staging = Device.createBuffer(StagingDesc);
-        if (!Staging) {
-            return false;
-        }
-        void* Mapped = Staging->map(0, 2);
-        if (!Mapped) {
-            return false;
-        }
-        static_cast<uint8_t*>(Mapped)[0] = 0xFF;
-        static_cast<uint8_t*>(Mapped)[1] = 0xFF;
-        Staging->unmap();
-
-        try {
-            auto CommandList = Device.createCommandList();
-            auto Queue = Device.getQueue(rhi::ECommandQueueType::Graphics);
-            auto Fence = Device.createFence(false);
-            if (!CommandList || !Queue || !Fence) {
+        // 上传 1.0(D16 UNorm = 0xFFFF)改为帧内录制(评审 2026-12-23): 备好
+        // 2 字节持久 staging 并挂起上传, WhiteUploadPass 在本帧命令流录制
+        // barrier+copy, 随 RhiThread 帧提交执行 —— 不再直提提交(与 RhiThread
+        // 帧提交并发使用同一 VkQueue 触发校验层 THREADING ERROR).
+        if (!ShadowWhiteStaging) {
+            rhi::BufferDescriptor StagingDesc;
+            StagingDesc.Size = 2;
+            StagingDesc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::TransferSrc);
+            StagingDesc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            StagingDesc.PersistentlyMapped = true;
+            StagingDesc.DebugName = "scene_shadow_white_staging";
+            ShadowWhiteStaging = Device.createBuffer(StagingDesc);
+            if (!ShadowWhiteStaging) {
+                LOG_ERROR(LogSceneGraph, "阴影白图 staging 创建失败");
                 return false;
             }
-            CommandList->begin();
-            rhi::ImageBarrier ToCopyDst{
-                ShadowWhiteImage,
-                rhi::EResourceState::Undefined,
-                rhi::EResourceState::CopyDst,
-                {rhi::EImageAspect::Depth, 0, 1, 0, 1},
-                std::nullopt,
-                std::nullopt,
-            };
-            CommandList->imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopyDst, 1));
-            rhi::BufferImageCopyRegion Region;
-            Region.BufferOffset = 0;
-            Region.BufferRowLength = 0;
-            Region.BufferImageHeight = 0;
-            Region.Image = {rhi::EImageAspect::Depth, 0, 1, 0, 1};
-            Region.ImageOffset = {0, 0, 0};
-            Region.ImageExtent = {1, 1, 1};
-            CommandList->copyBufferToImage(Staging, ShadowWhiteImage,
-                                   std::span<rhi::BufferImageCopyRegion const>(&Region, 1));
-            rhi::ImageBarrier ToRead{
-                ShadowWhiteImage,
-                rhi::EResourceState::CopyDst,
-                rhi::EResourceState::ShaderReadOnly,
-                {rhi::EImageAspect::Depth, 0, 1, 0, 1},
-                std::nullopt,
-                std::nullopt,
-            };
-            CommandList->imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
-            CommandList->end();
-            std::array<std::shared_ptr<rhi::RCommandList>, 1> const Lists{CommandList};
-            rhi::QueueSubmitDescriptor Submit;
-            Submit.CommandLists = Lists;
-            Submit.Fence = Fence;
-            Queue->submit(Submit);
-            (void)Fence->wait();
-            Fence->reset();
-        } catch (std::exception const& Error) {
-            LOG_ERROR(LogSceneGraph, "阴影白图上传失败: {}", Error.what());
-            return false;
+            void* Mapped = ShadowWhiteStaging->map(0, 2);
+            if (!Mapped) {
+                LOG_ERROR(LogSceneGraph, "阴影白图 staging 映射失败");
+                return false;
+            }
+            static_cast<uint8_t*>(Mapped)[0] = 0xFF;
+            static_cast<uint8_t*>(Mapped)[1] = 0xFF;
+            ShadowWhiteStaging->unmap();
+            WhiteUploadPending = true;
         }
         return true;
+    }
+
+    // ---- 白图帧内上传 pass(声明期在 Passes 首位; 仅在挂起时存在) ----
+    void declareWhiteUpload(ScenePassDeclare& D)
+    {
+        if (!WhiteUploadPending) {
+            return;
+        }
+        // 无资源访问的副作用 pass(设备级上传): 经 RDG 裁剪豁免保留(见
+        // rdg/RDG.cpp cullPasses 的无访问 pass 规则).
+        [[maybe_unused]] rdg::PassId const PassId = D.Graph.addCopyPass(
+            "shadow_white_upload", [this](rdg::PassContext& Ctx) { recordWhiteUpload(Ctx); });
+    }
+
+    void recordWhiteUpload(rdg::PassContext& Ctx)
+    {
+        if (!WhiteUploadPending || !ShadowWhiteStaging || !ShadowWhiteImage) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        rhi::ImageBarrier ToCopyDst{
+            ShadowWhiteImage,
+            rhi::EResourceState::Undefined,
+            rhi::EResourceState::CopyDst,
+            {rhi::EImageAspect::Depth, 0, 1, 0, 1},
+            std::nullopt,
+            std::nullopt,
+        };
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopyDst, 1));
+        rhi::BufferImageCopyRegion Region;
+        Region.BufferOffset = 0;
+        Region.BufferRowLength = 0;
+        Region.BufferImageHeight = 0;
+        Region.Image = {rhi::EImageAspect::Depth, 0, 1, 0, 1};
+        Region.ImageOffset = {0, 0, 0};
+        Region.ImageExtent = {1, 1, 1};
+        CommandList.copyBufferToImage(ShadowWhiteStaging, ShadowWhiteImage,
+                                      std::span<rhi::BufferImageCopyRegion const>(&Region, 1));
+        rhi::ImageBarrier ToRead{
+            ShadowWhiteImage,
+            rhi::EResourceState::CopyDst,
+            rhi::EResourceState::ShaderReadOnly,
+            {rhi::EImageAspect::Depth, 0, 1, 0, 1},
+            std::nullopt,
+            std::nullopt,
+        };
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+        WhiteUploadPending = false;   // 录制完毕(随本帧提交统一执行)
     }
 
     // ========================================================================
@@ -2253,9 +2277,11 @@ void SceneRenderGraph::setSettings(RenderSettings const& InSettings) noexcept
 
 bool SceneRenderGraph::preflightDeviceResources()
 {
-    // 装配期预置: 主线程直提阴影白图(见头文件注释的 VkQueue 并发违规);
-    // build 期惰性路径保留为失败兜底(其守卫 ShadowWhiteView/ShadowCompareSampler
-    // 已就位时零成本).
+    // 装配期预置(主线程, 渲染线程启动前): 预创建设备级阴影白图资源
+    // (1×1 D16 图像/视图/比较采样器 + 2 字节 staging), 并置 WhiteUploadPending
+    // —— 实际上传经 WhiteUploadPass 在首帧命令流中录制, 随 RhiThread 帧提交
+    // 执行(评审 2026-12-23: 彻底移除直提提交, 消除与 RhiThread 的 VkQueue
+    // 并发使用 THREADING ERROR). build 期 ensureShadowWhite 保留为失败兜底.
     return Impl->ensureShadowWhite();
 }
 

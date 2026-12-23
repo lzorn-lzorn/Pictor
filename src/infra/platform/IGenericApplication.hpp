@@ -8,6 +8,7 @@
 #include <infra/platform/IWindowManager.hpp>
 #include <infra/platform/font/IFontManager.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -69,6 +70,21 @@ public:
      * @return 后端指针; 未注入后端时返回 nullptr.
      */
     [[nodiscard]] virtual IApplicationBackend *getBackend() noexcept = 0;
+
+    /**
+     * @brief 投递任意任务到主线程(B 方案延迟执行通道; 任意线程可调).
+     * @note 任务在**下一帧帧首**、事件派发前、跨线程窗口命令之后按投递序
+     *       执行; 任务须短小(主线程阻塞会拖慢整帧); 未初始化/已关闭时丢弃.
+     */
+    virtual void postDeferred(std::function<void()> Task) noexcept = 0;
+
+    /**
+     * @brief 主线程帧首消费延迟任务(由 InfraDriver::pollFrameInput 调用,
+     *        业务代码通常不应直接调用).
+     * @note 单任务异常被吞掉并记录, 其余任务继续执行; 与无异常构建
+     *       (-fno-exceptions) 兼容.
+     */
+    virtual void executeDeferred() noexcept = 0;
 
     /// @brief 最近一次失败的结构化错误.
     [[nodiscard]] virtual PlatformError const& lastError() const noexcept = 0;

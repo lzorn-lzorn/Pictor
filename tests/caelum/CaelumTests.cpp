@@ -1070,6 +1070,38 @@ TEST_CASE(P0SegmentCacheReplayPreservesWidgetSpaceAfterMove)
     CHECK(hasClipNear(batchClips(Root.drawList()), {300, 100, 200, 40}));
 }
 
+TEST_CASE(P0ResizeInvalidatesPaintOnBoundsSizeChange)
+{
+    // 评审 2026-12-23 实机: 窗口 resize 后背景图不缩放/按钮被裁切 —— 根因
+    // arrange 改 Bounds 不置 Paint, 干净控件重发射旧尺寸分段缓存. 本用例:
+    // 根逻辑尺寸变化 → 锚点拉伸子控件尺寸变化 → 必须重录 onPaint 且几何
+    // 落到新尺寸.
+    UIRoot Root;
+    Root.setLogicalSize({800, 600});
+    auto A = std::make_unique<CountingPanel>();
+    A->setBackgroundColor({1, 1, 1, 1});
+    A->setCornerRadius(0);
+    CountingPanel* APtr = A.get();
+    REQUIRE(Root.attachChild(std::move(A)));
+    // 锚点拉伸: 子控件占根 25% 区域(100,50 起, 200x150).
+    auto* Slot = static_cast<CanvasSlot*>(APtr->slot());
+    Slot->setAnchors({0.125f, 0.0833f}, {0.375f, 0.3333f});
+    Slot->setOffsets({0.0f, 0.0f}, {0.0f, 0.0f});
+
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {100, 50}));
+    CHECK(hasVertexAt(Root.drawList(), {300, 200}));
+
+    // 根逻辑尺寸翻倍 → 子控件锚点拉伸到 400x300; 尺寸变化必须重录.
+    Root.setLogicalSize({1600, 1200});
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 2);   // 尺寸变化 → 重录(旧实现保持 1 → 旧几何)
+    CHECK(hasVertexAt(Root.drawList(), {200, 100}));
+    CHECK(hasVertexAt(Root.drawList(), {600, 400}));
+    CHECK(!hasVertexAt(Root.drawList(), {300, 200}));   // 旧尺寸顶点不得残留
+}
+
 // ============================ test_ui1.json 结构诊断 =========================
 
 TEST_CASE(TestUi1LoadsAndArranges)

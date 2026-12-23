@@ -37,8 +37,29 @@ public:
     [[nodiscard]] bool setNativeWindowMinimumSize(uint64_t Token, uint32_t Width, uint32_t Height) override;
     [[nodiscard]] bool setNativeWindowMaximumSize(uint64_t Token, uint32_t Width, uint32_t Height) override;
     [[nodiscard]] bool setNativeWindowResizable(uint64_t Token, bool Resizable) override;
+    [[nodiscard]] bool setNativeWindowMinimizable(uint64_t Token, bool Minimizable) override;
+    [[nodiscard]] bool setNativeWindowMaximizable(uint64_t Token, bool Maximizable) override;
+    [[nodiscard]] bool setNativeWindowClosable(uint64_t Token, bool Closable) override;
+    [[nodiscard]] bool setNativeWindowDecorated(uint64_t Token, bool Decorated) override;
+    [[nodiscard]] bool setNativeWindowTransparent(uint64_t Token, bool Transparent) override;
+    [[nodiscard]] bool setNativeWindowFocusable(uint64_t Token, bool Focusable) override;
+    [[nodiscard]] bool setNativeWindowModal(uint64_t Token, bool Modal) override;
     [[nodiscard]] bool setNativeWindowAlwaysOnTop(uint64_t Token, bool AlwaysOnTop) override;
     [[nodiscard]] bool setNativeWindowFullscreen(uint64_t Token, EFullscreenMode Mode, uint64_t MonitorToken) override;
+
+    [[nodiscard]] bool setNativeWindowOpacity(uint64_t Token, float Opacity) override;
+    [[nodiscard]] bool setNativeWindowAspectRatio(uint64_t Token, float MinAspect, float MaxAspect) override;
+    [[nodiscard]] bool setNativeWindowIcon(uint64_t Token, uint32_t Width, uint32_t Height,
+                                           std::span<uint8_t const> Rgba) override;
+    [[nodiscard]] bool setNativeWindowShape(uint64_t Token, uint32_t Width, uint32_t Height,
+                                            std::span<uint8_t const> Alpha) override;
+    [[nodiscard]] bool setNativeWindowTaskbarProgress(uint64_t Token, float Progress) override;
+    [[nodiscard]] bool setNativeWindowMouseGrab(uint64_t Token, bool MouseGrab) override;
+    [[nodiscard]] bool setNativeWindowKeyboardGrab(uint64_t Token, bool KeyboardGrab) override;
+    [[nodiscard]] bool setNativeWindowRelativeMouseMode(uint64_t Token, bool Enabled) override;
+    [[nodiscard]] bool setNativeWindowMouseRect(uint64_t Token, Rectangle Rect) override;
+    [[nodiscard]] bool setNativeWindowDarkTitlebar(uint64_t Token, bool DarkTitlebar) override;
+    [[nodiscard]] bool setNativeWindowHitTest(uint64_t Token, WindowHitTestArea const& Area) override;
     [[nodiscard]] bool showNativeWindow(uint64_t Token) override;
     [[nodiscard]] bool hideNativeWindow(uint64_t Token) override;
     [[nodiscard]] bool minimizeNativeWindow(uint64_t Token) override;

@@ -222,7 +222,7 @@ VulkanBuffer::VulkanBuffer(VulkanDevice *InDevice, const BufferDescriptor &InDes
                            vk::raii::Buffer &&InHandle, std::shared_ptr<VulkanMemoryAllocation> InMemory)
     : Device(InDevice), Desc(InDesc), Handle(std::move(InHandle)), Memory(std::move(InMemory)) {
     NativeHandle = toVoidHandle(static_cast<VkBuffer>(*Handle));
-    if (Desc.Usage.has(EBufferUsage_t::DeviceAddress)) {
+    if (Desc.Usage.hasAny(EBufferUsage_t::DeviceAddress)) {
         const auto Fn = Device->handle().getProcAddr("vkGetBufferDeviceAddress");
         if (Fn) {
             auto GetFn = reinterpret_cast<PFN_vkGetBufferDeviceAddress>(Fn);

@@ -2,6 +2,7 @@
 
 #include <infra/platform/IGenericApplication.hpp>
 
+#include <functional>
 #include <memory>
 
 namespace infra::platform {
@@ -35,6 +36,9 @@ public:
     [[nodiscard]] IServices& getServices() noexcept override;
     [[nodiscard]] IFontManager& getFontManager() noexcept override;
     [[nodiscard]] IApplicationBackend *getBackend() noexcept override;
+
+    void postDeferred(std::function<void()> Task) noexcept override;
+    void executeDeferred() noexcept override;
 
     [[nodiscard]] PlatformError const& lastError() const noexcept override;
 

@@ -19,6 +19,7 @@
 #include <caelum/FontService.hpp>
 #include <caelum/Root.hpp>
 #include <caelum/UIHandlerRegistry.hpp>
+#include <caelum/widgets/ImageAsset.hpp>
 
 #include <infra/logger/Logger.hpp>
 #include <infra/platform/IWindowManager.hpp>
@@ -170,6 +171,13 @@ void UISubsystem::applyWindowSchema(caelum::ui::UIWindowSchema const& Schema) {
     if (!Schema.Title.empty()) {
         WM.setTitle(MainWindow, Schema.Title);
     }
+    // 位置: 显式非零时应用([0,0] = 引擎居中, 保持现状).
+    if (Schema.Position.x() != 0 || Schema.Position.y() != 0) {
+        infra::WindowState const State = WM.getState(MainWindow);
+        WM.setBounds(MainWindow, infra::Rectangle{
+            static_cast<int32_t>(Schema.Position.x()), static_cast<int32_t>(Schema.Position.y()),
+            State.Bounds.Width, State.Bounds.Height});
+    }
     // 尺寸: 字段缺省时由引擎决定(保持现状); 显式给出则应用(位置保持).
     infra::WindowState const State = WM.getState(MainWindow);
     if (Schema.Size.x() > 0 && Schema.Size.y() > 0 &&
@@ -183,7 +191,47 @@ void UISubsystem::applyWindowSchema(caelum::ui::UIWindowSchema const& Schema) {
                       static_cast<uint32_t>(Schema.MinSize.y()));
     WM.setMaximumSize(MainWindow, static_cast<uint32_t>(Schema.MaxSize.x()),
                       static_cast<uint32_t>(Schema.MaxSize.y()));
+    // 窗口基础能力(GenericWindow 属性; 策略前端执行, 视觉后端尽力实现).
     WM.setResizable(MainWindow, Schema.Resizable);
+    WM.setMinimizable(MainWindow, Schema.Minimizable);
+    WM.setMaximizable(MainWindow, Schema.Maximizable);
+    WM.setClosable(MainWindow, Schema.Closable);
+    WM.setDecorated(MainWindow, Schema.Decorated);
+    WM.setFocusable(MainWindow, Schema.Focusable);
+    WM.setModal(MainWindow, Schema.Modal);
+    WM.setMoveable(MainWindow, Schema.Moveable);
+    WM.setActive(MainWindow, Schema.Active);
+    // 透明窗口仅创建期可设: 主窗口已创建, 后端拒绝时降级(记录日志).
+    if (Schema.Transparent && !WM.setTransparent(MainWindow, true)) {
+        LOG_WARNING(LogUI, "窗口 schema: transparent 仅创建期生效, 已创建窗口无法切换(忽略)");
+    }
+    // 外观(数据型): opacity / 宽高比 / 图标 / 命中测试区域.
+    if (Schema.Opacity != 1.0f) {
+        WM.setOpacity(MainWindow, Schema.Opacity);
+    }
+    if (Schema.AspectRatio.x() > 0 || Schema.AspectRatio.y() > 0) {
+        WM.setAspectRatio(MainWindow, Schema.AspectRatio.x(), Schema.AspectRatio.y());
+    }
+    if (!Schema.Icon.empty()) {
+        if (std::shared_ptr<caelum::ui::Image> IconImage =
+                caelum::ui::loadImageAsset(Schema.Icon))
+        {
+            std::span<uint8_t const> const Pixels = IconImage->pixels();
+            WM.setWindowIcon(MainWindow, IconImage->width(), IconImage->height(), Pixels);
+        }
+        else
+        {
+            LOG_WARNING(LogUI, "窗口 schema: icon \"{}\" 加载失败(忽略)", Schema.Icon);
+        }
+    }
+    if (Schema.HitTestAreaSpecified) {
+        if (Schema.HitTestDisabled) {
+            WM.setHitTestable(MainWindow, false);   // "hittest-area": false → 全窗口不命中
+        } else {
+            WM.setHitTestable(MainWindow, true);
+            WM.setHitTestArea(MainWindow, Schema.HitTestArea);
+        }
+    }
     // 层级与 Z 序(schema 机制 → GenericWindow 承载).
     WM.setAlwaysOnTop(MainWindow, Schema.AlwaysOnTop);
     if (Schema.AlwaysOnTop) {
@@ -200,9 +248,14 @@ void UISubsystem::applyWindowSchema(caelum::ui::UIWindowSchema const& Schema) {
     if (!Schema.Visible) {
         WM.hideWindow(MainWindow);
     }
-    // 其余 schema 机制(minimizable/maximizable/closable/decorated/moveable/
-    // focusable/active/transparent)待后端窗口原语补齐后直译; 语义先经
-    // GenericWindow 层级/命令通道承载.
+    // 子窗口布局属性挂到 GenericWindow(创建 Child/Owned 时由窗口管理器消费).
+    if (infra::IGenericWindow* Win = WM.findWindow(MainWindow)) {
+        Win->setChildDefaultPosition(static_cast<int32_t>(Schema.ChildDefaultPosition.x()),
+                                     static_cast<int32_t>(Schema.ChildDefaultPosition.y()));
+        Win->setOwnedDefaultPosition(static_cast<int32_t>(Schema.OwnedDefaultPosition.x()),
+                                     static_cast<int32_t>(Schema.OwnedDefaultPosition.y()));
+        Win->setChildrenLayout(Schema.ChildrenLayout);
+    }
     LOG_INFO(LogUI, "窗口 schema 已应用到平台窗口(title=\"{}\", {}x{}, zorder={})",
              Schema.Title, Schema.Size.x(), Schema.Size.y(), Schema.Zorder);
 }

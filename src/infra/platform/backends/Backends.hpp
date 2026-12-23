@@ -15,12 +15,16 @@ namespace infra::platform {
 
 #if defined(PICTOR_HEADLESS)
 [[nodiscard]] std::unique_ptr<IApplicationBackend> createNullBackend();
-#elif defined(__APPLE__)
-[[nodiscard]] std::unique_ptr<IApplicationBackend> createCocoaBackend();
 #elif defined(_WIN32) && defined(PICTOR_BACKEND_WIN32)
 [[nodiscard]] std::unique_ptr<IApplicationBackend> createWin32Backend();
 #else
 [[nodiscard]] std::unique_ptr<IApplicationBackend> createSdl3Backend();
+#endif
+
+// Cocoa 原生后端(预留声明; 实现尚未落地 —— 见 platform/CMakeLists 注释,
+// 在落地前 __APPLE__ 默认后端仍为 SDL3, createDefaultBackend 见下).
+#if defined(__APPLE__)
+[[nodiscard]] std::unique_ptr<IApplicationBackend> createCocoaBackend();
 #endif
 
 /**
@@ -31,11 +35,11 @@ namespace infra::platform {
 [[nodiscard]] inline std::unique_ptr<IApplicationBackend> createDefaultBackend() {
 #if defined(PICTOR_HEADLESS)
     return createNullBackend();
-#elif defined(__APPLE__)
-    return createCocoaBackend();
 #elif defined(_WIN32) && defined(PICTOR_BACKEND_WIN32)
     return createWin32Backend();
 #else
+    // __APPLE__ 在此分支: CocoaBackend 实现未落地前回退 SDL3(2026-12-23
+    // 构建修复 —— 原样直切 Cocoa 导致 libEngine 断链, libGame 模块滞留旧版).
     return createSdl3Backend();
 #endif
 }

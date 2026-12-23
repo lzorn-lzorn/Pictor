@@ -3,5 +3,6 @@
 add_subdirectory(asset)
 add_subdirectory(caelum)
 add_subdirectory(functions)
+add_subdirectory(infra)
 add_subdirectory(reflect)
 add_subdirectory(watchdog)

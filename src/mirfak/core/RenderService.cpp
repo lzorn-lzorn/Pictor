@@ -206,11 +206,12 @@ bool RenderService::initialize(RenderSettings const& InSettings)
         Impl->Executor = std::make_unique<rdg::RdgExecutor>(Impl->Backend->device(),
                                                             InSettings.MaxFramesInFlight);
         Impl->Graph->setSettings(Impl->Settings);
-        // 评审修复(2026-12-22 实机 vkQueueSubmit2 THREADING ERROR): 阴影白图
-        // 的一次性上传改为装配期预置 —— 此刻渲染线程尚未启动、RhiThread 无
-        // 在途任务, 直提提交不与其他线程的帧提交并发使用 VkQueue.
+        // 评审修复(2026-12-23): 阴影白图改为"装配期预创建资源 + 首帧命令流
+        // 内录制上传"(SceneRenderGraph::preflightDeviceResources →
+        // WhiteUploadPass), 任何线程都不再直提提交 —— 消除与 RhiThread 帧
+        // 提交并发使用 VkQueue 的校验层 THREADING ERROR.
         if (!Impl->Graph->preflightDeviceResources()) {
-            LOG_WARNING(LogRenderService, "阴影白图预置失败(退回 build 期惰性上传兜底)");
+            LOG_WARNING(LogRenderService, "阴影白图预置失败(退回 build 期兜底创建)");
         }
         // 渲染线程已应用版本: 线程启动前由主线程初始化(之后仅渲染线程读写)。
         Impl->AppliedSettings = Impl->Settings;

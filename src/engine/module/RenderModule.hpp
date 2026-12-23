@@ -50,6 +50,8 @@ private:
     // P1-4 重建/跳过策略状态(主线程 tick 独占):
     float    DeviceLostCooldown{0.0f};        // 设备丢失重建冷却(≥1s 才重试)
     uint32_t ConsecutiveSkips{0};             // 连续 Skipped 帧计数(OutOfDate 自愈)
+    uint32_t LastResizeWidth{0};              // 上次 resize 事件尺寸(拖拽期重复事件去重)
+    uint32_t LastResizeHeight{0};
     bool     EverRendered{false};             // 是否已观察到 Rendered 状态(首帧前
                                               // Skipped 为初始值, 不得计入自愈计数
                                               // —— 否则启动即误触发一次 resize)

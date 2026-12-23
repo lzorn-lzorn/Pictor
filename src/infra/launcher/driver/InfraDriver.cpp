@@ -106,7 +106,7 @@ std::expected<void, TaskError> InfraDriver::bootPlatform(DriverConfig const& Con
     Window.HighDpi = true;
     MainWindow = Application->getWindowManager().createWindow(Window);
     if (MainWindow == InvalidWindow) {
-        auto const& Error = Application->getWindowManager().lastError();
+        auto const& Error = Application->getWindowManager().getLastError();
         return std::unexpected(makeScopeFailedError(
             "窗口创建失败: " + Error.Message));
     }
@@ -121,7 +121,7 @@ std::expected<void, TaskError> InfraDriver::bootRhi() {
 
     NativeWindowHandle const Native = WindowManager.getNativeHandle(MainWindow);
     if (Native.Backend == EBackendKind::Null || !Native.Handle) {
-        auto const& Error = WindowManager.lastError();
+        auto const& Error = WindowManager.getLastError();
         return std::unexpected(makeScopeFailedError(
             "原生窗口句柄不可用: " + Error.Message));
     }
@@ -157,8 +157,10 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
     }
 
     auto& WindowManager = Application->getWindowManager();
-    // 帧首: 执行跨线程窗口命令队列(A 方案 §2.6; 命令在事件派发前生效).
+    // 帧首: ① 跨线程窗口命令 → ② 跨线程延迟任务(B 方案; 两者都在本帧
+    // 事件派发前生效, 窗口命令先行保证任务运行在已一致化的窗口状态上).
     WindowManager.executeCommands();
+    Application->executeDeferred();
 
     auto& EventSource = Application->getEventSource();
     EventSource.pump(EPumpPolicy::Poll);
@@ -213,7 +215,9 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
                 break;
         }
     }
-    // 帧末: 统一析构延迟销毁窗口(事件回调栈内不析构, A 方案 §4).
+    // 帧末: ① 结算窗口运动(本帧无后续移动/缩放的窗口派发 MoveEnd/ResizeEnd)
+    //      ② 统一析构延迟销毁窗口(事件回调栈内不析构, A 方案 §4).
+    WindowManager.finalizeWindowMotion();
     WindowManager.flushDestroyedWindows();
     return FrameInput;
 }

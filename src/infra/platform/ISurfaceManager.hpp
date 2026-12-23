@@ -117,7 +117,7 @@ public:
      */
     virtual bool setPresentMode(SurfaceRef Surface, EPresentMode Present) noexcept = 0;
 
-    /// @brief 呈现面运行时信息; 句柄无效返回默认值并设置 lastError.
+    /// @brief 呈现面运行时信息; 句柄无效返回默认值并设置 getLastError.
     [[nodiscard]] virtual SurfaceInfo getSurfaceInfo(SurfaceRef Surface) const noexcept = 0;
 
     /// @brief 最近一次失败的结构化错误.

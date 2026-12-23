@@ -1,7 +1,10 @@
 #pragma once
 
+#include <infra/math/Geometry.hpp>   // Rectangle(WindowHitTestArea)
+
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace infra {
 
@@ -93,6 +96,15 @@ struct AppCapabilities {
     bool FontMatching{false};      ///< 是否支持家族/字重/样式匹配(含系统回退)
     bool FontFallbackChain{false}; ///< 是否支持语言级回退链
     bool VariableFonts{false};     ///< 是否能识别可变字体
+
+    // ---- 窗口能力(能力缺失时前端策略仍生效, 仅视觉/原生语义降级) ----
+    bool WindowButtonControl{false}; ///< 是否支持最小化/最大化/关闭按钮的原生开关
+    bool TransparentWindow{false};   ///< 是否支持透明窗口(仅创建期)
+    bool WindowModal{false};         ///< 是否支持原生模态窗口
+    bool WindowHitTestRegions{false}; ///< 是否支持命中测试区域(drag/resize 边框)
+    bool WindowShaped{false};        ///< 是否支持不规则形状窗口
+    bool WindowDarkTitlebar{false};  ///< 是否支持深色标题栏
+    bool WindowTaskbarProgress{false}; ///< 是否支持任务栏进度
 };
 
 // ============================ 状态码与错误 =================================
@@ -195,6 +207,77 @@ enum class EWindowRelationship : uint8_t {
     Top,     // 顶层窗口
     Child,   // 子窗口(被父裁剪)
     Owned,   // 持有窗口(生命周期绑定)
+};
+
+/**
+ * @brief 窗口类型(创建期语义; 后端据此映射原生窗口类型标志).
+ * Dialog 为纯语义(前端按类型做模态/关闭策略), Popup/Tooltip 在支持
+ * 平台映射为原生弹层(不抢焦点、随父窗口)。
+ */
+enum class EWindowType : uint8_t {
+    Normal,   // "Normal"
+    Dialog,   // "Dialog"
+    Popup,    // "Popup"
+    Tooltip,  // "Tooltip"
+};
+
+/**
+ * @brief 窗口命中测试区域类别(hit-test 判定结果; 与 SDL_HITTEST_* 同构).
+ */
+enum class EWindowHitZone : uint8_t {
+    Normal,           // 普通区域(事件进入窗口内路由)
+    Draggable,        // 拖动区域(按下可拖动整个窗口)
+    ResizeTopLeft,
+    ResizeTop,
+    ResizeTopRight,
+    ResizeRight,
+    ResizeBottomRight,
+    ResizeBottom,
+    ResizeBottomLeft,
+    ResizeLeft,
+};
+
+/**
+ * @brief 窗口命中测试区域描述(窗口本地坐标; 供 hitTestWindow 与后端
+ *        hit-test 回调消费).
+ *
+ * - 未设置(空 DragAreas 且 ResizeBorder==0)= 整个窗口 Normal;
+ * - ResizeBorder > 0: 沿窗口四边与四角的 resize 带(宽度为该值);
+ * - DragAreas: 显式可拖动矩形列表(DRAGGABLE 区域);
+ * - 两者都不命中 → Normal.
+ */
+struct WindowHitTestArea {
+    std::vector<Rectangle> DragAreas;   ///< 可拖动区域(窗口本地坐标)
+    uint32_t               ResizeBorder{0};  ///< 边框 resize 带宽度; 0 = 无
+};
+
+/**
+ * @brief 子窗口默认布局: 新子窗口被创建时其缺省位置的规则(由窗口管理器
+ *        在创建 Child 关系窗口且未显式指定位置时消费).
+ *
+ * - None:                    就放在 child-default-position(相对父窗口左上角);
+ * - DontCare:                交给引擎自己决定(当前与 None 同规则);
+ * - FlexHorizontalLeft:      放在上一个被创建子窗口的左边, size.y = 父窗口的 size.y;
+ * - FlexHorizontalRight:     放在上一个被创建子窗口的右边, size.y = 父窗口的 size.y;
+ * - FlexVerticalTop:         放在上一个被创建子窗口的上面, size.x = 父窗口的 size.x;
+ * - FlexVerticalBottom:      放在上一个被创建子窗口的下面, size.x = 父窗口的 size.x;
+ * - TilingHorizontalLeft/Right: 网格布局, 水平延伸, 一行排满后换行;
+ * - TilingVerticalTop/Bottom:   网格布局, 垂直延伸, 一列排满后换列.
+ *
+ * Tiling* 的网格按父窗口尺寸与当前子窗口数量计算格子大小(行列数取
+ * ceil(sqrt(N))), 保证整组格子恰好铺满父窗口大小, 不会被裁剪.
+ */
+enum class EChildrenLayout : uint8_t {
+    None,
+    DontCare,
+    FlexHorizontalLeft,
+    FlexHorizontalRight,
+    FlexVerticalTop,
+    FlexVerticalBottom,
+    TilingHorizontalLeft,
+    TilingHorizontalRight,
+    TilingVerticalTop,
+    TilingVerticalBottom,
 };
 
 /**

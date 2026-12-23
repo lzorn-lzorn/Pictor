@@ -356,6 +356,15 @@ void Widget::arrange(Rect Value)
 {
     consumeInvalidation(EInvalidationReason::IVisual);
     validateLayoutBounds(Value);
+    if (Bounds.W != Value.W || Bounds.H != Value.H)
+    {
+        // 评审 2026-12-23 实机: 边界**尺寸**变化必须置 Paint —— 分段缓存与
+        // 批次裁剪按局部空间以旧尺寸录制, 干净控件重发射只会得到旧尺寸几何
+        // (窗口 resize 后背景图不随窗口缩放、按钮几何陈旧被新裁剪矩形切掉).
+        // 纯位移变化无需重录(P0-1 局部空间缓存经 wrapper 重烘焙已覆盖, 回归
+        // 测试 P0SegmentCacheReplayPreservesWidgetSpaceAfterMove 守护).
+        invalidate(EInvalidationReason::Paint);
+    }
     Bounds = Value;
     const Rect LocalContent{0, 0, Bounds.W, Bounds.H};
     onArrange(LocalContent);

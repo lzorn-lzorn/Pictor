@@ -43,8 +43,21 @@ std::expected<void, infra::TaskError> RenderModule::tick(float DeltaSeconds) {
 
     // ② 窗口像素尺寸变化 -> 投递渲染线程(W4: 帧首消费并重建交换链,
     //    重建在 RhiThread 内执行; 主线程不再直调 RhiSystem)。
+    //    去重(评审 2026-12-23 实机): 交互式拖拽调整大小时 SDL 对同一尺寸连发
+    //    两次像素事件(实测日志 6ms 内两次"消费 resize"同一尺寸), 每次都触发
+    //    完整交换链重建(waitIdle + recreate)造成拖拽卡顿 —— 同尺寸且与当前
+    //    交换链一致时跳过.
     if (Input.HasResize) {
-        pictor::mirfak::RenderService::self().enqueueResize(Input.ResizeWidth, Input.ResizeHeight);
+        uint32_t const SwapW = pictor::rhi::RhiSystem::self().swapchainWidth();
+        uint32_t const SwapH = pictor::rhi::RhiSystem::self().swapchainHeight();
+        bool const SameAsLast = (LastResizeWidth == Input.ResizeWidth &&
+                                 LastResizeHeight == Input.ResizeHeight);
+        bool const SameAsSwapchain = (SwapW == Input.ResizeWidth && SwapH == Input.ResizeHeight);
+        if (!SameAsSwapchain && !SameAsLast) {
+            pictor::mirfak::RenderService::self().enqueueResize(Input.ResizeWidth, Input.ResizeHeight);
+        }
+        LastResizeWidth = Input.ResizeWidth;
+        LastResizeHeight = Input.ResizeHeight;
     }
 
     // ③ UI 逻辑尺寸/DPI 每帧推送(P1-1): 窗口逻辑点尺寸 + DpiScale 经设置

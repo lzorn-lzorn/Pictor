@@ -58,6 +58,34 @@ SDL3Backend(当前 Win/mac/Linux) · NullBackend(headless CI) · MockBackend(测
   tick 结构与游戏计时器属引擎层, 不在平台层。
 * **错误模型**: 跨后端边界不抛异常, 失败以 EStatus + lastError() 表达;
   未初始化访问返回 NotInitialized 而非崩溃。
+* **窗口基础能力下放**: 标题/几何/最小最大尺寸/resizable/minimizable/
+  maximizable/closable/decorated/transparent/focusable/modal/moveable/
+  active/visible/fullscreen 均为 GenericWindow 属性 —— 创建期经
+  `WindowDescriptor`, 运行期经 `IWindowManager` / `IGenericWindow` setter。
+  **行为策略在前端执行**(如 minimizable=false 拒绝最小化, closable=false
+  拒绝关闭请求), **视觉由后端尽力实现**(SDL3: 边框/焦点/模态通用;
+  最小化/最大化/关闭按钮仅 Windows 路径, 其余平台按能力位降级)。
+  窗口级事件(on_open/on_close/on_focus/on_blur/on_resize/on_move/
+  on_drop_file 等)经 `IGenericWindow::setWindowEventHandler` 回调;
+  交互式拖动经 `beginInteractiveMove/updateInteractiveMove/
+  endInteractiveMove`(前端实现, 与后端解耦)。
+* **数据型属性与输入抓取**: 不透明度 `setOpacity`、宽高比约束
+  `setAspectRatio`、窗口图标 `setWindowIcon`(RGBA8)、不规则形状
+  `setWindowShape`(alpha 遮罩, 需透明窗口)、任务栏进度
+  `setTaskbarProgress`;鼠标钳制/键盘独占/相对鼠标/光标矩形限制
+  (`setMouseGrab/setKeyboardGrab/setRelativeMouseMode/setMouseRect`);
+  命中测试区域 `setHitTestArea`(拖动区 + resize 边框带, 前端
+  `hitTestWindow` 判定, SDL3 经 `SDL_SetWindowHitTest` 系统级实现);
+  不激活面板/点击穿透/深色标题栏(`setNoActivate/setClickThrough/
+  setDarkTitlebar`, 前端策略 + 平台尽力);窗口级事件全集含 Entered/Left/
+  FullscreenChange/DpiChanged/PixelSizeChanged/SafeAreaChanged/
+  KeyboardInsetsChanged 与前端合成的 Move/Resize Begin-End
+  (帧末 `finalizeWindowMotion` 派发 End)。
+* **子窗口归窗口管理器**: Child/Owned 关系、zorder 强制(owned=宿主+1)、
+  级联销毁、缺省相对坐标(child/owned-default-position)与布局
+  (children-layout: None/Flex*/Tiling*)全部由 `WindowManagerImpl` 消费 ——
+  创建 Child/Owned 且 `UseDefaultPosition=true` 时按父窗口布局规则决定
+  初始几何, 上层(UI 框架)只声明文件路径与关系, 不计算几何。
 * **构建拆分**: PlatformCore(不链接 SDL, 可 headless 构建) + PlatformSDL3
   (唯一链接 SDL 的目标); GenericPlatform 为兼容聚合目标。
 
@@ -67,30 +95,55 @@ SDL3Backend(当前 Win/mac/Linux) · NullBackend(headless CI) · MockBackend(测
 infra::GenericApplication App;
 infra::AppInitDescriptor Desc;
 Desc.Backend = infra::platform::createSdl3Backend();  // 未来换 createWin32Backend()
-if (!App.init(std::move(Desc))) { /* App.lastError() */ }
+if (!App.initialize(std::move(Desc))) { /* App.lastError() */ }
 
 auto &Windows = App.getWindowManager();
-auto &Events  = App.getEventSource();
-auto Window   = Windows.createWindow(WindowDescriptor{});
-// RHI: Windows.getNativeHandle(Window) → 按 Backend 标签解释 Handle
 
-while (Running) {
-    Events.pump(infra::EPumpPolicy::Poll);
-    for (infra::PlatformEvent const &Event : Events.drain()) { /* ... */ }
-}
-App.shutdown();
+// 主窗口: 创建期一次性给出全部基础能力(外观/行为/子窗口布局).
+infra::WindowDescriptor Main;
+Main.Title = "Insight";
+Main.Bounds = {0, 0, 1920, 1080};
+Main.MinWidth = 640;  Main.MinHeight = 480;
+Main.Minimizable = true; Main.Maximizable = true; Main.Closable = true;
+Main.Decorated = true;  Main.Focusable = true;    Main.Moveable = true;
+Main.ChildDefaultPosition = {0, 0};
+Main.ChildrenLayout = infra::EChildrenLayout::FlexHorizontalRight;
+auto MainRef = Windows.createWindow(Main);
+
+// 运行期仍可逐项修改(GenericWindow 属性).
+infra::IGenericWindow *Win = Windows.findWindow(MainRef);
+Win->setTitle("Insight v2");
+Win->setResizable(false);
+Win->setModal(true);
+
+// 子窗口: 声明关系即可, 位置由父窗口布局规则决定(UseDefaultPosition).
+infra::WindowDescriptor Child;
+Child.Parent = MainRef;
+Child.Relationship = infra::EWindowRelationship::Child;
+Child.Bounds = {0, 0, 400, 300};
+auto ChildRef = Windows.createWindow(Child);   // 放在主窗口右侧, 高 = 主窗口高
+
+// 窗口级事件(焦点/移动/缩放/拖放/关闭等).
+Win->setWindowEventHandler([](infra::WindowEventData const &E) {
+    if (E.Event == infra::EGenericWindowEvent::DropFile) { /* E.Files */ }
+});
+
+// 拖动: moveable=true 时经前端交互式拖动(抓取点/指针均为桌面坐标).
+Windows.beginInteractiveMove(MainRef, GrabX, GrabY);
+Windows.updateInteractiveMove(CursorX, CursorY);
+Windows.endInteractiveMove();
 ```
 
 ## 测试
 
-`tests/platform/` 覆盖事件队列(分带/过滤/序号/多线程)、窗口生命周期与
-句柄失效、显示器热插拔对账、呈现面交接、headless 行为 —— 全部基于
-Null/Mock 后端, 不依赖 SDL(headless CI 可用):
+`tests/infra/PlatformWindowTests` 覆盖窗口属性往返 / 策略执行 / 交互式拖动 /
+子窗口布局与级联销毁 / 窗口级事件 / 命中测试过滤 / 层级推导 —— 全部基于
+Mock 后端(链 PlatformCore), 不依赖 SDL(headless CI 可用):
 
 ```bash
 cmake -S . -B build -DPICTOR_BUILD_TESTS=ON
-cmake --build build
-./build/tests/InfraTests test --filter=Platform
+cmake --build build --target PlatformWindowTests
+./build/bin/PlatformWindowTests   # 或 ctest -R PlatformWindowTests
 ```
 
 ## 迁移路线(SDL3 → 原生)

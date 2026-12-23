@@ -17,10 +17,10 @@ std::shared_ptr<VulkanTransientHeap> VulkanTransientHeap::create(VulkanDevice &D
         // 内存类型: 优先满足 RequiredProperties, 无 TypeBits 约束时全类型可候选
         const uint32_t TypeBits = Desc.MemoryTypeBits != 0 ? Desc.MemoryTypeBits : ~0u;
         vk::MemoryPropertyFlags Required{};
-        if (Desc.RequiredProperties.has(EMemoryProperty_t::DeviceLocal)) Required |= vk::MemoryPropertyFlagBits::eDeviceLocal;
-        if (Desc.RequiredProperties.has(EMemoryProperty_t::HostVisible)) Required |= vk::MemoryPropertyFlagBits::eHostVisible;
-        if (Desc.RequiredProperties.has(EMemoryProperty_t::HostCoherent)) Required |= vk::MemoryPropertyFlagBits::eHostCoherent;
-        if (Desc.RequiredProperties.has(EMemoryProperty_t::HostCached)) Required |= vk::MemoryPropertyFlagBits::eHostCached;
+        if (Desc.RequiredProperties.hasAny(EMemoryProperty_t::DeviceLocal)) Required |= vk::MemoryPropertyFlagBits::eDeviceLocal;
+        if (Desc.RequiredProperties.hasAny(EMemoryProperty_t::HostVisible)) Required |= vk::MemoryPropertyFlagBits::eHostVisible;
+        if (Desc.RequiredProperties.hasAny(EMemoryProperty_t::HostCoherent)) Required |= vk::MemoryPropertyFlagBits::eHostCoherent;
+        if (Desc.RequiredProperties.hasAny(EMemoryProperty_t::HostCached)) Required |= vk::MemoryPropertyFlagBits::eHostCached;
         if (!Required) {
             Required = vk::MemoryPropertyFlagBits::eDeviceLocal;
         }

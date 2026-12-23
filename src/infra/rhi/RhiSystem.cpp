@@ -16,10 +16,12 @@ RhiThread::~RhiThread() {
     stop();
 }
 
-bool RhiThread::start(std::shared_ptr<RQueue> InQueue, std::shared_ptr<RSwapchain> InSwapchain, uint32_t SlotCount) {
-    if (!InQueue || !InSwapchain || Worker.joinable()) {
+bool RhiThread::start(std::shared_ptr<RDevice> InDevice, std::shared_ptr<RQueue> InQueue,
+                      std::shared_ptr<RSwapchain> InSwapchain, uint32_t SlotCount) {
+    if (!InDevice || !InQueue || !InSwapchain || Worker.joinable()) {
         return false;
     }
+    Device = std::move(InDevice);
     Queue = std::move(InQueue);
     Swapchain = std::move(InSwapchain);
     SlotCommitted.assign(SlotCount, 1);   // 首帧所有槽位视为"已提交"(无在途)
@@ -43,6 +45,12 @@ void RhiThread::stop() noexcept {
     Worker.join();
     Queue.reset();
     Swapchain.reset();
+    // 评审 2026-12-23 退出崩溃: Device 引用若不在此释放, VulkanDevice 会被
+    // 本对象拖到进程退出(静态析构)才销毁 —— 彼时验证层/驱动的静态状态已
+    // 拆除, vkFreeMemory 内部 std::mutex::lock 抛 EINVAL("Invalid argument")
+    // → ~VulkanMemoryBlock 未捕获异常 → terminate(SIGABRT). 必须在
+    // RhiSystem::shutdown(Device.reset 之前、各静态仍存活)释放.
+    Device.reset();
 }
 
 void RhiThread::clearPending() noexcept {
@@ -226,6 +234,10 @@ void RhiThread::run() noexcept {
             }
             case Task::EKind::Resize: {
                 try {
+                    // waitIdle 归一化到提交线程(评审 2026-12-23): 本线程是唯一
+                    // 提交者, 任务顺序执行, 此刻无并发队列使用; 渲染线程直调
+                    // Device->waitIdle 会与在途提交并发 → 校验层 THREADING ERROR.
+                    Device->waitIdle();
                     Swapchain->recreate(Work.ResizeWidth, Work.ResizeHeight);
                 } catch (const std::exception &Error) {
                     std::fprintf(stderr, "[rhi] 交换链重建失败: %s\n", Error.what());
@@ -300,7 +312,7 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
             Semaphore = Device->createSemaphore();
         }
 
-        if (!SubmitThread.start(Queue, Swapchain, FramesInFlight)) {
+        if (!SubmitThread.start(Device, Queue, Swapchain, FramesInFlight)) {
             Slots.clear();
             Swapchain.reset();
             Device.reset();
@@ -442,9 +454,10 @@ void RhiSystem::onResize(uint32_t Width, uint32_t Height) {
         return;
     }
     try {
-        Device->waitIdle();
-        // 重建在提交线程执行: 交换链的全部操作(acquire/present/recreate)
-        // 归一到同一线程, 与 MoltenVK 的线程亲和约束保持一致.
+        // 重建全流程归一化到提交线程(评审 2026-12-23): 渲染线程只投递并等
+        // 结果 —— 此前直调 Device->waitIdle 与 RhiThread 在途提交并发使用
+        // 队列, 触发校验层 vkDeviceWaitIdle / vkQueueSubmit2 THREADING ERROR
+        // (waitIdle 内 defrag 的独占提交与帧提交锁不互斥, 见 Resize 任务).
         SubmitThread.enqueueResize(Width, Height);
         SubmitThread.waitResizeDone();
         SwapchainWidth = Width;

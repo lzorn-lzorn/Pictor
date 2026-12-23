@@ -17,9 +17,9 @@ namespace {
 
 [[nodiscard]] vk::DescriptorBindingFlags toVkBindingFlags(EDescriptorBindingFlags Flags) noexcept {
     vk::DescriptorBindingFlags Out{};
-    if (Flags.has(EDescriptorBindingFlag_t::UpdateAfterBind)) Out |= vk::DescriptorBindingFlagBits::eUpdateAfterBind;
-    if (Flags.has(EDescriptorBindingFlag_t::PartiallyBound)) Out |= vk::DescriptorBindingFlagBits::ePartiallyBound;
-    if (Flags.has(EDescriptorBindingFlag_t::VariableArrayCount)) Out |= vk::DescriptorBindingFlagBits::eVariableDescriptorCount;
+    if (Flags.hasAny(EDescriptorBindingFlag_t::UpdateAfterBind)) Out |= vk::DescriptorBindingFlagBits::eUpdateAfterBind;
+    if (Flags.hasAny(EDescriptorBindingFlag_t::PartiallyBound)) Out |= vk::DescriptorBindingFlagBits::ePartiallyBound;
+    if (Flags.hasAny(EDescriptorBindingFlag_t::VariableArrayCount)) Out |= vk::DescriptorBindingFlagBits::eVariableDescriptorCount;
     return Out;
 }
 
@@ -48,11 +48,11 @@ std::shared_ptr<RBindGroupLayout> createVulkanBindGroupLayout(VulkanDevice &Devi
         if (I > 0 && Entries[I].Binding == Entries[I - 1].Binding) {
             throw std::invalid_argument("createBindGroupLayout: 重复的 binding 号");
         }
-        if (Entries[I].Flags.has(EDescriptorBindingFlag_t::VariableArrayCount)) {
+        if (Entries[I].Flags.hasAny(EDescriptorBindingFlag_t::VariableArrayCount)) {
             if (I + 1 != Entries.size()) {
                 throw std::invalid_argument("createBindGroupLayout: 变长数组必须是最大 binding 号");
             }
-            if (Entries[I].Flags.has(EDescriptorBindingFlag_t::UpdateAfterBind) == false &&
+            if (Entries[I].Flags.hasAny(EDescriptorBindingFlag_t::UpdateAfterBind) == false &&
                 !Device.capabilities().DescriptorIndexing) {
                 throw std::invalid_argument("createBindGroupLayout: 变长数组需要 descriptor indexing");
             }
@@ -97,8 +97,8 @@ std::shared_ptr<RBindGroup> createVulkanBindGroup(VulkanDevice &Device, const Bi
     uint32_t VariableCount = 0;
     bool UpdateAfterBind = false;
     for (const auto &E : LayoutEntries) {
-        if (E.Flags.has(EDescriptorBindingFlag_t::UpdateAfterBind)) UpdateAfterBind = true;
-        if (E.Flags.has(EDescriptorBindingFlag_t::VariableArrayCount)) {
+        if (E.Flags.hasAny(EDescriptorBindingFlag_t::UpdateAfterBind)) UpdateAfterBind = true;
+        if (E.Flags.hasAny(EDescriptorBindingFlag_t::VariableArrayCount)) {
             const auto Found = std::find_if(Desc.Entries.begin(), Desc.Entries.end(),
                                             [&](const BindGroupEntry &Entry) { return Entry.Binding == E.Binding; });
             if (Found != Desc.Entries.end()) {

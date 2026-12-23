@@ -2,6 +2,9 @@
 
 #include <infra/platform/impl/ApplicationImpl.hpp>
 
+#include <infra/common/Exception.hpp>
+
+#include <cstdio>
 #include <utility>
 
 namespace infra::platform {
@@ -80,6 +83,13 @@ void ApplicationImpl::shutdown() noexcept {
     WindowManager->destroyAllForShutdown();
     Desc.Backend->shutdown();
     Queue.clear();
+    // 放弃未执行的延迟任务(此时再执行可能触碰已销毁对象; 投递侧在
+    // Lifecycle != Active 时同样拒绝, 两侧配合不留尾巴).
+    {
+        std::lock_guard Lock(DeferredMutex);
+        DeferredBack.clear();
+        DeferredFront.clear();
+    }
     BackendActive = false;
     Lifecycle.store(EAppLifecycle::Inactive, std::memory_order_relaxed);
 }
@@ -125,6 +135,44 @@ WindowRef ApplicationImpl::resolveWindowToken(uint64_t Token) const noexcept {
         return InvalidWindow;
     }
     return WindowManager->findRefByToken(Token);
+}
+
+// ============================ 跨线程延迟执行通道(B 方案) =====================
+
+void ApplicationImpl::postDeferred(std::function<void()> Task) noexcept {
+    if (!Task) {
+        return;
+    }
+    // 未初始化/已关闭: 直接丢弃(与 createWindow 的 NotInitialized 语义一致).
+    // Lifecycle 为原子, 关闭竞态窗口内的任务最终在 shutdown 的队列清空中废弃.
+    if (Lifecycle.load(std::memory_order_relaxed) != EAppLifecycle::Active) {
+        return;
+    }
+    std::lock_guard Lock(DeferredMutex);
+    DeferredBack.push_back(std::move(Task));
+}
+
+void ApplicationImpl::executeDeferred() noexcept {
+    {
+        std::lock_guard Lock(DeferredMutex);
+        DeferredFront.swap(DeferredBack);   // 先取走, 锁外执行(长任务不占锁)
+    }
+    if (DeferredFront.empty()) {
+        return;
+    }
+    for (std::function<void()>& Task : DeferredFront) {
+        // 单任务异常吞掉并记录, 其余任务继续. 经 PICTOR_TRY 宏与
+        // -fno-exceptions 构建兼容: 该构建下异常不可达, catch 体为死代码
+        // 但仍参与编译(HAS_EXCEPTIONS 由 Exception.hpp 按编译期特性判定,
+        // 无需外部宏 HAS_EXCEPTION).
+        PICTOR_TRY {
+            Task();
+        }
+        PICTOR_CATCH_ALL {
+            std::fprintf(stderr, "[platform] 延迟任务异常(已丢弃, 其余任务继续)\n");
+        }
+    }
+    DeferredFront.clear();
 }
 
 } // namespace infra::platform

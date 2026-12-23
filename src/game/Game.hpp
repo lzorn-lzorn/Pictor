@@ -26,6 +26,7 @@
 namespace caelum::ui {
 class UIRoot;
 class Widget;
+class TextWidget;
 } // namespace caelum::ui
 
 namespace pictor {
@@ -115,6 +116,7 @@ private:
     uint64_t LastConsumedFrames{0};
     std::chrono::steady_clock::time_point FpsWindowStart{};
     uint32_t FpsLogCount{0};
+    caelum::ui::TextWidget* FpsLabel{nullptr};   // test_ui1.json 的 fpsLabel(界面显示)
 };
 
 } // namespace pictor

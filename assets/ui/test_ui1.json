@@ -3,17 +3,22 @@
   "schema": {
     "title": "FileInsight",
     "size": [
-      1920,
-      1080
+      1440,
+      900
     ],
     "resizable": true,
+    "moveable": true,
     "minimizable": true,
     "maximizable": true,
     "closable": true,
     "visible": true,
     "decorated": true,
     "always-on-top": false,
-    "children-layout": "DontCare"
+    "children-layout": "DontCare",
+    "min-size": [
+      640,
+      480
+    ]
   },
   "root": {
     "type": "CanvasPanel",
@@ -55,11 +60,11 @@
           "anchors": {
             "min": [
               0.623,
-              0.28
+              0.12
             ],
             "max": [
               0.905,
-              0.72
+              0.88
             ]
           },
           "layout": "StretchAll"
@@ -219,6 +224,32 @@
             }
           }
         ]
+      },
+      {
+        "type": "TextBlock",
+        "id": "fpsLabel",
+        "text": "FPS --",
+        "font-size": 20,
+        "font-color": {
+          "r": 255,
+          "g": 255,
+          "b": 255,
+          "a": 230
+        },
+        "slot": {
+          "type": "CanvasSlot",
+          "anchors": {
+            "min": [
+              0.02,
+              0.93
+            ],
+            "max": [
+              0.3,
+              0.97
+            ]
+          },
+          "layout": "StretchAll"
+        }
       }
     ]
   }

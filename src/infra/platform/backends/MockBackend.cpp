@@ -25,6 +25,27 @@ struct MockWindowRecord {
     bool           Maximized{false};
     EFullscreenMode Fullscreen{EFullscreenMode::Windowed};
     std::string    Title;
+    // 窗口能力属性(模拟后端全量支持, 供前端策略/能力测试).
+    bool           Resizable{true};
+    bool           Minimizable{true};
+    bool           Maximizable{true};
+    bool           Closable{true};
+    bool           Decorated{true};
+    bool           Transparent{false};
+    bool           Focusable{true};
+    bool           Modal{false};
+    // 数据型属性.
+    float          Opacity{1.0f};
+    float          MinAspect{0.0f};
+    float          MaxAspect{0.0f};
+    uint32_t       IconWidth{0};       // 最近一次图标的尺寸(内容不保留)
+    uint32_t       IconHeight{0};
+    uint32_t       ShapeWidth{0};      // 最近一次形状遮罩的尺寸
+    uint32_t       ShapeHeight{0};
+    float          TaskbarProgress{-1.0f};
+    Rectangle      MouseRect{};        // 空 = 未限制
+    bool           DarkTitlebar{false};
+    WindowHitTestArea HitTestArea;
 };
 
 } // namespace
@@ -84,6 +105,13 @@ MockBackend::MockBackend() noexcept
     ImplPtr->Capabilities.FontMatching      = true;
     ImplPtr->Capabilities.FontFallbackChain = true;
     ImplPtr->Capabilities.VariableFonts     = true;
+    ImplPtr->Capabilities.WindowButtonControl = true;
+    ImplPtr->Capabilities.TransparentWindow   = true;
+    ImplPtr->Capabilities.WindowModal         = true;
+    ImplPtr->Capabilities.WindowHitTestRegions = true;
+    ImplPtr->Capabilities.WindowShaped        = true;
+    ImplPtr->Capabilities.WindowDarkTitlebar  = true;
+    ImplPtr->Capabilities.WindowTaskbarProgress = true;
 }
 
 MockBackend::~MockBackend() = default;
@@ -115,6 +143,17 @@ bool MockBackend::createNativeWindow(uint64_t Token, WindowDescriptor const& Des
     Record.Bounds  = Desc.Bounds;
     Record.Visible = !Desc.InitiallyHidden;
     Record.Title   = Desc.Title;
+    Record.Resizable     = Desc.Resizable;
+    Record.Minimizable   = Desc.Minimizable;
+    Record.Maximizable   = Desc.Maximizable;
+    Record.Closable      = Desc.Closable;
+    Record.Decorated     = Desc.Decorated && !Desc.Borderless;
+    Record.Transparent   = Desc.Transparent;
+    Record.Focusable     = Desc.Focusable;
+    Record.Modal         = Desc.Modal;
+    Record.Opacity       = Desc.Opacity;
+    Record.MinAspect     = Desc.MinAspect;
+    Record.MaxAspect     = Desc.MaxAspect;
     ImplPtr->Windows.emplace(Token, std::move(Record));
     return true;
 }
@@ -161,7 +200,172 @@ bool MockBackend::setNativeWindowMaximumSize(uint64_t Token, uint32_t Width, uin
 }
 
 bool MockBackend::setNativeWindowResizable(uint64_t Token, bool Resizable) {
-    (void)Token; (void)Resizable;
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Resizable = Resizable;
+    return true;
+}
+
+bool MockBackend::setNativeWindowMinimizable(uint64_t Token, bool Minimizable) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Minimizable = Minimizable;
+    return true;
+}
+
+bool MockBackend::setNativeWindowMaximizable(uint64_t Token, bool Maximizable) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Maximizable = Maximizable;
+    return true;
+}
+
+bool MockBackend::setNativeWindowClosable(uint64_t Token, bool Closable) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Closable = Closable;
+    return true;
+}
+
+bool MockBackend::setNativeWindowDecorated(uint64_t Token, bool Decorated) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Decorated = Decorated;
+    return true;
+}
+
+bool MockBackend::setNativeWindowTransparent(uint64_t Token, bool Transparent) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Transparent = Transparent;
+    return true;
+}
+
+bool MockBackend::setNativeWindowFocusable(uint64_t Token, bool Focusable) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Focusable = Focusable;
+    return true;
+}
+
+bool MockBackend::setNativeWindowModal(uint64_t Token, bool Modal) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Modal = Modal;
+    return true;
+}
+
+bool MockBackend::setNativeWindowOpacity(uint64_t Token, float Opacity) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.Opacity = Opacity;
+    return true;
+}
+
+bool MockBackend::setNativeWindowAspectRatio(uint64_t Token, float MinAspect, float MaxAspect) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.MinAspect = MinAspect;
+    Found->second.MaxAspect = MaxAspect;
+    return true;
+}
+
+bool MockBackend::setNativeWindowIcon(uint64_t Token, uint32_t Width, uint32_t Height,
+                                      std::span<uint8_t const> Rgba) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    if (Width == 0 || Height == 0 || Rgba.size() < static_cast<size_t>(Width) * Height * 4) {
+        return false;
+    }
+    Found->second.IconWidth = Width;
+    Found->second.IconHeight = Height;
+    return true;
+}
+
+bool MockBackend::setNativeWindowShape(uint64_t Token, uint32_t Width, uint32_t Height,
+                                       std::span<uint8_t const> Alpha) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    if (Width == 0 || Height == 0 || Alpha.size() < static_cast<size_t>(Width) * Height) {
+        return false;
+    }
+    Found->second.ShapeWidth = Width;
+    Found->second.ShapeHeight = Height;
+    return true;
+}
+
+bool MockBackend::setNativeWindowTaskbarProgress(uint64_t Token, float Progress) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.TaskbarProgress = Progress;
+    return true;
+}
+
+bool MockBackend::setNativeWindowMouseGrab(uint64_t Token, bool MouseGrab) {
+    (void)Token; (void)MouseGrab;
+    return ImplPtr->Windows.find(Token) != ImplPtr->Windows.end();
+}
+
+bool MockBackend::setNativeWindowKeyboardGrab(uint64_t Token, bool KeyboardGrab) {
+    (void)Token; (void)KeyboardGrab;
+    return ImplPtr->Windows.find(Token) != ImplPtr->Windows.end();
+}
+
+bool MockBackend::setNativeWindowRelativeMouseMode(uint64_t Token, bool Enabled) {
+    (void)Token; (void)Enabled;
+    return ImplPtr->Windows.find(Token) != ImplPtr->Windows.end();
+}
+
+bool MockBackend::setNativeWindowMouseRect(uint64_t Token, Rectangle Rect) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.MouseRect = Rect;
+    return true;
+}
+
+bool MockBackend::setNativeWindowDarkTitlebar(uint64_t Token, bool DarkTitlebar) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.DarkTitlebar = DarkTitlebar;
+    return true;
+}
+
+bool MockBackend::setNativeWindowHitTest(uint64_t Token, WindowHitTestArea const& Area) {
+    auto const Found = ImplPtr->Windows.find(Token);
+    if (Found == ImplPtr->Windows.end()) {
+        return false;
+    }
+    Found->second.HitTestArea = Area;
     return true;
 }
 
@@ -187,6 +391,7 @@ bool MockBackend::showNativeWindow(uint64_t Token) {
         return false;
     }
     Found->second.Visible = true;
+    ImplPtr->postWindowEvent(Token, EEventType::WindowShown);
     return true;
 }
 
@@ -196,6 +401,7 @@ bool MockBackend::hideNativeWindow(uint64_t Token) {
         return false;
     }
     Found->second.Visible = false;
+    ImplPtr->postWindowEvent(Token, EEventType::WindowHidden);
     return true;
 }
 
@@ -205,6 +411,7 @@ bool MockBackend::minimizeNativeWindow(uint64_t Token) {
         return false;
     }
     Found->second.Minimized = true;
+    ImplPtr->postWindowEvent(Token, EEventType::WindowMinimized);
     return true;
 }
 
@@ -214,6 +421,7 @@ bool MockBackend::maximizeNativeWindow(uint64_t Token) {
         return false;
     }
     Found->second.Maximized = true;
+    ImplPtr->postWindowEvent(Token, EEventType::WindowMaximized);
     return true;
 }
 
@@ -224,6 +432,7 @@ bool MockBackend::restoreNativeWindow(uint64_t Token) {
     }
     Found->second.Minimized = false;
     Found->second.Maximized = false;
+    ImplPtr->postWindowEvent(Token, EEventType::WindowRestored);
     return true;
 }
 

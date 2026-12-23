@@ -21,10 +21,12 @@
 #include <infra/platform/impl/HandleTable.hpp>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace infra::platform {
 
@@ -50,8 +52,43 @@ public:
     bool setMinimumSize(WindowRef Window, uint32_t Width, uint32_t Height) noexcept override;
     bool setMaximumSize(WindowRef Window, uint32_t Width, uint32_t Height) noexcept override;
     bool setResizable(WindowRef Window, bool Resizable) noexcept override;
+    bool setMinimizable(WindowRef Window, bool Minimizable) noexcept override;
+    bool setMaximizable(WindowRef Window, bool Maximizable) noexcept override;
+    bool setClosable(WindowRef Window, bool Closable) noexcept override;
+    bool setDecorated(WindowRef Window, bool Decorated) noexcept override;
+    bool setTransparent(WindowRef Window, bool Transparent) noexcept override;
+    bool setFocusable(WindowRef Window, bool Focusable) noexcept override;
+    bool setModal(WindowRef Window, bool Modal) noexcept override;
+    bool setMoveable(WindowRef Window, bool Moveable) noexcept override;
+    bool setActive(WindowRef Window, bool Active) noexcept override;
     bool setAlwaysOnTop(WindowRef Window, bool AlwaysOnTop) noexcept override;
     bool setFullscreen(WindowRef Window, EFullscreenMode Mode, MonitorRef Target) noexcept override;
+
+    bool setOpacity(WindowRef Window, float Opacity) noexcept override;
+    bool setAspectRatio(WindowRef Window, float MinAspect, float MaxAspect) noexcept override;
+    bool setWindowIcon(WindowRef Window, uint32_t Width, uint32_t Height,
+                       std::span<uint8_t const> Rgba) noexcept override;
+    bool setWindowShape(WindowRef Window, uint32_t Width, uint32_t Height,
+                        std::span<uint8_t const> Alpha) noexcept override;
+    bool setTaskbarProgress(WindowRef Window, float Progress) noexcept override;
+    bool setMouseGrab(WindowRef Window, bool MouseGrab) noexcept override;
+    bool setKeyboardGrab(WindowRef Window, bool KeyboardGrab) noexcept override;
+    bool setRelativeMouseMode(WindowRef Window, bool Enabled) noexcept override;
+    bool setMouseRect(WindowRef Window, int32_t X, int32_t Y,
+                      uint32_t Width, uint32_t Height) noexcept override;
+    bool setNoActivate(WindowRef Window, bool NoActivate) noexcept override;
+    bool setClickThrough(WindowRef Window, bool ClickThrough) noexcept override;
+    bool setDarkTitlebar(WindowRef Window, bool DarkTitlebar) noexcept override;
+    bool setHitTestable(WindowRef Window, bool HitTestable) noexcept override;
+    bool setHitTestArea(WindowRef Window, WindowHitTestArea Area) noexcept override;
+    [[nodiscard]] EWindowHitZone hitTestWindow(WindowRef Window,
+                                               int32_t X, int32_t Y) const noexcept override;
+    bool setMonitor(WindowRef Window, MonitorRef Monitor) noexcept override;
+
+    bool beginInteractiveMove(WindowRef Window, int32_t GrabX, int32_t GrabY) noexcept override;
+    bool updateInteractiveMove(int32_t X, int32_t Y) noexcept override;
+    void endInteractiveMove() noexcept override;
+    [[nodiscard]] WindowRef interactiveMoveWindow() const noexcept override;
 
     bool showWindow(WindowRef Window) noexcept override;
     bool hideWindow(WindowRef Window) noexcept override;
@@ -75,10 +112,11 @@ public:
     bool requestActivation(WindowRef Window, bool UserGesture) noexcept override;
     [[nodiscard]] WindowRef windowFromPoint(int32_t X, int32_t Y) const noexcept override;
     void executeCommands() noexcept override;
+    void finalizeWindowMotion() noexcept override;
     void flushDestroyedWindows() noexcept override;
     void setWindowKey(WindowRef Window, std::string_view Key) noexcept override;
 
-    [[nodiscard]] PlatformError const& lastError() const noexcept override;
+    [[nodiscard]] PlatformError const& getLastError() const noexcept override;
 
     // ---- 前端内部接口 ----
 
@@ -116,6 +154,10 @@ private:
     void publishTopic(std::string_view Topic, std::string Payload, WindowRef Sender) noexcept;
     /// @brief 定向消息(GenericWindowImpl::send 调用).
     void deliverMessage(WindowRef Target, WindowMessage Message) noexcept;
+    /// @brief 按父窗口布局规则计算新 Child/Owned 的初始几何(§子窗口布局).
+    [[nodiscard]] Rectangle layoutChildBounds(IGenericWindow const* Parent,
+                                              EWindowRelationship Relationship,
+                                              int32_t Width, int32_t Height) noexcept;
 
     ApplicationImpl                 &Owner;
     HandleTable<uint64_t>            Windows;       // WindowRef → 后端 token
@@ -133,6 +175,14 @@ private:
     std::vector<WindowRef> PendingDestroy;
     std::unordered_map<std::string, WindowRef> WindowKeys;   // key → ref(Send 定向投递)
     mutable PlatformError            LastError;
+    // 交互式拖动状态(moveable 窗口; 主线程).
+    WindowRef DragWindow{InvalidWindow};
+    int32_t   DragGrabX{0};
+    int32_t   DragGrabY{0};
+    int32_t   DragStartX{0};
+    int32_t   DragStartY{0};
+    int32_t   DragWidth{0};
+    int32_t   DragHeight{0};
 };
 
 /**
@@ -340,6 +390,17 @@ public:
     // ---- EventPoster(任意线程) ----
     [[nodiscard]] bool post(PlatformEvent Event) noexcept override;
 
+    // ---- 跨线程延迟执行通道(B 方案; 任意线程投递, 主线程帧首执行) ----
+    /// @brief 投递任意任务到主线程(帧首 executeDeferred 执行).
+    /// @note 任意线程可调; 任务在**下一帧帧首**、事件派发前、窗口命令之后
+    ///       按投递序执行; 任务须短小(主线程阻塞会拖慢整帧). 未初始化/已
+    ///       关闭时直接丢弃(无效果).
+    void postDeferred(std::function<void()> Task) noexcept;
+    /// @brief 主线程帧首消费延迟任务(InfraDriver::pollFrameInput 调用).
+    /// @note 单任务异常被吞掉并记录(其余任务继续; 与 PICTOR_TRY 宏兼容
+    ///       无异常构建, 该构建下异常不可达).
+    void executeDeferred() noexcept;
+
     // ---- WindowResolver(主线程) ----
     [[nodiscard]] WindowRef resolveWindowToken(uint64_t Token) const noexcept override;
 
@@ -350,6 +411,11 @@ private:
     std::atomic<EAppLifecycle> Lifecycle{EAppLifecycle::Inactive};
     EventQueue        Queue;
     uint64_t          NextWindowToken{1};
+
+    // 跨线程延迟任务队列(B 方案): 与窗口命令队列同构的双缓冲.
+    std::mutex                            DeferredMutex;
+    std::vector<std::function<void()>>    DeferredBack;    // 任意线程写入
+    std::vector<std::function<void()>>    DeferredFront;   // 主线程帧首消费
 
     std::unique_ptr<WindowManagerImpl>  WindowManager;
     std::unique_ptr<MonitorManagerImpl> MonitorManager;

@@ -86,6 +86,16 @@ IApplicationBackend *GenericApplication::getBackend() noexcept {
     return Impl ? Impl->backend() : nullptr;
 }
 
+void GenericApplication::postDeferred(std::function<void()> Task) noexcept {
+    ensureImpl();
+    Impl->postDeferred(std::move(Task));
+}
+
+void GenericApplication::executeDeferred() noexcept {
+    ensureImpl();
+    Impl->executeDeferred();
+}
+
 PlatformError const& GenericApplication::lastError() const noexcept {
     static const PlatformError NoError;
     return Impl ? Impl->lastError() : NoError;

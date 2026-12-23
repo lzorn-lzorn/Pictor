@@ -53,7 +53,7 @@ namespace {
     const bool MeshPath = static_cast<bool>(Desc.Mesh.Shader);
     if (!MeshPath) {
         // 顶点输入(声明 VertexInput 动态时剔除)
-        if (!Desc.DynamicStates.has(EDynamicState_t::VertexInput)) {
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::VertexInput)) {
             for (const auto &B : Desc.VertexInput.Buffers) {
                 hashValue(Hash, B.Binding);
                 hashValue(Hash, B.Stride);
@@ -66,15 +66,15 @@ namespace {
                 hashValue(Hash, A.Offset);
             }
         }
-        if (!Desc.DynamicStates.has(EDynamicState_t::PrimitiveTopology)) {
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::PrimitiveTopology)) {
             hashValue(Hash, static_cast<uint32_t>(Desc.InputAssembly.Topology));
         }
         hashValue(Hash, Desc.InputAssembly.PrimitiveRestart ? 1u : 0u);
         hashValue(Hash, Desc.InputAssembly.PatchControlPoints);
     }
     // 光栅化(动态字段剔除)
-    if (!Desc.DynamicStates.has(EDynamicState_t::CullMode)) hashValue(Hash, static_cast<uint32_t>(Desc.Rasterizer.Cull));
-    if (!Desc.DynamicStates.has(EDynamicState_t::FrontFace)) hashValue(Hash, static_cast<uint32_t>(Desc.Rasterizer.FrontFace));
+    if (!Desc.DynamicStates.hasAny(EDynamicState_t::CullMode)) hashValue(Hash, static_cast<uint32_t>(Desc.Rasterizer.Cull));
+    if (!Desc.DynamicStates.hasAny(EDynamicState_t::FrontFace)) hashValue(Hash, static_cast<uint32_t>(Desc.Rasterizer.FrontFace));
     hashValue(Hash, static_cast<uint32_t>(Desc.Rasterizer.Fill));
     hashValue(Hash, Desc.Rasterizer.DepthClamp ? 1u : 0u);
     hashValue(Hash, Desc.Rasterizer.Discard ? 1u : 0u);
@@ -82,11 +82,11 @@ namespace {
     // 深度/模板(动态字段剔除)
     const bool HasDepth = Desc.Rendering.DepthFormat != EFormat::Undefined || Desc.Rendering.StencilFormat != EFormat::Undefined;
     if (HasDepth) {
-        if (!Desc.DynamicStates.has(EDynamicState_t::DepthTestEnable)) hashValue(Hash, Desc.DepthStencil.DepthTest ? 1u : 0u);
-        if (!Desc.DynamicStates.has(EDynamicState_t::DepthWriteEnable)) hashValue(Hash, Desc.DepthStencil.DepthWrite ? 1u : 0u);
-        if (!Desc.DynamicStates.has(EDynamicState_t::DepthCompareOp)) hashValue(Hash, static_cast<uint32_t>(Desc.DepthStencil.DepthCompare));
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthTestEnable)) hashValue(Hash, Desc.DepthStencil.DepthTest ? 1u : 0u);
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthWriteEnable)) hashValue(Hash, Desc.DepthStencil.DepthWrite ? 1u : 0u);
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthCompareOp)) hashValue(Hash, static_cast<uint32_t>(Desc.DepthStencil.DepthCompare));
         hashValue(Hash, Desc.DepthStencil.DepthBoundsTest ? 1u : 0u);
-        if (!Desc.DynamicStates.has(EDynamicState_t::StencilTestEnable)) hashValue(Hash, Desc.DepthStencil.StencilTest ? 1u : 0u);
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::StencilTestEnable)) hashValue(Hash, Desc.DepthStencil.StencilTest ? 1u : 0u);
     }
     // 混合
     for (uint32_t I = 0; I < Desc.Rendering.ColorAttachmentCount; ++I) {
@@ -148,7 +148,7 @@ void validateGraphicsPipelineDescriptor(const GraphicsPipelineDescriptor &Desc, 
     if (HasHull && !Device.features().TessellationShader) {
         throw std::invalid_argument("createGraphicsPipeline: 设备不支持曲面细分");
     }
-    if (!Desc.DynamicStates.has(EDynamicState_t::Viewport) || !Desc.DynamicStates.has(EDynamicState_t::Scissor)) {
+    if (!Desc.DynamicStates.hasAny(EDynamicState_t::Viewport) || !Desc.DynamicStates.hasAny(EDynamicState_t::Scissor)) {
         throw std::invalid_argument("createGraphicsPipeline: 视口/裁剪必须为动态状态(描述符不含静态值)");
     }
     constexpr uint64_t KnownDynamicStates = (1ull << 18) - 1;
@@ -171,7 +171,7 @@ void validateGraphicsPipelineDescriptor(const GraphicsPipelineDescriptor &Desc, 
     if (Desc.Multisample.AlphaToOne && !Features.AlphaToOne) {
         throw std::invalid_argument("createGraphicsPipeline: 设备不支持 AlphaToOne");
     }
-    if (!Desc.DynamicStates.has(EDynamicState_t::LineWidth) && Desc.Rasterizer.LineWidth != 1.0f && !Features.WideLines) {
+    if (!Desc.DynamicStates.hasAny(EDynamicState_t::LineWidth) && Desc.Rasterizer.LineWidth != 1.0f && !Features.WideLines) {
         throw std::invalid_argument("createGraphicsPipeline: 设备不支持宽线");
     }
     if (Desc.Blend.LogicOpEnable && !Device.capabilities().LogicOp) {
@@ -179,14 +179,14 @@ void validateGraphicsPipelineDescriptor(const GraphicsPipelineDescriptor &Desc, 
     }
     // 扩展动态状态门控
     const bool NeedsExtendedDynamicState =
-        Desc.DynamicStates.has(EDynamicState_t::CullMode) || Desc.DynamicStates.has(EDynamicState_t::FrontFace) ||
-        Desc.DynamicStates.has(EDynamicState_t::PrimitiveTopology) || Desc.DynamicStates.has(EDynamicState_t::DepthTestEnable) ||
-        Desc.DynamicStates.has(EDynamicState_t::DepthWriteEnable) || Desc.DynamicStates.has(EDynamicState_t::DepthCompareOp) ||
-        Desc.DynamicStates.has(EDynamicState_t::StencilTestEnable) || Desc.DynamicStates.has(EDynamicState_t::StencilOp);
+        Desc.DynamicStates.hasAny(EDynamicState_t::CullMode) || Desc.DynamicStates.hasAny(EDynamicState_t::FrontFace) ||
+        Desc.DynamicStates.hasAny(EDynamicState_t::PrimitiveTopology) || Desc.DynamicStates.hasAny(EDynamicState_t::DepthTestEnable) ||
+        Desc.DynamicStates.hasAny(EDynamicState_t::DepthWriteEnable) || Desc.DynamicStates.hasAny(EDynamicState_t::DepthCompareOp) ||
+        Desc.DynamicStates.hasAny(EDynamicState_t::StencilTestEnable) || Desc.DynamicStates.hasAny(EDynamicState_t::StencilOp);
     if (NeedsExtendedDynamicState && !Device.capabilities().ExtendedDynamicState) {
         throw std::invalid_argument("createGraphicsPipeline: 请求了扩展动态状态但设备不支持");
     }
-    if (Desc.DynamicStates.has(EDynamicState_t::VertexInput) && !Device.capabilities().VertexInputDynamicState) {
+    if (Desc.DynamicStates.hasAny(EDynamicState_t::VertexInput) && !Device.capabilities().VertexInputDynamicState) {
         throw std::invalid_argument("createGraphicsPipeline: 请求了动态顶点输入但设备不支持");
     }
 }
@@ -194,22 +194,22 @@ void validateGraphicsPipelineDescriptor(const GraphicsPipelineDescriptor &Desc, 
 // 动态状态向量
 [[nodiscard]] std::vector<vk::DynamicState> buildDynamicStates(const EDynamicStates &States) {
     std::vector<vk::DynamicState> Out = { vk::DynamicState::eViewport, vk::DynamicState::eScissor };
-    if (States.has(EDynamicState_t::LineWidth)) Out.push_back(vk::DynamicState::eLineWidth);
-    if (States.has(EDynamicState_t::DepthBias)) Out.push_back(vk::DynamicState::eDepthBias);
-    if (States.has(EDynamicState_t::BlendConstants)) Out.push_back(vk::DynamicState::eBlendConstants);
-    if (States.has(EDynamicState_t::DepthBounds)) Out.push_back(vk::DynamicState::eDepthBounds);
-    if (States.has(EDynamicState_t::StencilCompareMask)) Out.push_back(vk::DynamicState::eStencilCompareMask);
-    if (States.has(EDynamicState_t::StencilWriteMask)) Out.push_back(vk::DynamicState::eStencilWriteMask);
-    if (States.has(EDynamicState_t::StencilReference)) Out.push_back(vk::DynamicState::eStencilReference);
-    if (States.has(EDynamicState_t::CullMode)) Out.push_back(vk::DynamicState::eCullMode);
-    if (States.has(EDynamicState_t::FrontFace)) Out.push_back(vk::DynamicState::eFrontFace);
-    if (States.has(EDynamicState_t::PrimitiveTopology)) Out.push_back(vk::DynamicState::ePrimitiveTopologyEXT);
-    if (States.has(EDynamicState_t::DepthTestEnable)) Out.push_back(vk::DynamicState::eDepthTestEnable);
-    if (States.has(EDynamicState_t::DepthWriteEnable)) Out.push_back(vk::DynamicState::eDepthWriteEnable);
-    if (States.has(EDynamicState_t::DepthCompareOp)) Out.push_back(vk::DynamicState::eDepthCompareOp);
-    if (States.has(EDynamicState_t::StencilTestEnable)) Out.push_back(vk::DynamicState::eStencilTestEnable);
-    if (States.has(EDynamicState_t::StencilOp)) Out.push_back(vk::DynamicState::eStencilOp);
-    if (States.has(EDynamicState_t::VertexInput)) Out.push_back(vk::DynamicState::eVertexInputEXT);
+    if (States.hasAny(EDynamicState_t::LineWidth)) Out.push_back(vk::DynamicState::eLineWidth);
+    if (States.hasAny(EDynamicState_t::DepthBias)) Out.push_back(vk::DynamicState::eDepthBias);
+    if (States.hasAny(EDynamicState_t::BlendConstants)) Out.push_back(vk::DynamicState::eBlendConstants);
+    if (States.hasAny(EDynamicState_t::DepthBounds)) Out.push_back(vk::DynamicState::eDepthBounds);
+    if (States.hasAny(EDynamicState_t::StencilCompareMask)) Out.push_back(vk::DynamicState::eStencilCompareMask);
+    if (States.hasAny(EDynamicState_t::StencilWriteMask)) Out.push_back(vk::DynamicState::eStencilWriteMask);
+    if (States.hasAny(EDynamicState_t::StencilReference)) Out.push_back(vk::DynamicState::eStencilReference);
+    if (States.hasAny(EDynamicState_t::CullMode)) Out.push_back(vk::DynamicState::eCullMode);
+    if (States.hasAny(EDynamicState_t::FrontFace)) Out.push_back(vk::DynamicState::eFrontFace);
+    if (States.hasAny(EDynamicState_t::PrimitiveTopology)) Out.push_back(vk::DynamicState::ePrimitiveTopologyEXT);
+    if (States.hasAny(EDynamicState_t::DepthTestEnable)) Out.push_back(vk::DynamicState::eDepthTestEnable);
+    if (States.hasAny(EDynamicState_t::DepthWriteEnable)) Out.push_back(vk::DynamicState::eDepthWriteEnable);
+    if (States.hasAny(EDynamicState_t::DepthCompareOp)) Out.push_back(vk::DynamicState::eDepthCompareOp);
+    if (States.hasAny(EDynamicState_t::StencilTestEnable)) Out.push_back(vk::DynamicState::eStencilTestEnable);
+    if (States.hasAny(EDynamicState_t::StencilOp)) Out.push_back(vk::DynamicState::eStencilOp);
+    if (States.hasAny(EDynamicState_t::VertexInput)) Out.push_back(vk::DynamicState::eVertexInputEXT);
     return Out;
 }
 
@@ -343,7 +343,7 @@ std::shared_ptr<RPipeline> createVulkanGraphicsPipeline(VulkanDevice &Device,
     // 顶点输入(mesh 路径或动态顶点输入时为空)
     std::vector<vk::VertexInputBindingDescription> Bindings;
     std::vector<vk::VertexInputAttributeDescription> Attributes;
-    if (!MeshPath && !Desc.DynamicStates.has(EDynamicState_t::VertexInput)) {
+    if (!MeshPath && !Desc.DynamicStates.hasAny(EDynamicState_t::VertexInput)) {
         for (const auto &B : Desc.VertexInput.Buffers) {
             Bindings.push_back({ B.Binding, B.Stride, toVkVertexInputRate(B.Rate) });
         }

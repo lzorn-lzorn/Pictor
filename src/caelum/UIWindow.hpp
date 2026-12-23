@@ -37,13 +37,9 @@ class UIApplication;
 class UIMediaRouter;
 
 // ---- 窗口类型(WindowType): 缺省行为见补充方案 §1.6 ----
-enum class EWindowType : uint8_t
-{
-    Normal,   // "Normal"
-    Dialog,   // "Dialog"
-    Popup,    // "Popup"
-    Tooltip,  // "Tooltip"
-};
+// 通用窗口机制的枚举唯一事实在 infra(infra::EWindowType); caelum 以别名
+// 复用 —— Popup/Tooltip 的原生弹层语义由底层后端实现.
+using EWindowType = infra::EWindowType;
 
 // ---- 生命周期(Lifetime) ----
 enum class EWindowLifetime : uint8_t
@@ -78,19 +74,9 @@ using EWindowLayer        = infra::EWindowLayer;
 using EWindowRelationship = infra::EWindowRelationship;
 
 // ---- 子窗口默认布局(ChildrenLayout) ----
-enum class EChildrenLayout : uint8_t
-{
-    None,
-    DontCare,
-    FlexHorizontalLeft,
-    FlexHorizontalRight,
-    FlexVerticalTop,
-    FlexVerticalBottom,
-    TilingHorizontalLeft,
-    TilingHorizontalRight,
-    TilingVerticalTop,
-    TilingVerticalBottom,
-};
+// 通用窗口机制的枚举唯一事实在 infra(infra::EChildrenLayout); caelum 以别名
+// 复用 —— 布局算法由底层窗口管理器实现, UI 层只透传 schema 语义.
+using EChildrenLayout = infra::EChildrenLayout;
 
 // ---- 音频仲裁策略(AudioPolicy; 仲裁域 = 音频总线) ----
 enum class EAudioPolicy : uint8_t
@@ -203,6 +189,15 @@ struct UIWindowSchema
     float AnimationDuration{0.15f};                 // "animation_duration"
     bool ActivateOnShow{true};                      // "activate_on_show"
 
+    // 外观(数据型; 经 applyWindowSchema 直译到底层 GenericWindow)
+    float Opacity{1.0f};                            // "opacity" (0..1)
+    Vec2f AspectRatio{};                            // "aspect-ratio" ([min,max]; [0,0]=不限)
+    std::string Icon;                               // "icon" (图片资产名或路径)
+    // "hittest-area": false | { drag, resize-border }; 缺省 = 整个窗口普通区域
+    infra::WindowHitTestArea HitTestArea;           // "hittest-area" 对象内容
+    bool HitTestAreaSpecified{false};               // 是否写了 "hittest-area"
+    bool HitTestDisabled{false};                    // "hittest-area": false → 全窗口不命中
+
     // 层级与互斥
     std::string Group;                              // "group"
     std::vector<std::string> Tags;                  // "tags"
@@ -266,6 +261,9 @@ struct UIWindowSchema
     void setHideAnimation(EWindowAnimation Value) noexcept { HideAnimation = Value; }
     void setAnimationDuration(float Value) noexcept { AnimationDuration = Value; }
     void setActivateOnShow(bool Value) noexcept { ActivateOnShow = Value; }
+    void setOpacity(float Value) noexcept { Opacity = Value; }
+    void setAspectRatio(Vec2f Value) noexcept { AspectRatio = Value; }
+    void setIcon(std::string Value) { Icon = std::move(Value); }
     void setGroup(std::string Value) { Group = std::move(Value); }
     void setTags(std::vector<std::string> Value) { Tags = std::move(Value); }
     void setExclusive(bool Value) noexcept { Exclusive = Value; }

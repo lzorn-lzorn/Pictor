@@ -562,6 +562,12 @@ std::vector<uint8_t> RDGInternal::cullPasses(RDG const& Graph, std::vector<Edge>
     std::vector<uint8_t> Result(PassCount, 0);
     for (uint32_t I = 0; I < PassCount; ++I)
         Result[I] = Forward[I] && Backward[I];
+    // 无资源访问的 pass 携带外部副作用(如设备级一次性上传 —— 评审 2026-12-23
+    // 阴影白图帧内录制), 不在任何 根→…→汇 路径上会被交集裁剪掉, 副作用丢失
+    // → 永不裁剪.
+    for (uint32_t I = 0; I < PassCount; ++I)
+        if (Graph.Passes[I].Accesses.empty())
+            Result[I] = 1;
     // 兜底: 根与汇分属不连通组件时交集为空 —— 退化为并集保留, 外部资源的
     // 读写闭包不得丢失(否则整帧输出为空)
     if (std::none_of(Result.begin(), Result.end(), [](uint8_t V) { return V != 0; }))

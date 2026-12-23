@@ -139,6 +139,65 @@ std::string applyStringList(void* Base, infra::SerdeADT const& Value) {
     return {};
 }
 
+// "hittest-area": false | { "drag": [[x,y,w,h],...], "resize-border": N }.
+//   * 缺省(未写)   → 整个窗口普通区域(HitTestable 保持 true);
+//   * false        → 整个窗口不命中(HitTestable = false, 穿透语义);
+//   * 对象         → 显式拖动区域 + resize 边框带(窗口本地坐标).
+std::string applyHitTestArea(void* Base, infra::SerdeADT const& Value) {
+    auto* Schema = static_cast<UIWindowSchema*>(Base);
+    Schema->HitTestAreaSpecified = true;
+    if (Value.isBool())
+    {
+        if (!Value.asBool())
+        {
+            Schema->HitTestDisabled = true;
+        }
+        return {};
+    }
+    if (!Value.isObject())
+    {
+        return "期望 bool 或 { \"drag\", \"resize-border\" } 对象";
+    }
+    infra::WindowHitTestArea Area;
+    for (auto const& [Key, Item] : Value.asObject())
+    {
+        if (Key == "drag")
+        {
+            if (!Item.isArray())
+            {
+                return "hittest-area.drag: 期望矩形数组 [[x,y,w,h], ...]";
+            }
+            for (infra::SerdeADT const& RectAdt : Item.asArray())
+            {
+                if (!RectAdt.isArray() || RectAdt.asArray().size() != 4)
+                {
+                    return "hittest-area.drag: 每项须为 [x, y, w, h]";
+                }
+                Area.DragAreas.push_back(infra::Rectangle{
+                    static_cast<int32_t>(RectAdt.asArray()[0].asDouble()),
+                    static_cast<int32_t>(RectAdt.asArray()[1].asDouble()),
+                    static_cast<int32_t>(RectAdt.asArray()[2].asDouble()),
+                    static_cast<int32_t>(RectAdt.asArray()[3].asDouble())});
+            }
+        }
+        else if (Key == "resize-border" || Key == "resize_border")
+        {
+            auto Border = infra::fromAdt<int64_t>(Item);
+            if (!Border || *Border < 0)
+            {
+                return "hittest-area.resize-border: 期望非负整数";
+            }
+            Area.ResizeBorder = static_cast<uint32_t>(*Border);
+        }
+        else
+        {
+            return "hittest-area: 未知键 \"" + std::string(Key) + "\"";
+        }
+    }
+    Schema->HitTestArea = std::move(Area);
+    return {};
+}
+
 // ============================ schema 字段表 =================================
 // 规范键 kebab-case("always-on-top"); 旧 snake_case 键保留兼容(别名直达).
 
@@ -177,6 +236,10 @@ inline constexpr std::array UIWindowSchemaFields = {
     field<UIWindowSchema, &UIWindowSchema::setHideAnimation>("hide-animation"),
     field<UIWindowSchema, &UIWindowSchema::setAnimationDuration>("animation-duration"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setActivateOnShow>("activate-on-show"),
+    // 外观(数据型)
+    fieldValue<UIWindowSchema, &UIWindowSchema::setOpacity>("opacity"),
+    field<UIWindowSchema, &UIWindowSchema::setAspectRatio>("aspect-ratio"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setIcon>("icon"),
     // 层级与互斥
     fieldValue<UIWindowSchema, &UIWindowSchema::setGroup>("group"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setExclusive>("exclusive"),
@@ -199,6 +262,7 @@ inline constexpr std::array UIWindowSchemaFields = {
     // 复合字段
     FieldSpec{"audio", &applyAudioConfig},
     FieldSpec{"events", &applyWindowEvents},
+    FieldSpec{"hittest-area", &applyHitTestArea},
     FieldSpec{"tags", &applyStringList<&UIWindowSchema::setTags>},
     FieldSpec{"accepts-drop", &applyStringList<&UIWindowSchema::setAcceptsDrop>},
     FieldSpec{"child-windows", &applyStringList<&UIWindowSchema::setChildWindows>},

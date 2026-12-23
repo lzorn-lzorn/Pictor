@@ -1118,9 +1118,8 @@ struct GraphicsPipelineDescriptor {
     MultisampleState                 Multisample{};
     DepthStencilState                DepthStencil{};
     BlendState                       Blend{};
-    // 注: infra::Flags 的 operator| 仅作用于 Flags 对象; 默认成员初始化中
-    // 用 Flags(枚举) | 枚举 构造(裸枚举 | 裸枚举的自由函数在 infra 命名空间,
-    // 此处 ADL 不可见).
+    // 注: infra::Flags 刻意不提供 裸枚举|裸枚举 重载, 组合从 Flags(枚举) 开始;
+    // 右侧再与裸枚举混用由成员重载完成.
     EDynamicStates DynamicStates{ infra::Flags<EDynamicState_t>(EDynamicState_t::Viewport) | EDynamicState_t::Scissor };
     std::shared_ptr<RPipelineCache>  Cache;
     std::string                      DebugName;

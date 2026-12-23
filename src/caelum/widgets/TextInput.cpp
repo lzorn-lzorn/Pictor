@@ -360,7 +360,16 @@ std::string TextInput::displayText() const
     {
         return Buffer;
     }
-    return std::string(codepointCount(Buffer), '•');
+    // U+2022 圆点(•)的 UTF-8 字节序列; 按码点数重复拼接(密码遮蔽, 每码点一圆点).
+    static constexpr std::string_view Bullet = "\xE2\x80\xA2";
+    size_t const Count = codepointCount(Buffer);
+    std::string Out;
+    Out.reserve(Count * Bullet.size());
+    for (size_t I = 0; I < Count; ++I)
+    {
+        Out.append(Bullet);
+    }
+    return Out;
 }
 
 Vec2f TextInput::onMeasure(MeasureConstraints) const
