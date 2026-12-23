@@ -86,6 +86,9 @@ static_assert(sizeof(SceneObjectPush) == 80);
 // ============================================================================
 inline constexpr uint32_t SceneCsmUboBinding    = 3;
 inline constexpr uint32_t MaxShadowCascades     = 4;
+// #9 IBL: set0/binding4 = 环境立方图 CIS, binding5 = BRDF LUT CIS。
+inline constexpr uint32_t SceneEnvBinding       = 4;
+inline constexpr uint32_t SceneBrdfLutBinding   = 5;
 // 阴影管线 push constant: SceneObjectPush(80B) + uint32 cascadeIndex(offset 80)。
 inline constexpr uint32_t ShadowPushCascadeOffset = sizeof(SceneObjectPush);
 

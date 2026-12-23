@@ -111,5 +111,7 @@ inline constexpr std::string_view BloomBlurShader{"bloom_blur"};
 inline constexpr std::string_view BloomCompositeShader{"bloom_composite"};
 inline constexpr std::string_view CullShader{"cull"};             // GPU 视锥剔除(compute)
 inline constexpr std::string_view ClusterShader{"cluster"};       // 前向+灯光聚类(compute)
+inline constexpr std::string_view BrdfLutShader{"brdf_lut"};      // #9 BRDF 积分 LUT(compute)
+inline constexpr std::string_view EnvCubemapShader{"env_cubemap"}; // #9 程序化环境立方图(compute)
 
 } // namespace pictor::mirfak::shaders

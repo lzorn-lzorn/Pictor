@@ -349,9 +349,13 @@ Module ParseModule(std::filesystem::path const& Path)
             break;
         }
         case OpTypeImage: {
-            if (WordCount < 8) break;
+            if (WordCount < 9) break;
             TypeInfo T; T.Kind = TypeInfo::Kind::Image;
-            T.ComponentType = W[2]; T.Sampled = W[6];
+            // 操作数: ResultType, ResultId, SampledType, Dim, Depth, Arrayed,
+            // MS, Sampled, Format → Sampled = W[7](0 未知/1 采样/2 存储)。
+            // 修复: 原取 W[6](MS 标志) —— 存储图(RWTexture*)被误分类为
+            // SampledImage, IBL compute 布局/绑定组类型错配(生成内容不可见)。
+            T.ComponentType = W[2]; T.Sampled = W[7];
             M.Types[W[1]] = T;
             break;
         }

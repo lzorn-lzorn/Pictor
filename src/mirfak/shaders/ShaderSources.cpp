@@ -31,6 +31,8 @@
 #include "bloom_composite_frag_spv.h"
 #include "cull_comp_spv.h"
 #include "cluster_comp_spv.h"
+#include "brdf_lut_comp_spv.h"
+#include "env_cubemap_comp_spv.h"
 
 namespace pictor::mirfak::shaders {
 
@@ -63,6 +65,8 @@ BuiltinShader const GBuiltinShaders[] = {
     { BloomCompositeShader, rhi::EShaderStage_t::Pixel,  SpvSpan(bloom_composite_frag_spv) },
     { CullShader,           rhi::EShaderStage_t::Compute, SpvSpan(cull_comp_spv) },
     { ClusterShader,        rhi::EShaderStage_t::Compute, SpvSpan(cluster_comp_spv) },
+    { BrdfLutShader,        rhi::EShaderStage_t::Compute, SpvSpan(brdf_lut_comp_spv) },
+    { EnvCubemapShader,     rhi::EShaderStage_t::Compute, SpvSpan(env_cubemap_comp_spv) },
 };
 
 } // namespace

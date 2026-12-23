@@ -325,15 +325,39 @@ struct SceneRenderGraph::Impl
     std::shared_ptr<rhi::RImageView>       DefaultOrmView;
     std::shared_ptr<rhi::RSampler>         DefaultMaterialSampler;  // Linear + Repeat
     std::shared_ptr<rhi::RBindGroup>       DefaultMaterialGroup;
-    // 挂起的默认纹理上传(帧内录制, 与白图上传同模式): {图像, staging, 宽, 高}。
+    // 挂起的默认纹理上传(帧内录制, 与白图上传同模式): {图像, staging, 宽, 高, 层数}。
     struct DefaultTexUpload
     {
         std::shared_ptr<rhi::RImage> Image;
         std::shared_ptr<rhi::RBuffer> Staging;
         uint32_t Width{0};
         uint32_t Height{0};
+        uint32_t LayerCount{1};
     };
     std::vector<DefaultTexUpload> PendingDefaultUploads;
+
+    // ---- #9 IBL: 环境立方图 + BRDF LUT(启动帧一次性 compute 生成) ----
+    std::shared_ptr<rhi::RBindGroupLayout> IblComputeLayout;    // set0 = binding0 StorageTexture
+    std::shared_ptr<rhi::RPipelineLayout>  IblComputePipelineLayout;
+    std::shared_ptr<rhi::RPipeline>        BrdfLutPipeline;
+    std::shared_ptr<rhi::RPipeline>        EnvCubemapPipeline;
+    std::shared_ptr<rhi::RImage>           BrdfLutImage;        // 256×256 RG16F
+    std::shared_ptr<rhi::RImageView>       BrdfLutView;
+    std::shared_ptr<rhi::RBindGroup>       BrdfLutComputeGroup;
+    bool                                   BrdfLutPending{false};
+    std::shared_ptr<rhi::RImage>           EnvCubeImage;        // 64×64×6 RGBA16F, 4 mips
+    std::shared_ptr<rhi::RImageView>       EnvCubeView;         // compute 写视图(仅 mip 0)
+    std::shared_ptr<rhi::RImageView>       EnvSampleView;       // 采样视图(全 mip; 帧绑定组)
+    std::shared_ptr<rhi::RBindGroup>       EnvComputeGroup;
+    bool                                   EnvPending{false};
+    std::array<float, 3>                   EnvSunDir{0.3f, 1.0f, 0.2f};
+    float                                  EnvSunIntensity{4.0f};
+    std::shared_ptr<rhi::RSampler>         IblSampler;          // Linear + ClampToEdge + Mip
+    // 生成完成前的兜底(1×1 黑立方图/黑 LUT → IBL 贡献为 0)。
+    std::shared_ptr<rhi::RImage>           DefaultEnvCube;
+    std::shared_ptr<rhi::RImageView>       DefaultEnvCubeView;
+    std::shared_ptr<rhi::RImage>           DefaultLut;
+    std::shared_ptr<rhi::RImageView>       DefaultLutView;
 
     // 白图上传改为帧内录制(评审 2026-12-23): 旧直提提交(独立命令列表 +
     // Queue->submit + Fence->wait)与 RhiThread 的帧提交并发使用同一 VkQueue
@@ -533,6 +557,21 @@ struct SceneRenderGraph::Impl
             rhi::EDescriptorType::UniformBuffer,
             1,
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex) | rhi::EShaderStage_t::Pixel,
+            {},
+        });
+        // #9 IBL: 环境立方图 + BRDF LUT 组合采样器(Pixel)。
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            SceneEnvBinding,
+            rhi::EDescriptorType::CombinedImageSampler,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
+            {},
+        });
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            SceneBrdfLutBinding,
+            rhi::EDescriptorType::CombinedImageSampler,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
             {},
         });
         BglDesc.DebugName = "scene_set0";
@@ -1432,6 +1471,17 @@ struct SceneRenderGraph::Impl
         Desc.Entries.push_back(rhi::BindGroupEntry{
             SceneCsmUboBinding, 0,
             rhi::BufferBinding{S.CsmBuffer, 0, sizeof(SceneCsmUniforms)}});
+        // #9 IBL: 环境/BRDF(生成完成前绑 1×1 黑兜底, 贡献为 0)。
+        std::shared_ptr<rhi::RImageView> EnvView = EnvSampleView ? EnvSampleView : DefaultEnvCubeView;
+        std::shared_ptr<rhi::RImageView> LutView = BrdfLutView ? BrdfLutView : DefaultLutView;
+        if (!EnvView || !LutView || !ensureIblSampler()) {
+            LOG_ERROR(LogSceneGraph, "帧 bind group: IBL 兜底资源缺失");
+            return nullptr;
+        }
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            SceneEnvBinding, 0, rhi::CombinedImageSamplerBinding{EnvView, IblSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            SceneBrdfLutBinding, 0, rhi::CombinedImageSamplerBinding{LutView, IblSampler}});
         Desc.DebugName = "scene_frame_bindgroup";
         S.BindGroup = Backend->device().createBindGroup(Desc);
         if (!S.BindGroup) {
@@ -1783,23 +1833,27 @@ struct SceneRenderGraph::Impl
         return DefaultMaterialSampler != nullptr;
     }
 
-    /** @brief 建 1×1 默认纹理(图像 + 视图 + 持久 staging, 挂起帧内上传)。 */
+    /** @brief 建 1×1 默认纹理(图像 + 视图 + 持久 staging, 挂起帧内上传);
+     *         Dim=TextureCube 时层数 6(每层同色)。 */
     void queueDefaultTexture(std::shared_ptr<rhi::RImage>& Image,
                              std::shared_ptr<rhi::RImageView>& View,
-                             uint8_t R, uint8_t G, uint8_t B, uint8_t A)
+                             uint8_t R, uint8_t G, uint8_t B, uint8_t A,
+                             rhi::EImageDimension Dim = rhi::EImageDimension::Texture2D)
     {
         rhi::RDevice& Device = Backend->device();
         if (View) {
             return;   // 已就绪
         }
+        uint32_t const Layers = (Dim == rhi::EImageDimension::Cube
+                                 || Dim == rhi::EImageDimension::Texture2DArray) ? 6u : 1u;
         rhi::ImageDescriptor Desc;
         Desc.Format = rhi::EFormat::RGBA8_UNorm;
-        Desc.Dimension = rhi::EImageDimension::Texture2D;
+        Desc.Dimension = Dim;
         Desc.Width = 1;
         Desc.Height = 1;
         Desc.Depth = 1;
         Desc.MipLevels = 1;
-        Desc.ArrayLayers = 1;
+        Desc.ArrayLayers = Layers;
         Desc.Samples = rhi::ESampleCount::Count1;
         Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled) | rhi::EImageUsage_t::TransferDst;
         Desc.SharingMode = rhi::ESharingMode::Exclusive;
@@ -1808,8 +1862,8 @@ struct SceneRenderGraph::Impl
         Desc.DebugName = "scene_default_tex";
         Image = Device.createImage(Desc);
         View = Image ? Device.createImageView(rhi::ImageViewDescriptor{
-                           Image, rhi::EFormat::RGBA8_UNorm, rhi::EImageDimension::Texture2D,
-                           rhi::EImageAspect::Color, 0, 1, 0, 1})
+                           Image, rhi::EFormat::RGBA8_UNorm, Dim,
+                           rhi::EImageAspect::Color, 0, 1, 0, Layers})
                      : nullptr;
         if (!Image || !View) {
             LOG_ERROR(LogSceneGraph, "默认材质纹理创建失败");
@@ -1818,7 +1872,7 @@ struct SceneRenderGraph::Impl
             return;
         }
         rhi::BufferDescriptor StagingDesc;
-        StagingDesc.Size = 4;
+        StagingDesc.Size = static_cast<uint64_t>(Layers) * 4;
         StagingDesc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::TransferSrc);
         StagingDesc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
         StagingDesc.PersistentlyMapped = true;
@@ -1828,15 +1882,20 @@ struct SceneRenderGraph::Impl
             LOG_ERROR(LogSceneGraph, "默认材质纹理 staging 创建失败");
             return;
         }
-        void* Mapped = Staging->map(0, 4);
+        void* Mapped = Staging->map(0, static_cast<uint64_t>(Layers) * 4);
         if (!Mapped) {
             LOG_ERROR(LogSceneGraph, "默认材质纹理 staging 映射失败");
             return;
         }
         auto* Pixels = static_cast<uint8_t*>(Mapped);
-        Pixels[0] = R; Pixels[1] = G; Pixels[2] = B; Pixels[3] = A;
+        for (uint32_t L = 0; L < Layers; ++L) {
+            Pixels[L * 4 + 0] = R;
+            Pixels[L * 4 + 1] = G;
+            Pixels[L * 4 + 2] = B;
+            Pixels[L * 4 + 3] = A;
+        }
         Staging->unmap();
-        PendingDefaultUploads.push_back(DefaultTexUpload{Image, Staging, 1, 1});
+        PendingDefaultUploads.push_back(DefaultTexUpload{Image, Staging, 1, 1, Layers});
     }
 
     /** @brief 默认材质资源(白/法线/ORM 1×1 图 + 零值 UBO; 懒建)。 */
@@ -1918,10 +1977,178 @@ struct SceneRenderGraph::Impl
     }
 
 
-    // ---- 白图/默认纹理帧内上传 pass(声明期在 Passes 首位; 仅在挂起时存在) ----
+    // ========================================================================
+    // #9 IBL: 环境立方图 + BRDF LUT(启动帧 compute 生成)
+    // ========================================================================
+
+    bool ensureIblSampler()
+    {
+        if (IblSampler) {
+            return true;
+        }
+        rhi::SamplerDescriptor Desc;
+        Desc.MinFilter = rhi::EFilterMode::Linear;
+        Desc.MagFilter = rhi::EFilterMode::Linear;
+        Desc.MipFilter = rhi::EFilterMode::Linear;
+        Desc.AddressU = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.AddressV = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.AddressW = rhi::ESamplerAddressMode::ClampToEdge;
+        Desc.MaxAnisotropy = 1.0f;
+        Desc.DebugName = "scene_ibl_sampler";
+        IblSampler = Backend->device().createSampler(Desc);
+        return IblSampler != nullptr;
+    }
+
+    bool ensureIblLayouts()
+    {
+        if (IblComputeLayout && IblComputePipelineLayout) {
+            return true;
+        }
+        rhi::RDevice& Device = Backend->device();
+        rhi::BindGroupLayoutDescriptor BglDesc;
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            0,
+            rhi::EDescriptorType::StorageImage,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute),
+            {},
+        });
+        BglDesc.DebugName = "ibl_compute_set0";
+        IblComputeLayout = Device.createBindGroupLayout(BglDesc);
+        if (!IblComputeLayout) {
+            LOG_ERROR(LogSceneGraph, "IBL compute 布局创建失败");
+            return false;
+        }
+        rhi::PipelineLayoutDescriptor LayoutDesc;
+        LayoutDesc.BindGroupLayouts = {IblComputeLayout};
+        LayoutDesc.PushConstantRanges.push_back(rhi::PushConstantRange{
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute),
+            0,
+            32,   // uint4 + float4(env 生成参数)
+        });
+        LayoutDesc.DebugName = "ibl_compute_pipeline_layout";
+        IblComputePipelineLayout = Device.createPipelineLayout(LayoutDesc);
+        if (!IblComputePipelineLayout) {
+            LOG_ERROR(LogSceneGraph, "IBL compute 管线布局创建失败");
+            return false;
+        }
+        return true;
+    }
+
+    /** @brief BRDF LUT 资源(256×256 RG16F; 懒建 + 挂起启动帧生成)。 */
+    void ensureBrdfLutResources()
+    {
+        if (BrdfLutView) {
+            return;
+        }
+        rhi::RDevice& Device = Backend->device();
+        rhi::ImageDescriptor Desc;
+        Desc.Format = rhi::EFormat::RG16_Float;
+        Desc.Dimension = rhi::EImageDimension::Texture2D;
+        Desc.Width = 256;
+        Desc.Height = 256;
+        Desc.Depth = 1;
+        Desc.MipLevels = 1;
+        Desc.ArrayLayers = 1;
+        Desc.Samples = rhi::ESampleCount::Count1;
+        Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled)
+            | rhi::EImageUsage_t::Storage;
+        Desc.SharingMode = rhi::ESharingMode::Exclusive;
+        Desc.Tiling = rhi::EImageTiling::Optimal;
+        Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+        Desc.DebugName = "scene_brdf_lut";
+        BrdfLutImage = Device.createImage(Desc);
+        BrdfLutView = BrdfLutImage ? Device.createImageView(rhi::ImageViewDescriptor{
+                                         BrdfLutImage, rhi::EFormat::RG16_Float,
+                                         rhi::EImageDimension::Texture2D, rhi::EImageAspect::Color,
+                                         0, 1, 0, 1})
+                                   : nullptr;
+        if (!BrdfLutImage || !BrdfLutView) {
+            LOG_ERROR(LogSceneGraph, "BRDF LUT 创建失败");
+            BrdfLutImage.reset();
+            BrdfLutView.reset();
+            return;
+        }
+        BrdfLutPending = true;
+    }
+
+    /** @brief 环境立方图资源(64×64×6 RGBA16F, 4 mips; 懒建 + 挂起启动帧生成)。 */
+    void ensureEnvResources(scene::RenderScene const& Scene)
+    {
+        if (EnvCubeView) {
+            return;
+        }
+        // 太阳方向/强度(大气参数; #8 大气散射落地后由 Sky LUT 接管)。
+        infra::Vec3f Sun = Scene.atmosphere().SunDirection.normalized(infra::Vec3f{0.3f, 1.0f, 0.2f});
+        EnvSunDir = {Sun.x(), Sun.y(), Sun.z()};
+        EnvSunIntensity = 4.0f;
+
+        rhi::RDevice& Device = Backend->device();
+        rhi::ImageDescriptor Desc;
+        Desc.Format = rhi::EFormat::RGBA16_Float;
+        Desc.Dimension = rhi::EImageDimension::Texture2DArray;
+        Desc.Width = 64;
+        Desc.Height = 64;
+        Desc.Depth = 1;
+        Desc.MipLevels = 4;
+        Desc.ArrayLayers = 6;
+        Desc.Samples = rhi::ESampleCount::Count1;
+        Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled)
+            | rhi::EImageUsage_t::Storage
+            | rhi::EImageUsage_t::TransferSrc | rhi::EImageUsage_t::TransferDst;
+        Desc.SharingMode = rhi::ESharingMode::Exclusive;
+        Desc.Tiling = rhi::EImageTiling::Optimal;
+        Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+        Desc.DebugName = "scene_env_cube";
+        EnvCubeImage = Device.createImage(Desc);
+        // compute 写视图仅 mip 0(imageStore 只能写视图基础 mip; 其余 mip 经
+        // 帧内 blit 降采样生成); 采样视图含全部 mip。
+        EnvCubeView = EnvCubeImage ? Device.createImageView(rhi::ImageViewDescriptor{
+                                         EnvCubeImage, rhi::EFormat::RGBA16_Float,
+                                         rhi::EImageDimension::Texture2DArray, rhi::EImageAspect::Color,
+                                         0, 1, 0, 6})
+                                   : nullptr;
+        EnvSampleView = EnvCubeImage ? Device.createImageView(rhi::ImageViewDescriptor{
+                                           EnvCubeImage, rhi::EFormat::RGBA16_Float,
+                                           rhi::EImageDimension::Texture2DArray, rhi::EImageAspect::Color,
+                                           0, 4, 0, 6})
+                                     : nullptr;
+        if (!EnvCubeImage || !EnvCubeView || !EnvSampleView) {
+            LOG_ERROR(LogSceneGraph, "环境立方图创建失败");
+            EnvCubeImage.reset();
+            EnvCubeView.reset();
+            EnvSampleView.reset();
+            return;
+        }
+        EnvPending = true;
+    }
+
+    /** @brief IBL 兜底资源(1×1 黑立方图 + 黑 LUT; 生成前绑定, 贡献为 0)。 */
+    void ensureIblDefaults()
+    {
+        queueDefaultTexture(DefaultEnvCube, DefaultEnvCubeView, 0, 0, 0, 255,
+                            rhi::EImageDimension::Texture2DArray);
+        queueDefaultTexture(DefaultLut, DefaultLutView, 0, 0, 0, 255);
+    }
+
+    /** @brief 环境/BRDF compute 绑定组(每资源一张; 懒建)。 */
+    std::shared_ptr<rhi::RBindGroup> ensureIblComputeGroup(std::shared_ptr<rhi::RImageView> const& View)
+    {
+        if (!ensureIblLayouts() || !View) {
+            return nullptr;
+        }
+        rhi::BindGroupDescriptor Desc;
+        Desc.Layout = IblComputeLayout;
+        Desc.Entries.push_back(rhi::BindGroupEntry{0, 0, rhi::StorageTextureBinding{View}});
+        Desc.DebugName = "ibl_compute_bindgroup";
+        return Backend->device().createBindGroup(Desc);
+    }
+
+
+    // ---- 白图/默认纹理/IBL 启动帧上传 pass(声明期在 Passes 首位; 仅挂起时存在) ----
     void declareWhiteUpload(ScenePassDeclare& D)
     {
-        if (!WhiteUploadPending && PendingDefaultUploads.empty()) {
+        if (!WhiteUploadPending && PendingDefaultUploads.empty() && !BrdfLutPending && !EnvPending) {
             return;
         }
         // 评审修复(2026-12-24): 显式 RDG 依赖 —— 对同步 token 缓冲声明
@@ -1938,69 +2165,177 @@ struct SceneRenderGraph::Impl
 
     void recordWhiteUpload(rdg::PassContext& Ctx)
     {
-        if (!WhiteUploadPending || !ShadowWhiteStaging || !ShadowWhiteImage) {
-            return;
-        }
         rhi::RCommandList& CommandList = Ctx.CommandList;
-        rhi::ImageBarrier ToCopyDst{
-            ShadowWhiteImage,
-            rhi::EResourceState::Undefined,
-            rhi::EResourceState::CopyDst,
-            {rhi::EImageAspect::Depth, 0, 1, 0, 1},
-            std::nullopt,
-            std::nullopt,
-        };
-        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopyDst, 1));
-        rhi::BufferImageCopyRegion Region;
-        Region.BufferOffset = 0;
-        Region.BufferRowLength = 0;
-        Region.BufferImageHeight = 0;
-        Region.Image = {rhi::EImageAspect::Depth, 0, 1, 0, 1};
-        Region.ImageOffset = {0, 0, 0};
-        Region.ImageExtent = {1, 1, 1};
-        CommandList.copyBufferToImage(ShadowWhiteStaging, ShadowWhiteImage,
-                                      std::span<rhi::BufferImageCopyRegion const>(&Region, 1));
-        rhi::ImageBarrier ToRead{
-            ShadowWhiteImage,
-            rhi::EResourceState::CopyDst,
-            rhi::EResourceState::ShaderReadOnly,
-            {rhi::EImageAspect::Depth, 0, 1, 0, 1},
-            std::nullopt,
-            std::nullopt,
-        };
-        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
-        WhiteUploadPending = false;   // 录制完毕(随本帧提交统一执行)
+
+        // ---- 阴影白图(独立门控; 评审修复: 原早退按 WhiteUploadPending 门控
+        //      整函数, 阴影禁用时默认纹理/IBL 生成被一并跳过) ----
+        if (WhiteUploadPending && ShadowWhiteStaging && ShadowWhiteImage) {
+            rhi::ImageBarrier ToCopyDst{
+                ShadowWhiteImage,
+                rhi::EResourceState::Undefined,
+                rhi::EResourceState::CopyDst,
+                {rhi::EImageAspect::Depth, 0, 1, 0, 1},
+                std::nullopt,
+                std::nullopt,
+            };
+            CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopyDst, 1));
+            rhi::BufferImageCopyRegion Region;
+            Region.BufferOffset = 0;
+            Region.BufferRowLength = 0;
+            Region.BufferImageHeight = 0;
+            Region.Image = {rhi::EImageAspect::Depth, 0, 1, 0, 1};
+            Region.ImageOffset = {0, 0, 0};
+            Region.ImageExtent = {1, 1, 1};
+            CommandList.copyBufferToImage(ShadowWhiteStaging, ShadowWhiteImage,
+                                          std::span<rhi::BufferImageCopyRegion const>(&Region, 1));
+            rhi::ImageBarrier ToRead{
+                ShadowWhiteImage,
+                rhi::EResourceState::CopyDst,
+                rhi::EResourceState::ShaderReadOnly,
+                {rhi::EImageAspect::Depth, 0, 1, 0, 1},
+                std::nullopt,
+                std::nullopt,
+            };
+            CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+            WhiteUploadPending = false;   // 录制完毕(随本帧提交统一执行)
+        }
         // ---- H9 材质接线: 挂起的默认材质纹理(白/法线/ORM 1×1)同帧上传 ----
         for (DefaultTexUpload& Up : PendingDefaultUploads) {
             rhi::ImageBarrier ToCopy{
                 Up.Image,
                 rhi::EResourceState::Undefined,
                 rhi::EResourceState::CopyDst,
-                {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                {rhi::EImageAspect::Color, 0, 1, 0, Up.LayerCount},
                 std::nullopt,
                 std::nullopt,
             };
             CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopy, 1));
-            rhi::BufferImageCopyRegion TexRegion;
-            TexRegion.BufferOffset = 0;
-            TexRegion.BufferRowLength = 0;
-            TexRegion.BufferImageHeight = 0;
-            TexRegion.Image = {rhi::EImageAspect::Color, 0, 1, 0, 1};
-            TexRegion.ImageOffset = {0, 0, 0};
-            TexRegion.ImageExtent = {Up.Width, Up.Height, 1};
-            CommandList.copyBufferToImage(Up.Staging, Up.Image,
-                                          std::span<rhi::BufferImageCopyRegion const>(&TexRegion, 1));
+            for (uint32_t L = 0; L < Up.LayerCount; ++L) {
+                rhi::BufferImageCopyRegion TexRegion;
+                TexRegion.BufferOffset = static_cast<uint64_t>(L) * 4;
+                TexRegion.BufferRowLength = 0;
+                TexRegion.BufferImageHeight = 0;
+                TexRegion.Image = {rhi::EImageAspect::Color, 0, 1, L, 1};
+                TexRegion.ImageOffset = {0, 0, 0};
+                TexRegion.ImageExtent = {Up.Width, Up.Height, 1};
+                CommandList.copyBufferToImage(Up.Staging, Up.Image,
+                                              std::span<rhi::BufferImageCopyRegion const>(&TexRegion, 1));
+            }
             rhi::ImageBarrier ToSample{
                 Up.Image,
                 rhi::EResourceState::CopyDst,
                 rhi::EResourceState::ShaderReadOnly,
-                {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                {rhi::EImageAspect::Color, 0, 1, 0, Up.LayerCount},
                 std::nullopt,
                 std::nullopt,
             };
             CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToSample, 1));
         }
         PendingDefaultUploads.clear();   // 录制完毕(随本帧提交统一执行)
+
+        // ---- #9 IBL 启动帧生成: BRDF LUT(256×256 RG16F) ----
+        if (BrdfLutPending && BrdfLutImage && BrdfLutView && ensureIblLayouts()) {
+            auto Cs = Backend->shaders().get(Backend->device(), shaders::BrdfLutShader,
+                                             rhi::EShaderStage_t::Compute);
+            if (Cs && !BrdfLutPipeline) {
+                rhi::ComputePipelineDescriptor Desc;
+                Desc.Layout = IblComputePipelineLayout;
+                Desc.Compute = {Cs, {}};
+                Desc.DebugName = "brdf_lut_pipeline";
+                BrdfLutPipeline = Backend->device().createComputePipeline(Desc);
+            }
+            if (BrdfLutPipeline && !BrdfLutComputeGroup) {
+                BrdfLutComputeGroup = ensureIblComputeGroup(BrdfLutView);
+            }
+            if (BrdfLutPipeline && BrdfLutComputeGroup) {
+                rhi::ImageBarrier ToWrite{BrdfLutImage, rhi::EResourceState::Undefined,
+                                          rhi::EResourceState::ShaderStorage,
+                                          {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                          std::nullopt, std::nullopt};
+                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToWrite, 1));
+                CommandList.bindPipeline(BrdfLutPipeline);
+                std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{BrdfLutComputeGroup};
+                CommandList.bindBindGroups(IblComputePipelineLayout, 0, Groups);
+                CommandList.dispatch(256 / 8, 256 / 8, 1);
+                rhi::ImageBarrier ToRead{BrdfLutImage, rhi::EResourceState::ShaderStorage,
+                                         rhi::EResourceState::ShaderReadOnly,
+                                         {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                                         std::nullopt, std::nullopt};
+                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+                BrdfLutPending = false;
+            }
+        }
+
+        // ---- #9 IBL 启动帧生成: 程序化环境立方图(6 面 × 4 mips) ----
+        if (EnvPending && EnvCubeImage && EnvCubeView && ensureIblLayouts()) {
+            auto Cs = Backend->shaders().get(Backend->device(), shaders::EnvCubemapShader,
+                                             rhi::EShaderStage_t::Compute);
+            if (Cs && !EnvCubemapPipeline) {
+                rhi::ComputePipelineDescriptor Desc;
+                Desc.Layout = IblComputePipelineLayout;
+                Desc.Compute = {Cs, {}};
+                Desc.DebugName = "env_cubemap_pipeline";
+                EnvCubemapPipeline = Backend->device().createComputePipeline(Desc);
+            }
+            if (EnvCubemapPipeline && !EnvComputeGroup) {
+                EnvComputeGroup = ensureIblComputeGroup(EnvCubeView);
+            }
+            if (EnvCubemapPipeline && EnvComputeGroup) {
+                rhi::ImageBarrier ToWrite{EnvCubeImage, rhi::EResourceState::Undefined,
+                                          rhi::EResourceState::ShaderStorage,
+                                          {rhi::EImageAspect::Color, 0, 1, 0, 6},
+                                          std::nullopt, std::nullopt};
+                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToWrite, 1));
+                CommandList.bindPipeline(EnvCubemapPipeline);
+                std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{EnvComputeGroup};
+                CommandList.bindBindGroups(IblComputePipelineLayout, 0, Groups);
+                // imageStore 只能写视图基础 mip → compute 仅生成 mip 0, 其余
+                // mip 经 blit 降采样(同一图像内 blit 需 GENERAL 布局)。
+                for (uint32_t Face = 0; Face < 6; ++Face) {
+                    struct EnvPushC {
+                        uint32_t Params[4];     // face, mip, 0, 0
+                        std::array<float, 4> Sun;
+                    };
+                    EnvPushC const Push{{Face, 0u, 0, 0},
+                                        {EnvSunDir[0], EnvSunDir[1], EnvSunDir[2],
+                                         EnvSunIntensity}};
+                    CommandList.pushConstants(IblComputePipelineLayout,
+                                  infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Compute),
+                                  0,
+                                  std::span<std::byte const>{
+                                      reinterpret_cast<std::byte const*>(&Push), sizeof(Push)});
+                    CommandList.dispatch((64 + 7) / 8, (64 + 7) / 8, 1);
+                }
+                rhi::ImageBarrier ToGeneral{EnvCubeImage, rhi::EResourceState::ShaderStorage,
+                                            rhi::EResourceState::General,
+                                            {rhi::EImageAspect::Color, 0, 4, 0, 6},
+                                            std::nullopt, std::nullopt};
+                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToGeneral, 1));
+                // mip N → N+1 降采样(线性过滤; 64→32→16→8)。
+                for (uint32_t Mip = 0; Mip + 1 < 4; ++Mip) {
+                    uint32_t const SrcW = 64u >> Mip;
+                    uint32_t const DstW = SrcW / 2;
+                    rhi::ImageBlitRegion Region;
+                    Region.Source = {rhi::EImageAspect::Color, Mip, 1, 0, 6};
+                    Region.Destination = {rhi::EImageAspect::Color, Mip + 1, 1, 0, 6};
+                    Region.SourceOffsets = {rhi::ImageOffset3D{0, 0, 0},
+                                            rhi::ImageOffset3D{static_cast<int32_t>(SrcW),
+                                                               static_cast<int32_t>(SrcW), 1}};
+                    Region.DestinationOffsets = {rhi::ImageOffset3D{0, 0, 0},
+                                                 rhi::ImageOffset3D{static_cast<int32_t>(DstW),
+                                                                    static_cast<int32_t>(DstW), 1}};
+                    CommandList.blitImage(EnvCubeImage, EnvCubeImage,
+                                          std::span<rhi::ImageBlitRegion const>(&Region, 1),
+                                          rhi::EFilterMode::Linear);
+                }
+                rhi::ImageBarrier ToRead{EnvCubeImage, rhi::EResourceState::General,
+                                         rhi::EResourceState::ShaderReadOnly,
+                                         {rhi::EImageAspect::Color, 0, 4, 0, 6},
+                                         std::nullopt, std::nullopt};
+                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+                EnvPending = false;
+            }
+        }
     }
 
     // ========================================================================
@@ -2304,10 +2639,11 @@ struct SceneRenderGraph::Impl
     void declareGeometry(ScenePassDeclare& D)
     {
         // 评审修复(2026-12-24): 白图上传同步 token 的 read —— 白图/默认材质
-        // 纹理挂起上传(上传 pass 存在的帧)时, 本 pass 与上传 pass 建立显式
-        // RAW 依赖(上传 → 本 pass 采样)。稳态帧(pending 全空)不声明, 零额外
+        // 纹理/IBL 资源挂起上传或生成(startup pass 存在的帧)时, 本 pass 与
+        // startup pass 建立显式 RAW 依赖。稳态帧(pending 全空)不声明, 零额外
         // 屏障开销。
-        if ((WhiteUploadPending || !PendingDefaultUploads.empty()) && Build.WhiteUploadSync.isValid()) {
+        if ((WhiteUploadPending || !PendingDefaultUploads.empty() || BrdfLutPending || EnvPending)
+            && Build.WhiteUploadSync.isValid()) {
             D.Graph.read(Build.WhiteUploadSync, rdg::ERdgState::CopyDst);
         }
         if (D.ShadowEnabled && D.ShadowMap.isValid()) {
@@ -3060,6 +3396,13 @@ struct SceneRenderGraph::Impl
         // (布局对象作废; 纹理/UBO 资源保留, ensure* 懒重建)。
         MaterialSet2Layout.reset();
         DefaultMaterialGroup.reset();
+        // #9 IBL: compute 布局/管线失效(资源保留, 由 invalidateDeviceResources 清)。
+        IblComputeLayout.reset();
+        IblComputePipelineLayout.reset();
+        BrdfLutPipeline.reset();
+        EnvCubemapPipeline.reset();
+        BrdfLutComputeGroup.reset();
+        EnvComputeGroup.reset();
         // 绑定组缓存(布局对象已作废; 缓冲/映射保留, 由 ensure* 懒重建)。
         BloomBindGroups.clear();
         CullSet1Groups.clear();
@@ -3287,6 +3630,11 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
         Impl->writeCsmUniforms(Ubo.CsmMapped);
     }
 
+    // ---- #9 IBL: 懒建环境/BRDF 资源与兜底(启动帧 startup pass 生成) ----
+    Impl->ensureEnvResources(Scene);
+    Impl->ensureBrdfLutResources();
+    Impl->ensureIblDefaults();
+
     // ---- B2: 实例拍平 + 实例 SSBO 填充(构建期写入, 执行回调只读) ----
     // 相机前向(#3 透明排序的视深轴; W4 相机取自帧视图)。
     infra::Vec3f const CamForward =
@@ -3497,6 +3845,20 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     Impl->DefaultMaterialUbo.reset();
     Impl->DefaultMaterialSampler.reset();
     Impl->PendingDefaultUploads.clear();
+    // #9 IBL: 环境/BRDF 设备资源随设备失效一并作废(ensure* 在新设备懒重建
+    // 并重新挂起启动帧生成)。
+    Impl->BrdfLutImage.reset();
+    Impl->BrdfLutView.reset();
+    Impl->BrdfLutPending = false;
+    Impl->EnvCubeImage.reset();
+    Impl->EnvCubeView.reset();
+    Impl->EnvSampleView.reset();
+    Impl->EnvPending = false;
+    Impl->IblSampler.reset();
+    Impl->DefaultEnvCube.reset();
+    Impl->DefaultEnvCubeView.reset();
+    Impl->DefaultLut.reset();
+    Impl->DefaultLutView.reset();
     Impl->FrameUboRing.clear();
     Impl->DebugVbRing.clear();
     Impl->InstanceSsbRing.clear();

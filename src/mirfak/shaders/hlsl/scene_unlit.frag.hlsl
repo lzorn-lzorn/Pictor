@@ -52,6 +52,12 @@ struct SceneCsm
     float4   AtlasParams;     // x = 级联数, y = 列数, z = 行数, w = 单元格纹素
 };
 [[vk::binding(3, 0)]] ConstantBuffer<SceneCsm> Csm : register(b3);
+// #9 IBL: 环境图(binding4, 6 层 2D 数组; 生成侧 env_cubemap.comp 同约定)
+// + BRDF 积分 LUT(binding5)。
+[[vk::binding(4, 0)]] Texture2DArray EnvArray : register(t4);
+[[vk::binding(4, 0)]] SamplerState EnvSampler : register(s4);
+[[vk::binding(5, 0)]] Texture2D BrdfLut : register(t5);
+[[vk::binding(5, 0)]] SamplerState BrdfSampler : register(s5);
 
 [[vk::binding(4, 1)]] StructuredBuffer<uint> ClusterOffsets : register(t4);
 [[vk::binding(5, 1)]] StructuredBuffer<uint> LightIndexList : register(t5);
@@ -90,6 +96,39 @@ struct PSInput
     float4 LightClip : TEXCOORD2;
     float2 UV        : TEXCOORD3;
 };
+
+// 方向 → (面, 面内 UV)(与 env_cubemap.comp 的 LayerToDir 互逆; 层序
+// +X,-X,+Y,-Y,+Z,-Z)。
+uint DirToFaceUv(float3 D, out float2 Uv)
+{
+    float Ax = abs(D.x), Ay = abs(D.y), Az = abs(D.z);
+    float2 P;
+    uint Face;
+    if (Ax >= Ay && Ax >= Az)
+    {
+        Face = D.x > 0.0 ? 0u : 1u;
+        P = D.x > 0.0 ? float2(-D.z, -D.y) / Ax : float2(D.z, -D.y) / Ax;
+    }
+    else if (Ay >= Az)
+    {
+        Face = D.y > 0.0 ? 2u : 3u;
+        P = D.y > 0.0 ? float2(D.x, D.z) / Ay : float2(D.x, -D.z) / Ay;
+    }
+    else
+    {
+        Face = D.z > 0.0 ? 4u : 5u;
+        P = D.z > 0.0 ? float2(D.x, -D.y) / Az : float2(-D.x, -D.y) / Az;
+    }
+    Uv = P * 0.5 + 0.5;
+    return Face;
+}
+
+float3 SampleEnvArray(float3 Dir, float Mip)
+{
+    float2 Uv;
+    uint Face = DirToFaceUv(normalize(Dir), Uv);
+    return EnvArray.SampleLevel(EnvSampler, float3(Uv, float(Face)), Mip).rgb;
+}
 
 // PCF 3×3 深度比较阴影因子(#7 CSM): 1.0 = 全亮, 0.0 = 全暗。
 // WorldPos = 世界位置; ViewZ = 视空间深度(SV_Position.w)用于级联选择;
@@ -367,6 +406,16 @@ float4 main(PSInput Input) : SV_Target
         }
     }
 
+    // ---- #9 IBL(分裂和): 漫反射(粗糙 mip 卷积)+ 镜面(预滤波 mip × BRDF LUT) ----
+    // 环境强度与太阳强度在 env_cubemap 生成时已烘焙; Ambient 仅作兜底基底。
+    float3 Rdir = reflect(-V, N);
+    float3 Irradiance = SampleEnvArray(N, 3.0);
+    float3 Prefiltered = SampleEnvArray(Rdir, Roughness * 3.0);
+    float2 Lut = BrdfLut.SampleLevel(BrdfSampler, float2(NoV, Roughness), 0).rg;
+    float3 KdIbl = (1.0 - F0) * (1.0 - Metallic);
+    float3 IblDiffuse = BaseColor * Irradiance * KdIbl * AoTerm;
+    float3 IblSpecular = Prefiltered * (F0 * Lut.x + Lut.y) * AoTerm;
+
     float3 Emissive = Material.Emissive.rgb * Material.Emissive.a;
-    return float4(BaseColor * (Lighting + Specular) * AoTerm + Emissive, Alpha);
+    return float4(BaseColor * (Lighting + Specular) * AoTerm + Emissive + IblDiffuse + IblSpecular, Alpha);
 }

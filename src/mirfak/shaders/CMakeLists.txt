@@ -37,7 +37,9 @@ set(MirfakShaderManifests
     "bloom_blur:fullscreen.vert,bloom_blur.frag"
     "bloom_composite:fullscreen.vert,bloom_composite.frag"
     "cull:cull.comp"
-    "cluster:cluster.comp")
+    "cluster:cluster.comp"
+    "brdf_lut:brdf_lut.comp"
+    "env_cubemap:env_cubemap.comp")
 
 mirfak_configure_shaders(MirfakShaders ${CMAKE_CURRENT_SOURCE_DIR}/hlsl
     REFLECT_TARGET MirfakShaderReflect
