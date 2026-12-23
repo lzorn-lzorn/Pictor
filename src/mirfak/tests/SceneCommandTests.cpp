@@ -12,6 +12,8 @@
 #include "SceneTestHelpers.hpp"
 
 #include <cstdint>
+#include <optional>
+#include <thread>
 
 #include <infra/containers/MPMCQueue.hpp>
 #include <infra/math/Matrix.hpp>
@@ -209,4 +211,54 @@ TEST_CASE(EndFrameKeepsFrontTransformAcrossSwap)
     Scene.drainCommands();
     Scene.endFrame();
     CHECK(scenetest::frontMatrix(Scene, Proxy.ref()) == T2.toMatrix());
+}
+
+// 评审修复(C3)回归用例: 握手未完成即析构代理, 渲染线程随后 drain 在途
+// Create —— 析构须等待握手回填完成才返回, drain 的 store 不会写已析构内存。
+TEST_CASE(ProxyDestroyedBeforeHandshakeDrainSafe)
+{
+    RenderScene Scene;
+    std::optional<std::thread> Drainer;
+    {
+        MeshRenderProxy Proxy(Scene.commands());
+        Proxy.create(EInstanceKind::StaticMesh, EInstanceFlags::Visible, scenetest::makeMesh(),
+                     scenetest::makeBox({0.0f, 0.0f, -5.0f}, 1.0f),
+                     scenetest::makeTransform({0.0f, 0.0f, -5.0f}));
+        CHECK(!Proxy.isRefValid()); // Create 在途: 握手未完成
+
+        // 渲染线程角色: 与代理析构并发地 drain 在途 Create(握手回填)。
+        Drainer.emplace([&Scene] { Scene.drainCommands(); });
+        // 作用域结束触发析构: 修复后析构轮询握手单元格直至回填完成才返回,
+        // 渲染线程在 store 之后不再触碰 RefCell → 无 UAF。
+    }
+    Drainer->join();
+    // 消费析构在握手完成后补发的 Destroy(若 Drainer 未及排空)。
+    Scene.drainCommands();
+    Scene.refitDynamicBvh();
+
+    // 槽位已归还: 首槽世代由 1 → 2, BVH 叶清空(不崩溃且不泄漏)。
+    RSceneInstance const* Slot = Scene.tryGetInstance(1);
+    CHECK(Slot != nullptr);
+    CHECK_EQ(Slot->Epoch, 2u);
+    CHECK(Slot->BvhLeaf == Bvh::InvalidNode);
+}
+
+// 评审修复(L9)回归用例: create-after-destroy 为 no-op, 不产生任何命令/实例。
+TEST_CASE(CreateAfterDestroyIsNoOp)
+{
+    RenderScene Scene;
+    MeshRenderProxy Proxy(Scene.commands());
+
+    Proxy.destroy(); // 尚未创建即销毁: 置 Destroyed
+    CHECK(Scene.commands().isEmpty());
+
+    Proxy.create(EInstanceKind::StaticMesh, EInstanceFlags::Visible, scenetest::makeMesh(),
+                 scenetest::makeBox({0.0f, 0.0f, -5.0f}, 1.0f),
+                 scenetest::makeTransform({0.0f, 0.0f, -5.0f}));
+
+    // 无命令入队, 槽位表保持空(仅从未分配, 无 [0] 哨兵 —— allocSlot 未被调用)。
+    CHECK(Scene.commands().isEmpty());
+    Scene.drainCommands();
+    Scene.refitDynamicBvh();
+    CHECK(Scene.instances().empty());
 }

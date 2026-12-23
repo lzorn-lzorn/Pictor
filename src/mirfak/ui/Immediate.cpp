@@ -3,14 +3,20 @@
 //
 // 布局即调用顺序: Begin/End 之间按序调用窗口与控件, 直接产出 UIDrawList
 // (Changed 恒 true, 每帧重建缓冲)。控件交互语义:
-//   button  —— 点击 = 本帧按下(LeftPressed)且非持续按住(LeftHeld), 且鼠标在按钮上;
-//   slider  —— 按住(LeftHeld)或点击(LeftPressed)轨道即跳值, 更新后返回 true;
+//   button  —— 点击 = 本帧按下边沿(LeftPressed)且鼠标在按钮上(不依赖
+//             !LeftHeld 的未定义契约, 见 Immediate.hpp Input 契约);
+//   slider  —— 按住(LeftHeld, 拖拽)或按下边沿(LeftPressed)轨道即跳值,
+//             更新后返回 true; 非有限输入先归零钳制;
 //   窗口    —— 标题条(24px)+ 内容区背景, 整体裁剪到窗口矩形; 控件裁剪到
-//              内容区; 窗口外的控件不响应命中(与裁剪一致)。
+//              内容区; 窗口外的控件不响应命中(与裁剪一致)。窗口为矩形栈:
+//              beginWindow 入栈 / endWindow 出栈, 嵌套时恢复外层上下文;
+//              beginWindow 返回 false(关闭点击)时内部自平衡, 调用方按契约
+//              跳过内容与 endWindow。
 
 #include <mirfak/ui/Immediate.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 
 namespace pictor::mirfak::ui {
@@ -67,7 +73,7 @@ void ImmediateContext::begin(float FrameWidth, float FrameHeight, Input const& I
     LogicalHeight = FrameHeight;
     CurrentWindow = {};
     InWindow      = false;
-    WindowStack   = 0;
+    WindowStack.clear();
 }
 
 void ImmediateContext::end()
@@ -77,7 +83,9 @@ void ImmediateContext::end()
 
 bool ImmediateContext::beginWindow(std::string_view /*Title*/, Rect Bounds, bool* Open)
 {
-    ++WindowStack;
+    // 窗口矩形入栈: 嵌套窗口出栈时按栈恢复外层上下文(修复: 此前仅计数,
+    // 嵌套后恢复的 CurrentWindow 是内层矩形, 外层控件裁剪错位)。
+    WindowStack.push_back(Bounds);
     InWindow      = true;
     CurrentWindow = Bounds;
 
@@ -91,14 +99,22 @@ bool ImmediateContext::beginWindow(std::string_view /*Title*/, Rect Bounds, bool
                  infra::LinearColor4D{0.10f, 0.12f, 0.16f, 0.92f}, WindowClip);
     }
 
-    // 关闭按钮区(标题条右端 20x20): 点击关闭并抑制本帧内容绘制
+    // 关闭按钮区(标题条右端 20x20): 点击关闭并抑制本帧内容绘制。
+    // 点击 = 按下边沿且位于关闭按钮上(不依赖 !LeftHeld)。
     bool CloseClicked = false;
     if (Open != nullptr) {
         Rect const Close{Bounds.X + Bounds.Width - CloseButtonSize, Bounds.Y,
                          CloseButtonSize, CloseButtonSize};
-        if (FrameInput.LeftPressed && !FrameInput.LeftHeld && contains(Close, FrameInput.MouseX, FrameInput.MouseY)) {
+        if (FrameInput.LeftPressed && contains(Close, FrameInput.MouseX, FrameInput.MouseY)) {
             *Open        = false;
             CloseClicked = true;
+            // 自平衡: 调用方按契约跳过本窗口内容与 endWindow —— 这里直接
+            // 出栈并恢复外层上下文, 不污染后续控件状态。
+            WindowStack.pop_back();
+            InWindow = !WindowStack.empty();
+            if (InWindow) {
+                CurrentWindow = WindowStack.back();
+            }
         }
     }
     return !CloseClicked;
@@ -106,10 +122,15 @@ bool ImmediateContext::beginWindow(std::string_view /*Title*/, Rect Bounds, bool
 
 void ImmediateContext::endWindow()
 {
-    if (WindowStack > 0) {
-        --WindowStack;
+    // 与 beginWindow 的入栈配对; beginWindow 返回 false(关闭)时已自平衡,
+    // 调用方按契约跳过 endWindow —— 此处空栈防御性 no-op。
+    if (!WindowStack.empty()) {
+        WindowStack.pop_back();
     }
-    InWindow = WindowStack > 0;
+    InWindow = !WindowStack.empty();
+    if (InWindow) {
+        CurrentWindow = WindowStack.back();
+    }
 }
 
 void ImmediateContext::drawRect(Rect Bounds, infra::LinearColor4D Color, float CornerRadius,
@@ -134,14 +155,19 @@ bool ImmediateContext::button(Rect Bounds, infra::LinearColor4D Color, float Cor
     }
     drawFrame(Bounds, StateColor, CornerRadius);
 
-    // 点击 = 本帧按下且非持续按住, 且鼠标在按钮上
-    return FrameInput.LeftPressed && !FrameInput.LeftHeld && Hovered;
+    // 点击 = 本帧按下边沿且鼠标在按钮上(不依赖 !LeftHeld 的未定义契约)
+    return FrameInput.LeftPressed && Hovered;
 }
 
 bool ImmediateContext::slider(Rect Bounds, float* Value, float Min, float Max)
 {
     if (Value == nullptr) {
         return false;
+    }
+    // 评审修复: inf/NaN 输入会污染 clamp 与比例运算(0*inf = NaN 等)——
+    // 先归零, 再由下方 clamp 落入 [Min,Max]。
+    if (!std::isfinite(*Value)) {
+        *Value = 0.0f;
     }
     // Min/Max 乱序时按区间处理, 值恒 clamp 进 [min, max]
     float const MinValue = std::min(Min, Max);

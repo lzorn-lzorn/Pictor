@@ -8,11 +8,24 @@
 
 #include <mirfak/ui/UI.hpp>
 
+#include <cassert>
+
 namespace pictor::mirfak::ui {
 
 void pushRect(UIDrawList& List, Rect Bounds, infra::LinearColor4D Color,
               std::optional<Rect> Clip, float CornerRadius, uint32_t TextureSlot, bool Textured)
 {
+    // 评审修复: 负/NaN 尺寸产出反向与非有限顶点(下游 AABB/scissor/正交投影
+    // 全乱) —— debug 断言暴露调用方缺陷, 运行时跳过; 零面积矩形不产生几何。
+    // 注: !(W >= 0) 同时捕获负值与 NaN(比较恒 false)。
+    if (!(Bounds.Width >= 0.0f) || !(Bounds.Height >= 0.0f)) {
+        assert(false && "pushRect: 矩形尺寸为负或 NaN");
+        return;
+    }
+    if (Bounds.Width == 0.0f || Bounds.Height == 0.0f) {
+        return;
+    }
+
     uint32_t const FirstVertex = static_cast<uint32_t>(List.Vertices.size());
     uint32_t const FirstIndex  = static_cast<uint32_t>(List.Indices.size());
 
@@ -43,8 +56,8 @@ void pushRect(UIDrawList& List, Rect Bounds, infra::LinearColor4D Color,
         .Textured     = Textured,
     });
 
-    // 注: List.Changed 由生产端维护(保留模式内容不变时置 false 以复用缓冲),
-    // 追加命令本身不覆盖该标志。
+    // 注: List.Changed 由生产端维护(跨线程归属契约见 UI.hpp), 追加命令
+    // 本身不覆盖该标志。
 }
 
 bool UIDrawList::validate() const noexcept

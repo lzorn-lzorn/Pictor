@@ -155,8 +155,9 @@ public:
                 break;
             }
             case EPumpPolicy::WaitTimeout: {
-                uint64_t const Milliseconds = std::min<uint64_t>(
-                    TimeoutMicroseconds / 1000, std::numeric_limits<int32_t>::max());
+                // windows.h 定义 min/max 宏: 括号化抑制宏展开(评审外基础修复)。
+                uint64_t const Milliseconds = (std::min<uint64_t>)(
+                    TimeoutMicroseconds / 1000, (std::numeric_limits<int32_t>::max)());
                 if (SDL_WaitEventTimeout(&Event, static_cast<int32_t>(Milliseconds))) {
                     translate(Event);
                 }

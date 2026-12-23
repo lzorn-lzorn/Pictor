@@ -10,7 +10,8 @@
 // drainCommands() 帧首排空命令队列: Create 分配槽位(世代句柄)并回填握手
 // 单元格; Destroy 世代 +1 归还空闲链; 所有实例定向命令经 (槽位, 世代)
 // 校验, 不符即丢弃(槽位复用后旧命令自然失效); Static 实例收到
-// UpdateTransform 属协议违例(Debug assert, Release 记日志后丢弃)。
+// UpdateTransform 属协议违例(跨信任边界, 所有构建配置统一走降频日志并
+// 丢弃, 不以 assert 终止进程 —— 评审修复 M4)。
 // 变换写入 SoA 双缓冲页(两页同写 → 当帧立即可见 + 换向后不丢), 叶包围盒
 // 就地更新并登记脏叶; refitDynamicBvh() 仅对脏叶上浮 refit。
 // cull() 遍历两棵 BVH 读 Front 变换, 过滤 Visible/Mask, 按
@@ -249,10 +250,11 @@ void RenderScene::applyCommand(SceneCommand const& Command)
                 break; // 旧命令丢弃
             }
             if (hasFlag(Instances[Command.Slot].Flags, EInstanceFlags::Static)) {
-                // 协议违例: 静态实例不允许收变换命令(报告 §4.2)。
-                assert(false && "Static 实例收到 UpdateTransform(协议违例)");
-                // 评审修复: 日志降频 —— 此前每命令一次 stderr 刷屏(违规
-                // 高频调用时日志风暴); 前 3 次逐条, 之后每 1000 次一条。
+                // 协议违例: 静态实例不允许收变换命令(报告 §4.2)。跨信任边界
+                // (游戏线程 → 渲染线程)的协议违例不得以 assert 终止进程 ——
+                // 评审修复(M4): 删除 Debug 硬断言, 所有构建配置统一走降频
+                // 日志路径(前 3 次逐条, 之后每 1000 次一条)并丢弃命令
+                // (Epoch 校验与丢弃语义保持不变)。
                 uint64_t const Count =
                     StaticTransformViolationCount.fetch_add(1, std::memory_order_relaxed);
                 if (Count < 3 || Count % 1000 == 0) {
@@ -292,7 +294,9 @@ void RenderScene::applyCommand(SceneCommand const& Command)
                 break; // 旧命令丢弃
             }
             RSceneInstance& Instance = Instances[Command.Slot];
-            Instance.VisibilityMask = static_cast<uint8_t>(Payload.VisibilityMask & 0xFFu);
+            // 相机掩码(评审修复 M3: 载荷已统一为 uint8_t, 不再 &0xFF 截断;
+            // M2 帧视图掩码求交落地前仅支持全 0 = 不可见语义, 由 cull 过滤)。
+            Instance.VisibilityMask = Payload.VisibilityMask;
             if (Payload.Visible != 0) {
                 Instance.Flags |= EInstanceFlags::Visible;
             }
@@ -364,20 +368,26 @@ void RenderScene::refitDynamicBvh()
     DirtyLeaves.clear();
 }
 
-CullResult RenderScene::cull(CameraComponent const& CameraIn) const
+CullResult RenderScene::cull(CameraComponent const& CameraIn, float Aspect) const
 {
     CullResult Result;
     Result.FrameNumber = CullFrameNumber;
+    // 评审修复(L8): 结果向量按实例数上限预留, 免逐实例重分配。
+    Result.VisibleSlots.reserve(Instances.size());
+    Result.VisibleLights.reserve(Instances.size() / 4 + 4);
 
-    // 视锥提取(宽高比暂取 1.0: cull 签名无 Aspect, M2 帧视图接入后补真实值)。
-    infra::Frustum const Frustum = infra::Frustum::extractFromMatrix(CameraIn.viewProj(1.0f));
+    // 视锥提取: 宽高比由帧视图传入(评审修复 H5: 签名强制调用方显式指定,
+    // 原固定 1.0 会错误剔除宽视口的屏幕边缘实例)。
+    infra::Frustum const Frustum = infra::Frustum::extractFromMatrix(CameraIn.viewProj(Aspect));
 
     // 显式栈遍历(避免深层递归); 内部节点盒全出 → 整枝剪掉, 叶盒精确判定。
+    // 评审修复(L8): 栈复用成员 scratch(渲染线程独占, 无需每帧堆分配)。
+    std::vector<uint32_t>& Stack = CullStackScratch;
     auto Collect = [&](Bvh const& Tree) {
         if (Tree.empty()) {
             return;
         }
-        std::vector<uint32_t> Stack;
+        Stack.clear();
         Stack.reserve(64);
         Stack.push_back(Tree.root());
         while (!Stack.empty()) {
@@ -388,7 +398,7 @@ CullResult RenderScene::cull(CameraComponent const& CameraIn) const
                 continue;
             }
             if (Tree.isLeaf(NodeIndex)) {
-                uint32_t const Slot = Node.FirstLeaf;
+                uint32_t const Slot = Node.Leaf.FirstLeaf;
                 if (Slot >= Instances.size()) {
                     continue; // 防御(理论不可达: 叶随实例同生共死)
                 }
@@ -407,8 +417,8 @@ CullResult RenderScene::cull(CameraComponent const& CameraIn) const
                 }
             }
             else {
-                Stack.push_back(Node.Right);
-                Stack.push_back(Node.Left);
+                Stack.push_back(Node.Internal.Right);
+                Stack.push_back(Node.Internal.Left);
             }
         }
     };

@@ -23,7 +23,9 @@ struct SceneFrame
 struct SceneLightEntry
 {
     float4     ColorIntensity;     // rgb × 强度, w = Range
-    float4     DirOrPos;           // xyz = dir/pos, w = Type(0 方向, 1 点)
+    float4     DirOrPos;           // 方向光 = dir, 点/聚/矩形 = pos, w = Type(0 dir, 1 point, 2 spot, 3 rect)
+    float4     DirOrPos2;          // 聚光 = 方向 xyz; 矩形 = 边向量 Lx xyz(w = 半宽)
+    float4     DirOrPos3;          // 矩形 = 边向量 Ly xyz(w = 半高)
     float4     ConeParams;         // inner, outer, sourceRadius, bias
     float4x4   ShadowViewProj;     // 阴影光 VP(完整列主序; 禁用时全零)
 };
@@ -42,8 +44,38 @@ struct SceneLights
 [[vk::binding(2, 0)]] Texture2D ShadowMap : register(t2);
 [[vk::binding(2, 0)]] SamplerComparisonState ShadowSampler : register(s2);
 
+// #7 CSM: set0/binding3 = 级联阴影 UBO(4 VP + 切片 + 图集参数)。
+struct SceneCsm
+{
+    float4x4 ShadowViewProj[4];
+    float4   CascadeSplits;   // xyz = 级联 1..3 的视深边界, w = near
+    float4   AtlasParams;     // x = 级联数, y = 列数, z = 行数, w = 单元格纹素
+};
+[[vk::binding(3, 0)]] ConstantBuffer<SceneCsm> Csm : register(b3);
+
 [[vk::binding(4, 1)]] StructuredBuffer<uint> ClusterOffsets : register(t4);
 [[vk::binding(5, 1)]] StructuredBuffer<uint> LightIndexList : register(t5);
+
+// ---- H9 材质接线: set2 = 材质专用集合 ----
+// UBO 变量名以 "Material" 开头(ShaderReflect 命名约定 → MaterialUboBinding/MaterialSet)。
+// 布局为场景材质模型(v2): BaseColor + MetallicRoughness + Emissive + 参数。
+// set2 binding1..3 = 组合图像采样器(Albedo/Normal/ORM 约定槽位, 由
+// SceneRenderGraph 的固定材质集合布局契约保证; 无纹理时绑 1×1 默认图)。
+struct SceneMaterial
+{
+    float4 BaseColor;          // rgb + a(线性能量)
+    float4 MetallicRoughness;  // x = metallic, y = roughness, zw 预留
+    float4 Emissive;           // rgb + 强度
+    float4 Params;             // x = 纹理开关位掩码(1=Albedo, 2=Normal, 4=ORM), yzw 预留
+};
+
+[[vk::binding(0, 2)]] ConstantBuffer<SceneMaterial> Material : register(b0, space2);
+[[vk::binding(1, 2)]] Texture2D AlbedoTex    : register(t1, space2);
+[[vk::binding(1, 2)]] SamplerState AlbedoSampler : register(s1, space2);
+[[vk::binding(2, 2)]] Texture2D NormalTex    : register(t2, space2);
+[[vk::binding(2, 2)]] SamplerState NormalSampler : register(s2, space2);
+[[vk::binding(3, 2)]] Texture2D OrmTex       : register(t3, space2);
+[[vk::binding(3, 2)]] SamplerState OrmSampler    : register(s3, space2);
 
 static const uint CLUSTER_TILE_SIZE   = 16;
 static const uint CLUSTER_SLICE_COUNT = 64;
@@ -56,22 +88,46 @@ struct PSInput
     float4 Color     : COLOR0;
     float3 WorldPos  : TEXCOORD1;
     float4 LightClip : TEXCOORD2;
+    float2 UV        : TEXCOORD3;
 };
 
-// PCF 3×3 深度比较阴影因子: 1.0 = 全亮, 0.0 = 全暗。
-float SamplePcf3x3(float4 LightClip, float Bias)
+// PCF 3×3 深度比较阴影因子(#7 CSM): 1.0 = 全亮, 0.0 = 全暗。
+// WorldPos = 世界位置; ViewZ = 视空间深度(SV_Position.w)用于级联选择;
+// 图集布局: 单元格 (Col = C % GridW, Row = C / GridW), 阴影 pass 视口与
+// 采样 UV 均按"正向视口 y 向下"约定(与 fix H8 的 0.5 + Ndc.y*0.5 同源)。
+float SampleCsmShadow(float3 WorldPos, float ViewZ, float Bias)
 {
-    float3 Ndc = LightClip.xyz / LightClip.w;
-    // Vulkan 约定: 渲染时 NDC y=-1 → 帧缓冲底部(视口原点左上、高向下),
-    // 而图像采样 v=0 → 顶行 —— 直接 Ndc.y*0.5+0.5 会垂直镜像, 阴影整体
-    // 错位并伴随满屏深度痤疮。y 分量必须翻转。
-    float2 Uv = float2(Ndc.x * 0.5 + 0.5, 0.5 - Ndc.y * 0.5);
-    if (Uv.x < 0.0 || Uv.x > 1.0 || Uv.y < 0.0 || Uv.y > 1.0)
+    uint CascadeCount = uint(Csm.AtlasParams.x + 0.5);
+    uint GridW = uint(Csm.AtlasParams.y + 0.5);
+    uint GridH = uint(Csm.AtlasParams.z + 0.5);
+    float CellTexels = max(Csm.AtlasParams.w, 1.0);
+
+    // 级联选择(按视深与切片边界; 超出最远级联 → 不阴影)。
+    uint Cascade = CascadeCount - 1u;
+    [unroll]
+    for (uint C = 0; C < 3; ++C)
     {
-        return 1.0;   // UV 出 [0,1] → 不阴影(与采样器 border white 双保险)
+        if (C < CascadeCount - 1u && ViewZ < Csm.CascadeSplits[C])
+        {
+            Cascade = C;
+            break;
+        }
     }
-    float MapSize = max(Frame.FrameParams.w, 1.0);
-    float2 Texel = 1.0 / MapSize;
+    float4 Clip = mul(Csm.ShadowViewProj[Cascade], float4(WorldPos, 1.0));
+    float3 Ndc = Clip.xyz / max(Clip.w, 1e-8);
+    // 与阴影 pass 的单元格视口一致: 单元格内 NDC y=-1 → 顶行(v=0)。
+    float2 CellUv = float2(Ndc.x * 0.5 + 0.5, 0.5 + Ndc.y * 0.5);
+    if (CellUv.x < 0.0 || CellUv.x > 1.0 || CellUv.y < 0.0 || CellUv.y > 1.0)
+    {
+        return 1.0;   // 单元格外 → 不阴影
+    }
+    uint Col = Cascade % GridW;
+    uint Row = Cascade / GridW;
+    float2 CellPx = CellUv * CellTexels;
+    // PCF 窗口钳制在单元格内(跨级联不泄漏; 采样器 border white 双保险)。
+    float2 HalfWin = 1.0;
+    float2 Clamped = clamp(CellPx, HalfWin + 0.5, CellTexels - 0.5 - HalfWin);
+    float2 AtlasUv = (float2(Col, Row) * CellTexels + Clamped) / (CellTexels * float2(GridW, GridH));
     float Ref = Ndc.z - Bias;
     float Sum = 0.0;
     [unroll]
@@ -80,10 +136,31 @@ float SamplePcf3x3(float4 LightClip, float Bias)
         [unroll]
         for (int X = -1; X <= 1; ++X)
         {
-            Sum += ShadowMap.SampleCmpLevelZero(ShadowSampler, Uv + float2(X, Y) * Texel, Ref);
+            Sum += ShadowMap.SampleCmpLevelZero(ShadowSampler, AtlasUv + float2(X, Y) / (CellTexels * float2(GridW, GridH)), Ref);
         }
     }
     return Sum / 9.0;
+}
+
+// ---- #5 PBR: Cook-Torrance BRDF 组件 ----
+// D: GGX/Trowbridge-Reitz 法线分布。
+float D_GGX(float NdH, float Roughness2)
+{
+    float D2 = NdH * NdH * (Roughness2 - 1.0) + 1.0;
+    return Roughness2 / max(3.14159265 * D2 * D2, 1e-6);
+}
+
+// G: Schlick-GGX 单侧几何遮蔽。
+float G_SchlickGGX(float NoX, float Roughness)
+{
+    float K = (Roughness + 1.0) * (Roughness + 1.0) / 8.0;
+    return NoX / (NoX * (1.0 - K) + K);
+}
+
+// F: Schlick Fresnel。
+float3 FresnelSchlick(float3 F0v, float VoH)
+{
+    return F0v + (1.0 - F0v) * pow(1.0 - VoH, 5.0);
 }
 
 float4 main(PSInput Input) : SV_Target
@@ -92,21 +169,87 @@ float4 main(PSInput Input) : SV_Target
     // normalize(0) 为未定义行为, 其 NaN 在不同优化路径下表现不一。
     float NLen = dot(Input.Normal, Input.Normal);
     float3 N = NLen > 1e-8f ? Input.Normal * rsqrt(NLen) : float3(0.0, 0.0, 0.0);
+
+    // ---- H9 材质接线: 贴图采样(flag 门控; 未启用时 = 恒等值) ----
+    // 注意: 三个采样必须真实参与结果 —— DXC 会剔除未消费的资源声明,
+    // 反射清单将缺少对应绑定(与固定材质集合布局契约不符)。
+    float4 TexAlbedo = float4(1.0, 1.0, 1.0, 1.0);
+    if (Material.Params.x >= 0.5)
+    {
+        TexAlbedo = AlbedoTex.Sample(AlbedoSampler, Input.UV);
+    }
+    float3 TexNormal = float3(0.5, 0.5, 1.0);
+    if (Material.Params.y >= 0.5)
+    {
+        TexNormal = NormalTex.Sample(NormalSampler, Input.UV).xyz;
+    }
+    float4 TexOrm = float4(0.0, 1.0, 0.0, 1.0);
+    if (Material.Params.z >= 0.5)
+    {
+        TexOrm = OrmTex.Sample(OrmSampler, Input.UV);
+    }
+
+    float3 BaseColor = Input.Color.rgb * Material.BaseColor.rgb * TexAlbedo.rgb;
+    float  Alpha     = Input.Color.a * Material.BaseColor.a * TexAlbedo.a;
+    float  Metallic  = Material.MetallicRoughness.x;
+    float  Roughness = clamp(Material.MetallicRoughness.y, 0.045, 1.0);
+    float  AoTerm    = 1.0;   // ORM 的 AO 通道(#5 接入 IBL/间接光)
+    if (Material.Params.z >= 0.5)
+    {
+        Metallic  = TexOrm.r;
+        Roughness = clamp(TexOrm.g, 0.045, 1.0);
+        AoTerm    = TexOrm.b;
+    }
+
+    // ---- 法线扰动: 屏幕空间导数 TBN(无顶点切线; #5 PBR 沿用) ----
+    float3 Np = normalize(TexNormal * 2.0 - 1.0);
+    if (Material.Params.y >= 0.5 && NLen > 1e-8f)
+    {
+        float3 Dpdx = ddx(Input.WorldPos);
+        float3 Dpdy = ddy(Input.WorldPos);
+        float2 Duvdx = ddx(Input.UV);
+        float2 Duvdy = ddy(Input.UV);
+        // 余切框架(跟随表面的导数基): T = normalize(Dpdx), 正交化 B。
+        float3 T = normalize(Dpdx);
+        float3 Nn = normalize(N);
+        T = normalize(T - Nn * dot(Nn, T));
+        float Det = Duvdx.x * Duvdy.y - Duvdx.y * Duvdy.x;
+        float3 B = normalize((Dpdy - Dpdx * (Duvdy.x / max(abs(Duvdx.x), 1e-8f))) * (Det >= 0.0 ? 1.0 : -1.0));
+        B = normalize(B - Nn * dot(Nn, B) - T * dot(T, B));
+        N = normalize(Np.x * T + Np.y * B + Np.z * Nn);
+    }
+
+    float3 V = normalize(Frame.CameraPos.xyz - Input.WorldPos);
+    float NoV = max(dot(N, V), 1e-4);
     float3 Lighting = Frame.Ambient.rgb;
 
+    // ---- #5 PBR: Cook-Torrance(GGX / Smith-Schlick-GGX / Schlick Fresnel) ----
+    float Roughness2 = Roughness * Roughness;
+    float3 F0 = lerp(float3(0.04, 0.04, 0.04), BaseColor, Metallic);
+    float3 Specular = 0.0;
+
     // 阴影: 仅在启用时采样; 主方向光 = ShadowLightIndex(构建期已保证 < Count)。
+    // #7 CSM: 级联选择 + 图集 PCF(WorldPos + 视深)。
     uint ShadowIdx = min(Lights.ShadowLightIndex, 63u);
     float Shadow = 1.0;
     if (Frame.FrameParams.z > 0.5)
     {
-        Shadow = SamplePcf3x3(Input.LightClip, Lights.Lights[ShadowIdx].ConeParams.w);
+        Shadow = SampleCsmShadow(Input.WorldPos, Input.Position.w, Lights.Lights[ShadowIdx].ConeParams.w);
     }
 
     if (Lights.Count == 0)
     {
-        // 无灯光: 保持 v1 默认主光近似。
+        // 无灯光: 保持 v1 默认主光近似(仍走 Cook-Torrance)。
         float3 L = normalize(float3(0.3, 1.0, 0.2));
-        Lighting += max(dot(N, L), 0.0) * 0.6;
+        float NoL2 = max(dot(N, L), 0.0);
+        float3 H = normalize(L + V);
+        float NdH = saturate(dot(N, H));
+        float VoH = saturate(dot(V, H));
+        float3 F = FresnelSchlick(F0, VoH);
+        float D = D_GGX(NdH, Roughness2);
+        float G = G_SchlickGGX(NoV, Roughness) * G_SchlickGGX(NoL2, Roughness);
+        Lighting += (1.0 - F) * (1.0 - Metallic) * float3(0.6, 0.6, 0.6) * NoL2;
+        Specular += F * (D * G) / max(4.0 * NoV * NoL2, 1e-5) * float3(0.6, 0.6, 0.6) * NoL2;
     }
     else
     {
@@ -119,14 +262,25 @@ float4 main(PSInput Input) : SV_Target
             {
                 continue;   // 点/聚光: cluster 列表
             }
-            float3 L = normalize(Entry.DirOrPos.xyz);
-            float NoL = max(dot(N, L), 0.0);
-            float3 Contribution = Entry.ColorIntensity.rgb * NoL;
+            float3 DirVec = Entry.DirOrPos.xyz;
+            // 修复 L5: normalize(0) 未定义(NaN 会污染整个光照项) —— 零/退化
+            // 方向退回固定下方向(与 v1 默认主光方向同族, 结果确定)。
+            float DirLen = length(DirVec);
+            float3 L = DirLen > 1e-8 ? DirVec / DirLen : float3(0.0, -1.0, 0.0);
+            float NoL2 = max(dot(N, L), 0.0);
+            float3 Contribution = Entry.ColorIntensity.rgb * NoL2;
             if (Frame.FrameParams.z > 0.5 && I == Lights.ShadowLightIndex)
             {
                 Contribution *= Shadow;
             }
-            Lighting += Contribution;
+            float3 H = normalize(L + V);
+            float NdH = saturate(dot(N, H));
+            float VoH = saturate(dot(V, H));
+            float3 F = FresnelSchlick(F0, VoH);
+            float D = D_GGX(NdH, Roughness2);
+            float G = G_SchlickGGX(NoV, Roughness) * G_SchlickGGX(NoL2, Roughness);
+            Lighting += (1.0 - F) * (1.0 - Metallic) * Contribution;
+            Specular += F * (D * G) / max(4.0 * NoV * NoL2, 1e-5) * Contribution;
         }
 
         // 点光: 前向+ cluster 列表(SV_Position → tile → 视深切片 → cluster)。
@@ -151,22 +305,68 @@ float4 main(PSInput Input) : SV_Target
         for (uint J = 0; J < LightCount; ++J)
         {
             SceneLightEntry Entry = Lights.Lights[LightIndexList[Base + J]];
+            float LightType = Entry.DirOrPos.w;
             float Range = Entry.ColorIntensity.w;
             if (Range <= 0.0)
             {
                 continue;
             }
-            float3 ToLight = Entry.DirOrPos.xyz - Input.WorldPos;
+
+            // 聚光/矩形光的代表点(点光 = 自身位置)。
+            float3 LightPos = Entry.DirOrPos.xyz;
+            float3 ToLight = LightPos - Input.WorldPos;
+            if (LightType >= 2.5)
+            {
+                // ---- #6 矩形光: MRP(最代表点) ----
+                // 主导方向取反射向量(镜面高光处代表点贴合反射方向), 求其与
+                // 矩形平面的交点并钳制到矩形内 —— 面积光软衰减。
+                float3 LDom = normalize(reflect(-V, N));
+                float3 C = Entry.DirOrPos.xyz;
+                float3 Lx = Entry.DirOrPos2.xyz;
+                float3 Ly = Entry.DirOrPos3.xyz;
+                float3 PlaneN = normalize(cross(Lx, Ly));
+                float Denom = dot(LDom, PlaneN);
+                float T = abs(Denom) > 1e-6 ? dot(C - Input.WorldPos, PlaneN) / Denom : 0.0;
+                float3 R = Input.WorldPos + LDom * T;          // 平面交点
+                float3 D2 = R - C;
+                float3 Clamped = C + clamp(dot(D2, Lx) / max(dot(Lx, Lx), 1e-8), -1.0, 1.0) * Lx
+                                   + clamp(dot(D2, Ly) / max(dot(Ly, Ly), 1e-8), -1.0, 1.0) * Ly;
+                LightPos = Clamped;
+                ToLight = LightPos - Input.WorldPos;
+                // 面积光软衰减由代表点距离 + 平滑截断共同体现(MRP 经典近似)。
+            }
+
             float Dist2 = dot(ToLight, ToLight);
             float Range2 = Range * Range;
             // 1/d² 衰减 × smooth 截断(到 Range 处平滑归零)。
             float Atten01 = clamp(1.0 - Dist2 / Range2, 0.0, 1.0);
             float Atten = (Atten01 * Atten01) / max(Dist2, 1e-4f);
             float3 L = ToLight * rsqrt(max(Dist2, 1e-12f));
-            float NoL = max(dot(N, L), 0.0);
-            Lighting += Entry.ColorIntensity.rgb * (NoL * Atten);
+
+            // ---- #6 聚光锥角: smoothstep(outer→inner) ----
+            if (LightType >= 1.5 && LightType < 2.5)
+            {
+                float3 SpotDir = normalize(Entry.DirOrPos2.xyz);
+                float CosAngle = dot(-L, SpotDir);
+                float Inner = Entry.ConeParams.x;
+                float Outer = Entry.ConeParams.y;
+                float Cone = smoothstep(Outer, Inner, CosAngle);
+                Atten *= Cone;
+            }
+
+            float NoL2 = max(dot(N, L), 0.0);
+            float3 Contribution = Entry.ColorIntensity.rgb * (NoL2 * Atten);
+            float3 H = normalize(L + V);
+            float NdH = saturate(dot(N, H));
+            float VoH = saturate(dot(V, H));
+            float3 F = FresnelSchlick(F0, VoH);
+            float D = D_GGX(NdH, Roughness2);
+            float G = G_SchlickGGX(NoV, Roughness) * G_SchlickGGX(NoL2, Roughness);
+            Lighting += (1.0 - F) * (1.0 - Metallic) * Contribution;
+            Specular += F * (D * G) / max(4.0 * NoV * NoL2, 1e-5) * Contribution;
         }
     }
 
-    return float4(Input.Color.rgb * Lighting, Input.Color.a);
+    float3 Emissive = Material.Emissive.rgb * Material.Emissive.a;
+    return float4(BaseColor * (Lighting + Specular) * AoTerm + Emissive, Alpha);
 }

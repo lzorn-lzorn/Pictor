@@ -1,0 +1,19 @@
+{
+	"schema": "pictor.assetdb/1",
+	"records": [
+		{
+			"id": "039D0868-0EC4-4932-5EA0-00005B9D",
+			"source": "content/a.obj",
+			"source_hash": 100,
+			"cache_key": 43945,
+			"type": "mesh",
+			"translator": "obj.builtin",
+			"translator_version": 1,
+			"settings_hash": 42,
+			"dependencies": [
+				"content/mat.mtl"
+			],
+			"imported_unix": 1234567
+		}
+	]
+}

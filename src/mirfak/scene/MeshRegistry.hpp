@@ -18,6 +18,11 @@
 // 退休保证; 本类不等待 GPU —— 关闭路径由 RenderService 先排空帧)。
 // 池扩容(容量倍增)会整体复制旧内容: 已登记偏移在新缓冲中保持有效; 旧池
 // 缓冲由在途命令列表的 retain 保活(与 debug VB 槽位同一约定)。
+//
+// 线程契约: registerMesh/unregisterMesh 仅允许在渲染线程未录制时调用
+// (主线程/装配线程在帧间或启动期调用) —— 共享池与 per-mesh 常量 SSBO 的
+// 持久映射指针为 CPU 直写, 不得与在途命令列表的 GPU 读取并发; 渲染线程
+// 运行期间只读(sharedVertexBuffer 等访问器)。本类自身无锁。
 
 #include <infra/math/Geometry.hpp>
 #include <infra/rhi/Rhi.hpp>
@@ -28,7 +33,6 @@
 
 #include <infra/functions/Handle.hpp>
 #include <infra/functions/HandlePool.hpp>
-#include <mirfak/core/UploadManager.hpp>
 #include <mirfak/scene/Primitives.hpp>
 #include <mirfak/scene/Scene.hpp>
 

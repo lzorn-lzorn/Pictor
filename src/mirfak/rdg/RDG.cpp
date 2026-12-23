@@ -17,10 +17,10 @@
 //   4. 裁剪: External 资源驱动(根 = 读外部, 汇 = 写外部), 保留根→汇路径;
 //      无 External 或根/汇为空 → 整图保留
 //   5. 生命周期: 仅统计保留 pass, FirstPass/LastPass 为拓扑序号
-//   6. 别名: 图像/缓冲两个独立虚拟堆上的贪心区间分配器(编译期占位尺寸:
-//      缓冲=声明字节数, 纹理=按描述估算; 真实尺寸由执行器经 MemoryRequirements
-//      决定)
-//   7. 屏障: 状态机按拓扑序推进; 同 pass 内读写合并, 最终取首个写状态
+//   6. 屏障: 状态机按拓扑序推进; 同 pass 内读写合并, 最终取首个写状态
+//   (评审修复 M2: 原第 6 步"编译期虚拟堆贪心区间分配器"及其
+//    AliasOffset/SizeEstimate 产物为死代码已删除 —— 瞬态别名分配完全由
+//    执行期按 MemoryRequirements suballocate 完成)
 // ============================================================================
 
 #include <mirfak/rdg/RDG.hpp>
@@ -29,8 +29,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -100,93 +102,10 @@ struct HashState
 }
 
 // ---- 区间分配器工具 ----
-// 空闲区间表(有序、互不相交、无零长): 插入一段回收区间后重排合并.
-void insertFreeInterval(std::vector<std::pair<uint64_t, uint64_t>>& Free,
-                        std::pair<uint64_t, uint64_t> Interval)
-{
-    Free.push_back(Interval);
-    std::sort(Free.begin(), Free.end());
-    std::vector<std::pair<uint64_t, uint64_t>> Merged;
-    for (auto const& [Start, Length] : Free)
-    {
-        if (Length == 0)
-            continue;
-        if (!Merged.empty() && Start <= Merged.back().first + Merged.back().second)
-            Merged.back().second =
-                std::max(Merged.back().second, Start + Length - Merged.back().first);
-        else
-            Merged.push_back({Start, Length});
-    }
-    Free.swap(Merged);
-}
-
-// ---- 纹理占位尺寸估算(编译期区间分配器用) ----
-// EFormat → 每像素字节数局部表(与 Rhi.hpp EFormat 枚举同步); 未知格式保守
-// 取 16B/px. BC 压缩格式按 4×4 块摊薄取 1B/px 上界. 估算仅影响编译期分组
-// 顺序, 执行期仍以 MemoryRequirements 为准.
-[[nodiscard]] uint64_t formatBytesPerPixel(rhi::EFormat Format) noexcept
-{
-    switch (Format)
-    {
-        case rhi::EFormat::R8_UNorm:               return 1;
-        case rhi::EFormat::RG8_UNorm:              return 2;
-        case rhi::EFormat::RGBA8_UNorm:
-        case rhi::EFormat::BGRA8_UNorm:
-        case rhi::EFormat::RGBA8_sRGB:
-        case rhi::EFormat::BGRA8_sRGB:             return 4;
-        case rhi::EFormat::R16_UNorm:
-        case rhi::EFormat::R16_SNorm:
-        case rhi::EFormat::R16_UInt:
-        case rhi::EFormat::R16_SInt:
-        case rhi::EFormat::R16_Float:              return 2;
-        case rhi::EFormat::RG16_Float:             return 4;
-        case rhi::EFormat::RGBA16_Float:
-        case rhi::EFormat::RGBA16_UNorm:           return 8;
-        case rhi::EFormat::R32_UInt:
-        case rhi::EFormat::R32_SInt:
-        case rhi::EFormat::R32_Float:              return 4;
-        case rhi::EFormat::RG32_Float:             return 8;
-        case rhi::EFormat::RGBA32_Float:           return 16;
-        case rhi::EFormat::RGB10A2_UNorm:          return 4;
-        case rhi::EFormat::R11G11B10_Float:        return 4;
-        case rhi::EFormat::D16_UNorm:              return 2;
-        case rhi::EFormat::D32_Float:              return 4;
-        case rhi::EFormat::D24_UNorm_S8_UInt:      return 4;
-        case rhi::EFormat::D32_Float_S8_UInt:      return 8;
-        case rhi::EFormat::S8_UInt:                return 1;
-        case rhi::EFormat::BC1_RGBA_UNorm:
-        case rhi::EFormat::BC1_RGBA_sRGB:
-        case rhi::EFormat::BC2_UNorm:
-        case rhi::EFormat::BC2_sRGB:
-        case rhi::EFormat::BC3_UNorm:
-        case rhi::EFormat::BC3_sRGB:
-        case rhi::EFormat::BC4_UNorm:
-        case rhi::EFormat::BC5_UNorm:
-        case rhi::EFormat::BC6H_UFloat:
-        case rhi::EFormat::BC7_UNorm:
-        case rhi::EFormat::BC7_sRGB:               return 1;
-        default:                                   return 16;   // 未知格式保守取 16B/px
-    }
-}
-
-// 每像素字节数 × Width × Height × Depth × ArrayLayers × mip 因子
-// (Σ(1/4)^i 上限 4/3, 简单取 ×4/3; 单级时为 1). 结果仅为编译期分组决策的
-// 占位尺寸, 执行期真实尺寸由 MemoryRequirements 决定.
-[[nodiscard]] uint64_t estimateTextureBytes(TextureDesc const& Desc) noexcept
-{
-    // 饱和乘: 病理尺寸不溢出, 顶到 UINT64_MAX 即可(区间分配器只比较大小)
-    auto Mul = [](uint64_t A, uint64_t B) noexcept -> uint64_t
-    {
-        return (B != 0 && A > std::numeric_limits<uint64_t>::max() / B)
-                   ? std::numeric_limits<uint64_t>::max()
-                   : A * B;
-    };
-
-    uint64_t Bytes = formatBytesPerPixel(Desc.Format);
-    Bytes = Mul(Bytes, Mul(Mul(Mul(Desc.Width, Desc.Height), Desc.Depth), Desc.ArrayLayers));
-    Bytes = Desc.MipLevels <= 1 ? Bytes : Mul(Bytes, 4) / 3;
-    return std::max<uint64_t>(1, Bytes);
-}
+// (评审修复 M2: 编译期虚拟堆贪心区间分配器已整体删除 —— 其产物
+//  AliasOffset/SizeEstimate 无任何读取点, 瞬态别名分配由执行期按
+//  MemoryRequirements 动态 suballocate。占位尺寸估算系列函数
+//  insertFreeInterval/formatBytesPerPixel/estimateTextureBytes 随之删除。)
 
 } // namespace
 
@@ -208,11 +127,6 @@ private:
                                                                std::vector<Edge> const& Edges);
     [[nodiscard]] static std::vector<uint8_t> cullPasses(RDG const& Graph,
                                                          std::vector<Edge> const& Edges);
-    static void computeAliasOffsets(RDG const& Graph,
-                                    std::vector<uint32_t> const& FirstUse,
-                                    std::vector<uint32_t> const& LastUse,
-                                    std::vector<uint64_t> const& SizeEstimates,
-                                    std::vector<uint64_t>& OutOffsets);
     [[nodiscard]] static std::vector<RdgPlan::Transition>
     deriveBarriers(RDG const& Graph, RDG::Pass const& Pass,
                    std::vector<ERdgState>& CurrentStates);
@@ -251,8 +165,9 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(static_cast<uint32_t>(Resource.Texture.Format));
             Hash.addValue(Resource.Texture.Width);
             Hash.addValue(Resource.Texture.Height);
-            // 别名分组依赖 Depth/MipLevels/ArrayLayers(见 estimateTextureBytes),
-            // 一并入哈希, 避免这些维度变化时命中携带旧分组顺序的缓存计划
+            // Depth/MipLevels/ArrayLayers 属图像描述身份字段, 入哈希保证缓存
+            // 计划携带的描述与当帧声明一致(评审修复 M2: 编译期别名分组已移除,
+            // 原注释指向的 estimateTextureBytes 一并删除)
             Hash.addValue(Resource.Texture.Depth);
             Hash.addValue(Resource.Texture.MipLevels);
             Hash.addValue(Resource.Texture.ArrayLayers);
@@ -308,6 +223,14 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(static_cast<uint8_t>(Access.State));
             Hash.addValue(static_cast<uint8_t>(Access.Mode));
         }
+    }
+    // 显式跨队列边参与拓扑/裁剪语义, 必须入哈希(评审修复 M3): 边集不同的
+    // 图共享计划会丢失依赖序。
+    Hash.addValue(static_cast<uint32_t>(Graph.QueueSyncs.size()));
+    for (auto const& [From, To] : Graph.QueueSyncs)
+    {
+        Hash.addValue(From.Value);
+        Hash.addValue(To.Value);
     }
     // 默认渲染尺寸一并纳入: 尺寸变化(如窗口 resize)即重编, 避免缓存计划携带旧尺寸
     Hash.addValue(Graph.DefaultWidth);
@@ -602,94 +525,6 @@ std::vector<uint8_t> RDGInternal::cullPasses(RDG const& Graph, std::vector<Edge>
     return Result;
 }
 
-// ---- 别名(区间分配器) ----
-
-void RDGInternal::computeAliasOffsets(RDG const& Graph,
-                                      std::vector<uint32_t> const& FirstUse,
-                                      std::vector<uint32_t> const& LastUse,
-                                      std::vector<uint64_t> const& SizeEstimates,
-                                      std::vector<uint64_t>& OutOffsets)
-{
-    // 图像与缓冲两个独立虚拟堆(IsBuffer 分组), 互不影响
-    for (uint32_t HeapClass = 0; HeapClass < 2; ++HeapClass)
-    {
-        struct OrderEntry
-        {
-            uint32_t Resource;
-            uint32_t First;
-        };
-        std::vector<OrderEntry> Order;
-        for (uint32_t I = 0; I < Graph.Resources.size(); ++I)
-        {
-            RDG::Resource const& R = Graph.Resources[I];
-            if (static_cast<uint32_t>(R.IsBuffer) != HeapClass)
-                continue;
-            bool const Transient = R.IsBuffer ? R.Buffer.Transient : R.Texture.Transient;
-            bool const External  = R.IsBuffer ? R.Buffer.External : R.Texture.External;
-            if (!Transient || External)
-                continue;   // 仅 Transient && !External 参与
-            if (FirstUse[I] == InvalidId)
-                continue;   // 未被任何保留 pass 使用
-            Order.push_back(OrderEntry{I, FirstUse[I]});
-        }
-        // 首次使用序(并列时按资源 ID), 结果稳定可复现
-        std::sort(Order.begin(), Order.end(), [](OrderEntry const& A, OrderEntry const& B)
-        {
-            return A.First != B.First ? A.First < B.First : A.Resource < B.Resource;
-        });
-
-        struct ActiveInterval
-        {
-            uint64_t Offset;
-            uint64_t Size;
-            uint32_t Last;
-        };
-        std::vector<ActiveInterval> Actives;
-        std::vector<std::pair<uint64_t, uint64_t>> Free{{0, ~0ull}};   // 单个无限尾区间
-
-        for (OrderEntry const& Entry : Order)
-        {
-            uint32_t const I = Entry.Resource;
-            // 编译期占位尺寸: 缓冲=声明字节数(≥1), 纹理=estimateTextureBytes
-            // 按描述估算 —— 估算仅影响编译期分组顺序(保证区间不重叠、别名
-            // 资格与先后次序), 执行期仍以 MemoryRequirements 为准.
-            uint64_t const Size = SizeEstimates[I];
-
-            // 末次使用早于本次首次使用的区间全部回收(模拟执行序)
-            for (size_t A = 0; A < Actives.size();)
-            {
-                if (Actives[A].Last < Entry.First)
-                {
-                    insertFreeInterval(Free, {Actives[A].Offset, Actives[A].Size});
-                    Actives[A] = Actives.back();
-                    Actives.pop_back();
-                }
-                else
-                {
-                    ++A;
-                }
-            }
-
-            // 贪心: 取最小可用偏移(先扫描已释放区间)
-            uint64_t Offset = 0;
-            for (size_t F = 0; F < Free.size(); ++F)
-            {
-                auto& [Start, Length] = Free[F];
-                if (Length < Size)
-                    continue;
-                Offset = Start;
-                Start += Size;
-                Length -= Size;
-                if (Length == 0)
-                    Free.erase(Free.begin() + F);
-                break;
-            }
-            OutOffsets[I] = Offset;
-            Actives.push_back(ActiveInterval{Offset, Size, LastUse[I]});
-        }
-    }
-}
-
 // ---- 屏障推导 ----
 
 std::vector<RdgPlan::Transition> RDGInternal::deriveBarriers(
@@ -820,13 +655,32 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
     uint32_t const PassCount = static_cast<uint32_t>(Graph.Passes.size());
     uint32_t const ResCount  = static_cast<uint32_t>(Graph.Resources.size());
 
-    // 1. 依赖边(RAW/WAR/WAW, 已去重)
-    std::vector<Edge> const Edges = buildDependencyEdges(Graph);
+    // 悬空 read/write 诊断(评审修复 L8): 声明后未跟随任何 pass 的访问此前被
+    // 静默丢弃 —— 构图错误, 断言 + 无条件 stderr(Logger 未启动时诊断也可见)。
+    if (!Graph.PendingAccesses.empty())
+    {
+        std::fprintf(stderr,
+                     "RDG: 图 '%s' 有 %zu 条悬空 read/write 声明(其后未跟随任何 pass), 已忽略\n",
+                     Graph.Name.c_str(), Graph.PendingAccesses.size());
+        assert(false && "RDG: 悬空 read/write 声明(其后未跟随任何 pass)");
+    }
+
+    // 1. 依赖边(RAW/WAR/WAW); 显式跨队列边(评审修复 M3)仅参与拓扑排序 ——
+    //    不参与裁剪: 跨队列边不是资源依赖, 若并入裁剪的上游闭包会把本应
+    //    裁剪的 pass 复活(闭包按"保留者的生产者"回溯)。裁剪只认资源依赖。
+    std::vector<Edge> Edges = buildDependencyEdges(Graph);
+    std::sort(Edges.begin(), Edges.end());
+    Edges.erase(std::unique(Edges.begin(), Edges.end()), Edges.end());
+    std::vector<Edge> SortEdges = Edges;
+    for (auto const& [From, To] : Graph.QueueSyncs)
+        SortEdges.emplace_back(From.Value, To.Value);
+    std::sort(SortEdges.begin(), SortEdges.end());
+    SortEdges.erase(std::unique(SortEdges.begin(), SortEdges.end()), SortEdges.end());
 
     // 2. Kahn 拓扑(稳定序; 有环时告警并按声明序补齐)
-    std::vector<uint32_t> const Topo = topologicalSort(Graph, Edges);
+    std::vector<uint32_t> const Topo = topologicalSort(Graph, SortEdges);
 
-    // 3. 裁剪(External 驱动)
+    // 3. 裁剪(External 驱动; 仅资源依赖边)
     std::vector<uint8_t> const Kept = cullPasses(Graph, Edges);
 
     std::vector<uint32_t> KeptTopo;
@@ -834,9 +688,7 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
     for (uint32_t T = 0; T < Topo.size(); ++T)
         if (Kept[Topo[T]])
             KeptTopo.push_back(Topo[T]);
-    for (uint32_t I = 0; I < PassCount; ++I)
-        if (!Kept[I])
-            Plan.CulledPasses.push_back(PassId{I});
+    // (评审修复 L5: Plan.CulledPasses 无任何读取点, 写入与字段一并删除)
 
     // 4. 生命周期: 仅统计保留 pass, FirstPass/LastPass 为拓扑序号
     std::vector<uint32_t> FirstUse(ResCount, InvalidId);
@@ -854,22 +706,10 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
         }
     }
 
-    // 5. 编译期占位尺寸: 缓冲=声明字节数(≥1), 纹理=按描述估算. 仅影响
-    //    区间分配器的贪心分组顺序, 执行期仍以 MemoryRequirements 为准.
-    std::vector<uint64_t> SizeEstimates(ResCount, 0);
-    for (uint32_t I = 0; I < ResCount; ++I)
-    {
-        RDG::Resource const& Resource = Graph.Resources[I];
-        SizeEstimates[I] = Resource.IsBuffer
-                               ? std::max<uint64_t>(1, Resource.Buffer.Size)
-                               : estimateTextureBytes(Resource.Texture);
-    }
-
-    // 6. 瞬态别名: 图像/缓冲两个独立虚拟堆上的贪心区间分配器
-    std::vector<uint64_t> AliasOffsets(ResCount, ~0ull);
-    computeAliasOffsets(Graph, FirstUse, LastUse, SizeEstimates, AliasOffsets);
-
-    // 7. 屏障状态机: 逐 pass 逐资源推进状态
+    // (评审修复 M2: 原"编译期占位尺寸估算 + 虚拟堆贪心区间分配器"与
+    //  AliasOffset/SizeEstimate 产物为死代码 —— 执行期按 MemoryRequirements
+    //  动态 suballocate, 编译产物从不消费这些值, 已整体删除。)
+    // 5. 屏障状态机: 逐 pass 逐资源推进状态
     std::vector<RdgPlan::PassPlan> PassPlans;
     PassPlans.reserve(KeptTopo.size());
     // 初始状态取资源声明的 InitialState(评审修复): 交换链 acquire 语义下
@@ -887,7 +727,7 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
         PassPlans.push_back(makePassPlan(Pass, deriveBarriers(Graph, Pass, CurrentStates)));
     }
 
-    // 8. 资源计划(含被裁 pass 独用资源: 其生命周期保持 InvalidId)
+    // 6. 资源计划(含被裁 pass 独用资源: 其生命周期保持 InvalidId)
     Plan.Resources.reserve(ResCount);
     for (uint32_t I = 0; I < ResCount; ++I)
     {
@@ -900,12 +740,11 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
         RP.Transient    = Resource.IsBuffer ? Resource.Buffer.Transient : Resource.Texture.Transient;
         RP.FirstPass    = FirstUse[I];
         RP.LastPass     = LastUse[I];
-        RP.AliasOffset  = AliasOffsets[I];
-        RP.SizeEstimate = SizeEstimates[I];
         Plan.Resources.push_back(std::move(RP));
     }
 
-    Plan.Passes = std::move(PassPlans);
+    Plan.Passes     = std::move(PassPlans);
+    Plan.QueueSyncs = Graph.QueueSyncs;   // 计划保留跨队列边(多队列迁移时生效)
     return Plan;
 }
 
@@ -917,6 +756,14 @@ RDG::RDG(std::string_view Name) : Name(Name) {}
 
 ResourceId RDG::createTexture(TextureDesc Desc)
 {
+    // 评审修复(L2): 零宽/高纹理非法(后端 createImage 会抛异常穿透声明期),
+    // 声明期拦截并返回 InvalidId, 图其余部分照常构建。
+    if (Desc.Width == 0 || Desc.Height == 0)
+    {
+        LOG_ERROR(LogRdg, "createTexture: 非法零尺寸 ({}x{}), 返回 InvalidId",
+                  Desc.Width, Desc.Height);
+        return ResourceId{InvalidId};
+    }
     uint32_t const Index = static_cast<uint32_t>(Resources.size());
     Resource Resource;
     Resource.IsBuffer = false;
@@ -927,6 +774,13 @@ ResourceId RDG::createTexture(TextureDesc Desc)
 
 ResourceId RDG::createBuffer(BufferDesc Desc)
 {
+    // 评审修复(L2): 零尺寸缓冲非法(后端 getBufferMemoryRequirements 直接返回
+    // nullopt, 资源永远无法就绪), 声明期拦截并返回 InvalidId。
+    if (Desc.Size == 0)
+    {
+        LOG_ERROR(LogRdg, "createBuffer: Size == 0, 返回 InvalidId");
+        return ResourceId{InvalidId};
+    }
     uint32_t const Index = static_cast<uint32_t>(Resources.size());
     Resource Resource;
     Resource.IsBuffer = true;
@@ -995,15 +849,52 @@ PassId RDG::addRenderPass(std::string_view InName, std::span<RenderTargetDesc co
     Pass.Name = std::string(InName);
     Pass.Kind = RdgPlan::PassPlan::EKind::Render;
     Pass.Exec = std::move(Exec);
-    Pass.Colors.assign(Colors.begin(), Colors.end());
-    Pass.Depth = std::move(Depth);
+
+    // 附件校验(评审修复 L2): 无效句柄/指向缓冲资源的附件在声明期拦截 ——
+    // 携带至执行期会在视图解析时崩溃(缓冲无图像视图)。断言 + 无条件 stderr。
+    Pass.Colors.reserve(Colors.size());
+    for (RenderTargetDesc const& Color : Colors)
+    {
+        if (!Color.Resource.isValid() || Color.Resource.Value >= Resources.size())
+        {
+            assert(false && "RDG: 颜色附件句柄无效");
+            std::fprintf(stderr, "RDG: pass '%s' 颜色附件句柄无效, 忽略\n", Pass.Name.c_str());
+            continue;
+        }
+        if (Resources[Color.Resource.Value].IsBuffer)
+        {
+            assert(false && "RDG: 颜色附件不能指向缓冲资源");
+            std::fprintf(stderr, "RDG: pass '%s' 颜色附件 #%u 指向缓冲资源, 忽略\n",
+                         Pass.Name.c_str(), Color.Resource.Value);
+            continue;
+        }
+        Pass.Colors.push_back(Color);
+    }
+    if (Depth)
+    {
+        if (!Depth->Resource.isValid() || Depth->Resource.Value >= Resources.size()
+            || Resources[Depth->Resource.Value].IsBuffer)
+        {
+            assert(false && "RDG: 深度附件句柄无效或指向缓冲资源");
+            std::fprintf(stderr, "RDG: pass '%s' 深度附件无效, 忽略\n", Pass.Name.c_str());
+        }
+        else
+        {
+            Pass.Depth = std::move(Depth);
+        }
+    }
 
     for (auto const& [Id, St, Md] : PendingAccesses)
         Pass.Accesses.emplace_back(Id, Access{Pass.Id, St, Md});
     PendingAccesses.clear();
 
-    // 自动附件访问: 颜色目标 → write(ColorAttachment); 深度目标 → write(ReadOnly ?
-    // DepthRead : DepthWrite). 与用户显式声明重复时去重(同资源同状态同模式).
+    // 自动附件访问: 颜色目标 → write(ColorAttachment); 深度目标(ReadOnly 或
+    // 普通)一律 write(DepthWrite) —— 评审修复: 只读深度此前映射 DepthRead →
+    // READ_ONLY_OPTIMAL 布局, 与 Vulkan 后端 beginRendering 硬编码的
+    // DEPTH_STENCIL_ATTACHMENT_OPTIMAL 附件布局冲突(动态渲染下校验层/驱动
+    // 未定义行为); 附件态统一走 DepthWrite 的 ATTACHMENT 布局路径, 只读语义
+    // 由 loadOp=Load + storeOp=DontCare 表达(见 execute 的 DepthInfo 构造)。
+    // 与用户显式声明重复时去重(同资源同状态同模式).
     auto AppendUnique = [&Pass](ResourceId Resource, ERdgState State, EAccess Mode)
     {
         for (auto const& [Id, Access] : Pass.Accesses)
@@ -1011,12 +902,10 @@ PassId RDG::addRenderPass(std::string_view InName, std::span<RenderTargetDesc co
                 return;
         Pass.Accesses.emplace_back(Resource, Access{Pass.Id, State, Mode});
     };
-    for (RenderTargetDesc const& Color : Colors)
+    for (RenderTargetDesc const& Color : Pass.Colors)
         AppendUnique(Color.Resource, ERdgState::ColorAttachment, EAccess::Write);
     if (Pass.Depth)
-        AppendUnique(Pass.Depth->Resource,
-                     Pass.Depth->ReadOnly ? ERdgState::DepthRead : ERdgState::DepthWrite,
-                     EAccess::Write);
+        AppendUnique(Pass.Depth->Resource, ERdgState::DepthWrite, EAccess::Write);
 
     Passes.push_back(std::move(Pass));
     return Passes.back().Id;
@@ -1024,12 +913,17 @@ PassId RDG::addRenderPass(std::string_view InName, std::span<RenderTargetDesc co
 
 void RDG::addQueueSync(PassId From, PassId To)
 {
-    // 跨队列依赖声明(异步计算).
-    // @note 头文件 Pass 无该边的存储字段(契约冻结), 且当前为单队列后端,
-    // 跨队列边无语义 —— 此处校验句柄后丢弃, 编译期忽略; 迁移多队列时需在
-    // 头文件补充存储, 并经拓扑/屏障流程生效.
-    (void)From;
-    (void)To;
+    // 评审修复(M3): 头文件承诺"记录并在计划中保留该边", 旧实现校验后静默
+    // 丢弃。边记录后 compile 时并入依赖边参与拓扑排序与裁剪闭包, 并保留进
+    // RdgPlan; 当前单队列后端下不产生额外同步, 多队列迁移时生效。
+    if (!From.isValid() || From.Value >= Passes.size()
+        || !To.isValid() || To.Value >= Passes.size())
+    {
+        LOG_WARNING(LogRdg, "addQueueSync: 无效 Pass 句柄 (From={} To={}), 忽略",
+                    From.Value, To.Value);
+        return;
+    }
+    QueueSyncs.emplace_back(From, To);
 }
 
 RdgPlan RDG::compile(RdgCache& Cache) const
@@ -1126,13 +1020,17 @@ struct RdgExecutor::Impl
     std::vector<uint32_t>    AllocResource;   // 记录 → 资源下标
     std::vector<size_t>      ResourceAlloc;   // 资源 → 记录下标(npos = 独立分配/未分配)
 
-    // 帧内别名占位记账(P0-4 帧内): 堆区域 → 最后占用资源。占用者交还后
+    // 帧内别名占位记账(P0-4 帧内): 堆区间 → 最后占用资源。占用者交还后
     // 条目保留(内容已过期), 新占用者 suballocate 命中时登记补 drain 屏障;
     // beginFrame 清空(跨帧依赖由帧首全管线屏障覆盖)。
+    // 评审修复(C2): 键含 Size —— 旧实现 {Heap,Offset} 精确判等, 新分配落在
+    // 旧占用区间内部(偏移不同)时漏判别名复用; noteRegionOccupancy 现按区间
+    // 重叠检测(保守: 宁可多插 drain 不可漏)。
     struct RegionKey
     {
         rhi::RTransientHeap const* Heap{nullptr};
         uint64_t                   Offset{0};
+        uint64_t                   Size{0};
         bool operator==(RegionKey const&) const = default;
     };
     struct RegionKeyHash
@@ -1141,14 +1039,22 @@ struct RdgExecutor::Impl
         {
             size_t H = std::hash<uintptr_t>{}(reinterpret_cast<uintptr_t>(K.Heap));
             H ^= std::hash<uint64_t>{}(K.Offset) + 0x9e3779b97f4a7c15ull + (H << 6) + (H >> 2);
+            H ^= std::hash<uint64_t>{}(K.Size) + 0x9e3779b97f4a7c15ull + (H << 6) + (H >> 2);
             return H;
         }
     };
     std::unordered_map<RegionKey, uint32_t, RegionKeyHash> RegionOccupant;
 
-    // 执行期屏障状态机(与编译期推导同构)与每 pass 入口状态快照
+    // 执行期屏障状态机(与编译期推导同构)。EntryState 入口快照已删除
+    // (评审修复 H12): Load=Load 附件的 InitialState 需要"屏障后"布局,
+    // 入口快照语义错误且无其他消费方。
     std::vector<ERdgState> CurrentState;
-    std::vector<ERdgState> EntryState;
+
+    // 执行期热路径 scratch(评审修复 M5): 每 pass 复用(clear 后重填), 消除每
+    // pass 新建 vector 的堆分配; invalidate 时清空以释放旧设备对象引用。
+    std::vector<rhi::ImageBarrier>         ScratchImageBarriers;
+    std::vector<rhi::BufferBarrier>        ScratchBufferBarriers;
+    std::vector<rhi::ColorAttachmentInfo>  ScratchColorInfos;
 
     // 跨帧材质化缓存(每槽位一份, 评审 2026-12-22 实机 5fps 根因): 旧实现
     // 每帧为全部非外部资源创建图像/视图/缓冲并在帧末销毁 → Metal 翻译层驱动
@@ -1216,6 +1122,9 @@ constexpr size_t   NoAllocation           = std::numeric_limits<size_t>::max();
 
 [[nodiscard]] rhi::ImageDescriptor toImageDescriptor(TextureDesc const& Desc)
 {
+    // 评审修复(L6): RDG 描述无维度字段, 此处硬编码 Texture2D —— 3D 纹理
+    // (Depth>1)会静默退化为 2D, 断言拦截构图错误。
+    assert(Desc.Depth <= 1 && "RDG: toImageDescriptor 仅支持 2D(Depth<=1)");
     rhi::ImageDescriptor D;
     D.Format      = Desc.Format;
     D.Dimension   = rhi::EImageDimension::Texture2D;
@@ -1245,8 +1154,12 @@ makeImageViewDescriptor(TextureDesc const& Desc, std::shared_ptr<rhi::RImage> co
     rhi::ImageViewDescriptor D;
     D.Image      = Image;
     D.Format     = Desc.Format;
-    D.Aspect     = rhi::isDepthFormat(Desc.Format) ? rhi::EImageAspect::Depth
-                                                   : rhi::EImageAspect::Color;
+    // 评审修复(L3): 深度+模板混合格式用 DepthStencil aspect —— 此前 D24S8/
+    // D32FS8/S8 视图只带 Depth 甚至 Color, 模板分量丢失(视图与屏障均不覆盖
+    // 模板写入, 后端签名/校验面随之失配)。
+    D.Aspect     = rhi::isStencilFormat(Desc.Format) ? rhi::EImageAspect::DepthStencil
+                 : rhi::isDepthFormat(Desc.Format)   ? rhi::EImageAspect::Depth
+                                                     : rhi::EImageAspect::Color;
     D.BaseMip    = 0;
     D.MipCount   = Desc.MipLevels;
     D.BaseLayer  = 0;
@@ -1303,7 +1216,15 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
     Out.ImageViews.assign(ResCount, {});
     Out.Buffers.assign(ResCount, {});
     S.ResourceAlloc.assign(ResCount, NoAllocation);
-    S.CurrentState.assign(ResCount, ERdgState::Undefined);
+    // 执行期状态机起点与编译期一致(评审修复 H12): 从资源声明的 InitialState
+    // 起步 —— 外部资源 Load=Load 的跨帧进入态(交换链 ClearBackbuffer=false
+    // 累积等)必须在执行期延续, 否则首 pass 屏障 Undefined→X 丢弃上帧内容。
+    // 此前恒从 Undefined 起步, 与 compileGraph 的初始化不一致。
+    S.CurrentState.resize(ResCount);
+    for (uint32_t I = 0; I < ResCount; ++I)
+        S.CurrentState[I] = Plan.Resources[I].IsBuffer
+                                ? Plan.Resources[I].Buffer.InitialState
+                                : Plan.Resources[I].Texture.InitialState;
 
     // 诊断(2026-12-22 实机 5fps 根因修复验证): 统计本帧新建的设备对象数。
     // 稳态下缓存命中帧应为 0 —— 若每帧都在创建, 说明跨帧缓存仍被击穿。
@@ -1342,8 +1263,6 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         Out.ImageViews = MC.ImageViews;
         Out.Buffers = MC.Buffers;
     }
-    S.EntryState.resize(ResCount);
-
     // ---- 外部资源导入(首屏障由随后插入的 Undefined→目标 转换负责) ----
     for (uint32_t I = 0; I < ResCount; ++I)
     {
@@ -1374,6 +1293,11 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                 if (!View)
                 {
                     View = Device->createImageView(makeImageViewDescriptor(RP.Texture, Out.Images[I]));
+                    // 评审修复(L4): 条目列表只增不减, 窗口重建/设备恢复换入新
+                    // 图像指针时无界累积(resize 逐次增长) —— 达到上限整体
+                    // 清空(旧条目全部过期, 当前图像不受影响), 只保留本次一条。
+                    if (Entries.size() >= 16)
+                        Entries.clear();
                     Entries.push_back(ExecImpl::MaterializedCache::ExternalViewEntry{Out.Images[I], View});
                     ++CreatedObjects;
                 }
@@ -1415,15 +1339,25 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
     // 交还的堆区间时置位, 屏障阶段补全管线 drain(P0-4 帧内)。
     bool AliasDrainNeeded = false;
     auto noteRegionOccupancy = [&](std::shared_ptr<rhi::RTransientHeap> const& Heap,
-                                   uint64_t Offset, uint32_t Resource)
+                                   uint64_t Offset, uint64_t Size, uint32_t Resource)
     {
-        ExecImpl::RegionKey Key{Heap.get(), Offset};
-        if (S.RegionOccupant.contains(Key)) {
-            // 区间分配器保证旧占用者 LastUse < 本资源 FirstUse(执行已完成),
-            // 但别名内存仍需显式内存依赖 —— 登记补屏障。
-            AliasDrainNeeded = true;
+        // 评审修复(C2): 按区间重叠检测而非 {Heap,Offset} 精确键判等 —— 新区间
+        // 落在旧占用区间内部(偏移不同)时旧实现漏判别名复用、漏插 drain 屏障。
+        // 旧条目保留(内容已过期)与新条目并存, 重叠检测保守成立:
+        // 宁可多插 drain 不可漏。
+        for (auto const& Entry : S.RegionOccupant)
+        {
+            auto const& Key = Entry.first;
+            if (Key.Heap == Heap.get()
+                && Key.Offset < Offset + Size && Offset < Key.Offset + Key.Size)
+            {
+                // 旧占用者执行已完成(LastUse < 本资源 FirstUse), 但别名内存
+                // 仍需显式内存依赖 —— 登记补屏障。
+                AliasDrainNeeded = true;
+                break;
+            }
         }
-        S.RegionOccupant.insert_or_assign(Key, Resource);
+        S.RegionOccupant.insert_or_assign(ExecImpl::RegionKey{Heap.get(), Offset, Size}, Resource);
     };
 
     // ---- 资源就绪: External 已导入; Transient 经 MemoryRequirements 落在瞬态堆
@@ -1467,22 +1401,33 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                             S.Allocations.push_back(*Rec);
                             S.AllocResource.push_back(I);
                             S.ResourceAlloc[I] = Idx;
-                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, Rec->Size, I);
                             return;
                         }
                         // 区间与上轮不同(堆布局变化): 在新区间重建材质化对象
-                        if (auto B = Device->createPlacedBuffer(D, Rec->Heap, Rec->Offset))
+                        // 评审修复(M1): 后端 createPlaced* 失败以异常表达
+                        // (VulkanDevice.cpp:321-335/431-435), 旧 null 兜底不可达
+                        // 且异常穿透 execute 使整帧作废 —— try/catch 捕获后归还
+                        // 子分配走独立创建降级。
+                        try
                         {
-                            size_t const Idx = S.Allocations.size();
-                            S.Allocations.push_back(*Rec);
-                            S.AllocResource.push_back(I);
-                            S.ResourceAlloc[I] = Idx;
-                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
-                            Out.Buffers[I] = B;
-                            MC.Buffers[I] = B;
-                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
-                            ++CreatedObjects;
-                            return;
+                            if (auto B = Device->createPlacedBuffer(D, Rec->Heap, Rec->Offset))
+                            {
+                                size_t const Idx = S.Allocations.size();
+                                S.Allocations.push_back(*Rec);
+                                S.AllocResource.push_back(I);
+                                S.ResourceAlloc[I] = Idx;
+                                noteRegionOccupancy(Rec->Heap, Rec->Offset, Rec->Size, I);
+                                Out.Buffers[I] = B;
+                                MC.Buffers[I] = B;
+                                MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                                ++CreatedObjects;
+                                return;
+                            }
+                        }
+                        catch (std::exception const& E)
+                        {
+                            LOG_ERROR(LogRdg, "createPlacedBuffer 抛异常, 降级独立创建: {}", E.what());
                         }
                         Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
                         // placed 被后端拒绝 → 走独立创建
@@ -1504,20 +1449,31 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                 {
                     if (auto Rec = suballocate(1, MC.BufferReqs[I].Size, MC.BufferReqs[I].Alignment))
                     {
-                        if ((B = Device->createPlacedBuffer(D, Rec->Heap, Rec->Offset)))
+                        // 评审修复(M1): createPlacedBuffer 失败以异常表达(后端
+                        // 契约), 捕获后归还子分配走独立创建 —— 异常穿透 execute
+                        // 会使整帧作废且子分配泄漏。
+                        try
                         {
-                            size_t const Idx = S.Allocations.size();
-                            S.Allocations.push_back(*Rec);
-                            S.AllocResource.push_back(I);
-                            S.ResourceAlloc[I] = Idx;
-                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
-                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
-                            ++CreatedObjects;
+                            if ((B = Device->createPlacedBuffer(D, Rec->Heap, Rec->Offset)))
+                            {
+                                size_t const Idx = S.Allocations.size();
+                                S.Allocations.push_back(*Rec);
+                                S.AllocResource.push_back(I);
+                                S.ResourceAlloc[I] = Idx;
+                                noteRegionOccupancy(Rec->Heap, Rec->Offset, Rec->Size, I);
+                                MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                                ++CreatedObjects;
+                            }
+                            else
+                            {
+                                // placed 创建被后端拒绝 → 归还子分配, 走独立创建
+                                Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
+                            }
                         }
-                        else
+                        catch (std::exception const& E)
                         {
-                            // placed 创建被后端拒绝 → 归还子分配, 走独立创建
                             Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
+                            LOG_ERROR(LogRdg, "createPlacedBuffer 抛异常, 降级独立创建: {}", E.what());
                         }
                     }
                 }
@@ -1559,25 +1515,35 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                             S.Allocations.push_back(*Rec);
                             S.AllocResource.push_back(I);
                             S.ResourceAlloc[I] = Idx;
-                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
+                            noteRegionOccupancy(Rec->Heap, Rec->Offset, Rec->Size, I);
                             return;
                         }
                         // 区间与上轮不同: 新区间重建图像+视图
-                        if (auto Img = Device->createPlacedImage(D, Rec->Heap, Rec->Offset))
+                        // 评审修复(M1): createPlacedImage 失败以异常表达(后端
+                        // 契约), 捕获后归还子分配走独立创建; 分配登记延后到
+                        // 图像+视图全部创建成功之后(异常路径不留半登记记录)。
+                        try
                         {
-                            size_t const Idx = S.Allocations.size();
-                            S.Allocations.push_back(*Rec);
-                            S.AllocResource.push_back(I);
-                            S.ResourceAlloc[I] = Idx;
-                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
-                            Out.Images[I] = Img;
-                            Out.ImageViews[I] =
-                                Device->createImageView(makeImageViewDescriptor(RP.Texture, Img));
-                            MC.Images[I] = Img;
-                            MC.ImageViews[I] = Out.ImageViews[I];
-                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
-                            ++CreatedObjects;
-                            return;
+                            if (auto Img = Device->createPlacedImage(D, Rec->Heap, Rec->Offset))
+                            {
+                                auto View = Device->createImageView(makeImageViewDescriptor(RP.Texture, Img));
+                                size_t const Idx = S.Allocations.size();
+                                S.Allocations.push_back(*Rec);
+                                S.AllocResource.push_back(I);
+                                S.ResourceAlloc[I] = Idx;
+                                noteRegionOccupancy(Rec->Heap, Rec->Offset, Rec->Size, I);
+                                Out.Images[I] = Img;
+                                Out.ImageViews[I] = View;
+                                MC.Images[I] = Img;
+                                MC.ImageViews[I] = View;
+                                MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                                ++CreatedObjects;
+                                return;
+                            }
+                        }
+                        catch (std::exception const& E)
+                        {
+                            LOG_ERROR(LogRdg, "createPlacedImage 抛异常, 降级独立创建: {}", E.what());
                         }
                         Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
                         // placed 被后端拒绝 → 走独立创建
@@ -1598,19 +1564,29 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                 {
                     if (auto Rec = suballocate(0, MC.ImageReqs[I].Size, MC.ImageReqs[I].Alignment))
                     {
-                        if ((Img = Device->createPlacedImage(D, Rec->Heap, Rec->Offset)))
+                        // 评审修复(M1): 同 createPlacedBuffer —— 失败以异常表达,
+                        // 捕获后归还子分配走独立创建。
+                        try
                         {
-                            size_t const Idx = S.Allocations.size();
-                            S.Allocations.push_back(*Rec);
-                            S.AllocResource.push_back(I);
-                            S.ResourceAlloc[I] = Idx;
-                            noteRegionOccupancy(Rec->Heap, Rec->Offset, I);
-                            MC.Placed[I] = {Rec->Heap, Rec->Offset};
-                            ++CreatedObjects;
+                            if ((Img = Device->createPlacedImage(D, Rec->Heap, Rec->Offset)))
+                            {
+                                size_t const Idx = S.Allocations.size();
+                                S.Allocations.push_back(*Rec);
+                                S.AllocResource.push_back(I);
+                                S.ResourceAlloc[I] = Idx;
+                                noteRegionOccupancy(Rec->Heap, Rec->Offset, Rec->Size, I);
+                                MC.Placed[I] = {Rec->Heap, Rec->Offset};
+                                ++CreatedObjects;
+                            }
+                            else
+                            {
+                                Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
+                            }
                         }
-                        else
+                        catch (std::exception const& E)
                         {
                             Rec->Heap->releaseSuballocation(Rec->Offset, Rec->Size);
+                            LOG_ERROR(LogRdg, "createPlacedImage 抛异常, 降级独立创建: {}", E.what());
                         }
                     }
                 }
@@ -1665,23 +1641,12 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
             if (Plan.Resources[I].FirstPass == T && !Plan.Resources[I].External)
                 ensureResource(I);
 
-        // 2. 入口状态快照: LoadOp==Load 附件的 InitialState 取"本 pass 首屏障
-        //    的 Before"(无屏障时即进入状态本身)
-        S.EntryState = S.CurrentState;
-
-        // 2b. 帧内别名点补屏障(P0-4): 本 pass 就绪的瞬态资源若复用了本帧
-        //     旧占用者已交还的堆区间, 先插一次全管线 drain(General→General
-        //     = ALL_COMMANDS + MemoryRead|Write)使旧占用者写入可见; 随后插入
-        //     的新占用者首屏障 Undefined→X 负责丢弃旧内容(旧占用者→Undefined
-        //     语义), 二者合起来满足别名内存依赖。
-        if (AliasDrainNeeded) {
-            rhi::GlobalBarrier const Drain{rhi::EResourceState::General, rhi::EResourceState::General};
-            CommandList.barriers(std::span<rhi::GlobalBarrier const>(&Drain, 1), {}, {});
-        }
-
-        // 3. 屏障: 按资源类别收集, 每 pass 批量插入一次
-        std::vector<rhi::ImageBarrier>  ImageBarriers;
-        std::vector<rhi::BufferBarrier> BufferBarriers;
+        // 2. 屏障: 按资源类别收集, 每 pass 批量插入一次(scratch vector 复用,
+        //    评审修复 M5: 消除每 pass 新建 vector 的堆分配)
+        auto& ImageBarriers  = S.ScratchImageBarriers;
+        auto& BufferBarriers = S.ScratchBufferBarriers;
+        ImageBarriers.clear();
+        BufferBarriers.clear();
         bool NeedsDependencyBarrier = false;   // 存在 DependencyOnly 转换(见下)
         for (RdgPlan::Transition const& Transition : P.Transitions)
         {
@@ -1711,9 +1676,10 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                 B.Image  = Out.Images[Transition.Resource.Value];
                 B.Before = toRHIState(Transition.Before);
                 B.After  = toRHIState(Transition.After);
-                B.Range.Aspect = rhi::isDepthFormat(RP.Texture.Format)
-                                     ? rhi::EImageAspect::Depth
-                                     : rhi::EImageAspect::Color;
+                // 评审修复(L3): 深度+模板混合格式屏障覆盖 DepthStencil aspect
+                B.Range.Aspect = rhi::isStencilFormat(RP.Texture.Format) ? rhi::EImageAspect::DepthStencil
+                               : rhi::isDepthFormat(RP.Texture.Format)   ? rhi::EImageAspect::Depth
+                                                                         : rhi::EImageAspect::Color;
                 ImageBarriers.push_back(std::move(B));
             }
             S.CurrentState[Transition.Resource.Value] = Transition.After;
@@ -1721,15 +1687,21 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         // Rhi.hpp 未提供独立 bufferBarriers 入口, 统一经 barriers({}, Buffers, Images)
         if (!BufferBarriers.empty() || !ImageBarriers.empty())
             CommandList.barriers({}, BufferBarriers, ImageBarriers);
-        // 同状态跨 pass 依赖(附件 Store→Load / 存储缓冲写后读写): 全局屏障
-        // 保证上一写者可见。评审修复: 此前该路径零屏障, 动态渲染下原生
-        // Vulkan 附件 hazard(MoltenVK encoder 隐式串行掩盖)。
-        if (NeedsDependencyBarrier) {
-            rhi::GlobalBarrier const Dep{rhi::EResourceState::General, rhi::EResourceState::General};
-            CommandList.barriers(std::span<rhi::GlobalBarrier const>(&Dep, 1), {}, {});
+        // 全局屏障合并(评审修复 M5): 帧内别名 drain 与"仅依赖"屏障同语义
+        // (全管线 General→General = ALL_COMMANDS + MemoryRead|Write), 任一
+        // 存在只发一次:
+        //  * AliasDrainNeeded — 本 pass 瞬态资源复用了本帧旧占用者交还的堆
+        //    区间(P0-4 帧内), 使旧占用者写入可见; 随后插入的新占用者首屏障
+        //    Undefined→X 负责丢弃旧内容, 二者合起来满足别名内存依赖;
+        //  * NeedsDependencyBarrier — 同状态跨 pass 依赖(附件 Store→Load /
+        //    存储缓冲写后读写)保证上一写者可见。评审修复: 此前该路径零屏障,
+        //    动态渲染下原生 Vulkan 附件 hazard(MoltenVK encoder 隐式串行掩盖)。
+        if (AliasDrainNeeded || NeedsDependencyBarrier) {
+            rhi::GlobalBarrier const Barrier{rhi::EResourceState::General, rhi::EResourceState::General};
+            CommandList.barriers(std::span<rhi::GlobalBarrier const>(&Barrier, 1), {}, {});
         }
 
-        // 4. 执行本 pass
+        // 3. 执行本 pass
         switch (P.Kind)
         {
             case RdgPlan::PassPlan::EKind::Render:
@@ -1750,7 +1722,8 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                     H = D.Height;
                 }
 
-                std::vector<rhi::ColorAttachmentInfo> ColorInfos;
+                auto& ColorInfos = S.ScratchColorInfos;   // 评审修复(M5): 复用 scratch
+                ColorInfos.clear();
                 ColorInfos.reserve(P.Colors.size());
                 for (RenderTargetDesc const& RT : P.Colors)
                 {
@@ -1762,9 +1735,12 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                     CI.StoreOp = RT.Store;
                     if (RT.Clear)
                         CI.ClearValue = *RT.Clear;
-                    // LoadOp==Load 时必须给出真实进入状态(本 pass 首屏障的 Before)
+                    // LoadOp==Load 时必须给出真实进入状态(评审修复 H12): 取本
+                    // pass 屏障推进后的当前状态(上方屏障循环已把 CurrentState
+                    // 推进到 After = 附件实际进入布局); 旧实现取屏障前快照
+                    // EntryState, 与后端 beginRendering 预期的进入布局不一致。
                     if (RT.Load == rhi::ELoadOp::Load)
-                        CI.InitialState = toRHIState(S.EntryState[RT.Resource.Value]);
+                        CI.InitialState = toRHIState(S.CurrentState[RT.Resource.Value]);
                     ColorInfos.push_back(std::move(CI));
                 }
 
@@ -1774,7 +1750,9 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                     DepthTargetDesc const& DT = *P.Depth;
                     rhi::DepthStencilAttachmentInfo DI;
                     DI.View = Out.ImageViews[DT.Resource.Value];
-                    // 只读深度: 加载后不写回(DontCare)
+                    // 只读深度: 加载后不写回(DontCare) —— 只读语义由此表达;
+                    // 附件布局仍走 DepthWrite 的 ATTACHMENT 路径(见 addRenderPass
+                    // 自动访问注释), 与后端硬编码附件布局一致(评审修复)。
                     if (DT.ReadOnly)
                     {
                         DI.Depth.LoadOp  = rhi::ELoadOp::Load;
@@ -1791,7 +1769,7 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
                     if (DT.Clear)
                         DI.ClearValue = *DT.Clear;
                     if (DI.Depth.LoadOp == rhi::ELoadOp::Load)
-                        DI.InitialState = toRHIState(S.EntryState[DT.Resource.Value]);
+                        DI.InitialState = toRHIState(S.CurrentState[DT.Resource.Value]);   // 同颜色附件: 屏障后状态(评审修复 H12)
                     DepthInfo = std::move(DI);
                 }
 
@@ -1823,7 +1801,7 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
             }
         }
 
-        // 5. 资源到达 LastPass(拓扑序号): 瞬态 placed 立即交还子分配
+        // 4. 资源到达 LastPass(拓扑序号): 瞬态 placed 立即交还子分配
         //    (区间分配器语义: 后续资源可复用同一段堆区间)
         for (uint32_t I = 0; I < ResCount; ++I)
             if (Plan.Resources[I].LastPass == T)
@@ -1866,8 +1844,19 @@ void RdgExecutor::invalidate() noexcept
     Impl->ResourceAlloc.clear();
     Impl->RegionOccupant.clear();
     Impl->CurrentState.clear();
-    Impl->EntryState.clear();
     Impl->Materialized.clear();
+    // 执行期 scratch 清空: 释放其持有的旧设备对象引用(评审修复 M5)
+    Impl->ScratchImageBarriers.clear();
+    Impl->ScratchBufferBarriers.clear();
+    Impl->ScratchColorInfos.clear();
+    // 设备恢复复用契约(评审修复 H11): 头文件承诺 invalidate 后执行器可继续
+    // beginFrame/execute(RenderService::invalidateDeviceResources 保留同一
+    // Executor 实例), 此前清空 HeapSets/Materialized 后下一次 beginFrame 的
+    // HeapSets[ActiveSlot] 下标越界(空 vector 访问)。按 FrameSlots 复原槽位:
+    // 堆集空、Used=false(首轮免跨帧屏障), 材质化缓存空(execute 首次
+    // CacheHit 判负 → 全量重建新设备对象)。
+    Impl->HeapSets.resize(Impl->FrameSlots);
+    Impl->Materialized.resize(Impl->FrameSlots);
     Impl->Plan = nullptr;
     Impl->Out = nullptr;
     Impl->ActiveSlot = 0;
@@ -1909,7 +1898,13 @@ TextureDesc const& PassContext::textureDesc(ResourceId Resource) const
 {
     if (Executor && Executor->Impl && Executor->Impl->Plan &&
         Resource.Value < Executor->Impl->Plan->Resources.size())
+    {
+        // 评审修复(L8): 类型不符的查询(对缓冲资源取纹理描述)是回调侧构图
+        // 错误, 断言拦截; 返回空描述兜底。
+        assert(!Executor->Impl->Plan->Resources[Resource.Value].IsBuffer
+               && "PassContext::textureDesc: 资源是缓冲, 类型不符");
         return Executor->Impl->Plan->Resources[Resource.Value].Texture;
+    }
     static TextureDesc const EmptyTexture;
     return EmptyTexture;
 }
@@ -1918,7 +1913,12 @@ BufferDesc const& PassContext::bufferDesc(ResourceId Resource) const
 {
     if (Executor && Executor->Impl && Executor->Impl->Plan &&
         Resource.Value < Executor->Impl->Plan->Resources.size())
+    {
+        // 评审修复(L8): 同上, 对纹理资源取缓冲描述时断言拦截。
+        assert(Executor->Impl->Plan->Resources[Resource.Value].IsBuffer
+               && "PassContext::bufferDesc: 资源是纹理, 类型不符");
         return Executor->Impl->Plan->Resources[Resource.Value].Buffer;
+    }
     static BufferDesc const EmptyBuffer;
     return EmptyBuffer;
 }

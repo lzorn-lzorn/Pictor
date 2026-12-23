@@ -231,8 +231,8 @@ void Game::tick(float DeltaSeconds, GameInput const& Input) {
             if (RetainedList && UIReady) {
                 UISub.DrawLists.push_back(*RetainedList);
             }
-            mirfak::scene::SceneSubmission Submission = mirfak::scene::SceneSubmission::fromScene(Scene);
-            Submission.DebugLines = Debug;
+            mirfak::scene::SceneSubmission Submission =
+                mirfak::scene::SceneSubmission::fromScene(Scene, Debug);
             // W4: 非阻塞投递(帧包三槽轮转); 队列满/线程未运行返回 false 时丢帧
             // 且不打日志刷屏 —— 渲染线程滞后不得阻塞主线程事件泵/watchdog 心跳。
             if (!mirfak::RenderService::self().submitFrame(

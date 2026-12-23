@@ -14,11 +14,20 @@
 #include <mirfak/scene/Scene.hpp>
 
 #include <algorithm>
+#include <utility>
 
 namespace pictor::mirfak::scene {
 
 infra::Mat4f CameraComponent::view() const noexcept
 {
+    // 评审修复(L6): LookAt == Position 时 (Center-Eye).normalized() 产生 NaN
+    // 方向向量, 整张视图矩阵被 NaN 污染(后续剔除/渲染全部失效)。检测零长度
+    // 视线并回退: 视线无定义时保持原眼位、任取一个稳定朝向(此处 +Z 方向),
+    // 保证矩阵数值有效(与 Vector::normalized 的 EpsilonSquared 判据一致)。
+    if ((LookAt - Position).lengthSquared() <= infra::EpsilonSquared) {
+        return infra::Mat4f::lookAt(Position, Position + infra::Vec3f {0.0f, 0.0f, 1.0f},
+                                    infra::Vec3f {0.0f, 1.0f, 0.0f});
+    }
     // lookAt 是 Mat4f 的静态工厂: Eye=Position, Center=LookAt, Up=(0,1,0)。
     return infra::Mat4f::lookAt(Position, LookAt, infra::Vec3f {0.0f, 1.0f, 0.0f});
 }
@@ -50,7 +59,7 @@ infra::Mat4f CameraComponent::viewProj(float Aspect) const noexcept
     return proj(Aspect) * view();
 }
 
-SceneSubmission SceneSubmission::fromScene(Scene const& SceneIn)
+SceneSubmission SceneSubmission::fromScene(Scene const& SceneIn, DebugDrawList DebugLines)
 {
     SceneSubmission Result;
     Result.Meshes = SceneIn.Meshes;
@@ -62,6 +71,7 @@ SceneSubmission SceneSubmission::fromScene(Scene const& SceneIn)
     Result.Sky = SceneIn.Sky;
     Result.Decals = SceneIn.Decals;
     Result.Probes = SceneIn.Probes;
+    Result.DebugLines = std::move(DebugLines); // 评审修复(L7): 原实现丢弃调用方调试线段
     return Result; // Version 保持 0: 由提交方按需写入。
 }
 

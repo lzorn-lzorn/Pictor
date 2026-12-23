@@ -11,9 +11,11 @@
 //     执行期只读。
 //
 // 注册序(Impl::registerPasses):
-//   ShadowPass → CullClearPass → CullPass → ClusterPass → GeometryPass →
-//   DebugLinesPass → CountReadbackPass → AtmospherePass(stub) →
+//   WhiteUploadPass → ShadowPass → CullClearPass → CullPass → ClusterPass →
+//   GeometryPass → DebugLinesPass → CountReadbackPass → AtmospherePass(stub) →
 //   ParticlePass(stub) → BloomPass → UIPass。
+// WhiteUploadPass 仅在阴影白图上传挂起时产出 Pass(评审修复 2026-12-24:
+// 与 geometry 经 white_upload_sync 瞬态缓冲建立显式 RDG 依赖)。
 // Atmosphere/Particle 为渲染实现占位(后续里程碑), 注册但不产出 Pass。
 // GPU 剔除/前向+聚类(B2)已按注册表接入; 多队列(C1)、渲染线程(C2)为后续
 // 波次, 接口已留余地。

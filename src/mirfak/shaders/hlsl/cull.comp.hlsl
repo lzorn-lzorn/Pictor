@@ -68,6 +68,12 @@ void main(uint3 Dtid : SV_DispatchThreadID)
     {
         return;
     }
+    // H9 材质接线: Misc.z = 1 的实例(材质化/半透明)走 CPU 直绘路径, 不参与
+    // GPU 剔除压缩(避免与直绘重复)。
+    if (Instances[InstanceIndex].Misc.z != 0u)
+    {
+        return;
+    }
     uint4 Mesh = MeshConstants[Instances[InstanceIndex].Misc.x];
     if (Mesh.w == 0u)
     {

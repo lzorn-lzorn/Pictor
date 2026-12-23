@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include <mirfak/ui/UI.hpp>
 
@@ -26,13 +27,18 @@ public:
     struct Input
     {
         float MouseX{0}, MouseY{0};
-        bool LeftPressed{false};   // 本帧按下(点击边沿)
-        bool LeftHeld{false};      // 按住(拖拽)
+        // 契约(与 render::MouseState 对应, 见 RendererSubsystem.hpp):
+        //   LeftPressed = 本帧按下边沿(采集后清除; 与 LeftHeld 互斥),
+        //   LeftHeld    = 按住状态(拖拽)。
+        // 点击判定只依赖 LeftPressed + 命中(button/关闭按钮), 不再依赖
+        // "LeftPressed && !LeftHeld" 的未定义契约。
+        bool LeftPressed{false};
+        bool LeftHeld{false};
     };
 
     ImmediateContext() = default;
 
-    /** @brief 帧初: 重置列表与输入。 */
+    /** @brief 帧初: 重置列表、输入与窗口栈。 */
     void begin(float FrameWidth, float FrameHeight, Input const& InputState);
     void end();
 
@@ -41,8 +47,16 @@ public:
     [[nodiscard]] UIDrawList const& drawList() const noexcept { return List; }
 
     // ---- 窗口 ----
-    /** @brief 开始窗口(标题条 24px + 内容区); Open 可为空(不可关闭)。 */
+    /**
+     * @brief 开始窗口(标题条 24px + 内容区; 窗口矩形入栈); Open 可为空
+     *        (不可关闭)。
+     * @return false = 本帧关闭被点击: 内部已自平衡(本窗口出栈并恢复外层
+     *         上下文), 调用方必须跳过本窗口的内容绘制与 endWindow ——
+     *         跳过 endWindow 不会污染后续状态。误调 endWindow 属调用方
+     *         契约错误(会多弹一层外层窗口), 仅空栈时为防御性 no-op。
+     */
     bool beginWindow(std::string_view Title, Rect Bounds, bool* Open = nullptr);
+    /** @brief 结束窗口(窗口矩形出栈, 恢复外层窗口上下文; 空栈防御性 no-op)。 */
     void endWindow();
 
     // ---- 控件(在窗口内调用; 也支持裸画布) ----
@@ -64,7 +78,9 @@ private:
     float LogicalWidth{0}, LogicalHeight{0};
     Rect CurrentWindow{};
     bool InWindow{false};
-    uint32_t WindowStack{0};
+    // 评审修复: 窗口矩形栈(push 于 beginWindow, pop 于 endWindow)取代计数 ——
+    // 嵌套窗口出栈时恢复外层窗口矩形, InWindow 语义随栈空判定。
+    std::vector<Rect> WindowStack;
 };
 
 } // namespace pictor::mirfak::ui

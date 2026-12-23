@@ -22,6 +22,8 @@ struct SceneLightEntry
 {
     float4     ColorIntensity;     // rgb × 强度, w = Range
     float4     DirOrPos;           // xyz = dir/pos, w = Type(0 方向, 1 点)
+    float4     DirOrPos2;          // 聚光方向 / 矩形边 Lx
+    float4     DirOrPos3;          // 矩形边 Ly
     float4     ConeParams;         // inner, outer, sourceRadius, bias
     float4x4   ShadowViewProj;     // 阴影光 VP(完整列主序; 禁用时全零)
 };
@@ -51,6 +53,7 @@ struct VSInput
     float3 Position : ATTRIBUTE0;
     float3 Normal   : ATTRIBUTE1;
     float4 Color    : ATTRIBUTE2;
+    float2 UV       : ATTRIBUTE3;   // v2 布局(调试线恒 0; 未消费但声明以对齐管线输入)
 };
 
 struct VSOutput

@@ -10,6 +10,11 @@
 //   为瞬态纹理(离屏路径理论上总由 OfflineSession 提供图像)。
 //
 // [Pass 结构(注册序, 见 IScenePass.hpp)]
+//   white_upload 可选(WhiteUploadPending: 首帧/重挂起帧): 设备级阴影白图
+//               Undefined→CopyDst→ShaderReadOnly 上传(2 字节持久 staging);
+//               与 geometry 经 white_upload_sync 瞬态缓冲显式依赖(评审修复
+//               2026-12-24: 此前无资源访问, 仅靠声明序 + Kahn 稳定序排在
+//               geometry 前, 属隐式约定)。
 //   shadow      可选(首个预算内 CastShadow 方向光): 无颜色, 深度 = D16 阴影图
 //               (Load=Clear 1.0, Store=Store); scene_depth 管线 + 每对象
 //               push(80B); CastShadow 网格 draw(共享池 firstIndex/vertexOffset);
@@ -79,6 +84,7 @@
 #include <mirfak/render/SceneRenderGraph.hpp>
 
 #include <mirfak/core/RenderBackend.hpp>
+#include <mirfak/material/MaterialBinder.hpp>
 #include <mirfak/render/IScenePass.hpp>
 #include <mirfak/render/SceneShaderLayout.hpp>
 #include <mirfak/scene/DebugDraw.hpp>
@@ -152,6 +158,11 @@ struct SceneRenderGraph::Impl
         std::array<float, 16>    LightViewProj{};    // 阴影光 VP(1 级联)
         uint32_t                 ShadowLightIndex{~0u};
         uint32_t                 ShadowMapSize{2048};
+        // ---- #7 CSM: 级联阴影每帧数据 ----
+        uint32_t                                 CascadeCount{0};
+        std::array<std::array<float, 16>, MaxShadowCascades> CsmViewProj{};
+        std::array<float, 4>                      CascadeSplits{};
+        uint32_t                                 ShadowCellSize{0};   // 图集单元格纹素
         rdg::ResourceId          SceneColor{rdg::InvalidId};
         rdg::ResourceId          Depth{rdg::InvalidId};
         rdg::ResourceId          ShadowMap{rdg::InvalidId};
@@ -167,15 +178,34 @@ struct SceneRenderGraph::Impl
             uint32_t IndexCount{0};      // 索引数(索引网格)
             uint32_t FirstIndex{0};      // 共享 IB 池内首索引
             bool     Indexed{false};
+            // H9 材质接线: 有效 = 材质化(几何 pass 按材质分组 CPU 直绘, 跳过
+            // GPU 剔除间接路径)。
+            material::MaterialInstanceHandle Material{};
+            bool Transparent{false};     // 半透明(透明 pass; #3)
+            float ViewDepth{0.0f};       // 相机前向视深(透明排序用)
         };
         std::vector<CpuInstance> Instances;
         uint32_t                 InstanceCount{0};
+        // H9 材质接线: 材质化实例索引(指向 Instances, 按材质句柄排序; 几何
+        // pass 按此顺序 CPU 直绘, 每材质 set2 绑定一次)。
+        std::vector<uint32_t>    MaterializedInstances;
+        // #3 透明: 透明实例索引(按视深后→前排序; 透明 pass 消费)。
+        std::vector<uint32_t>    TransparentSorted;
+        // 评审修复(2026-12-24): 钳制前的全量实例数 —— GPU 剔除预算钳制后
+        // InstanceCount 变小, 但 SSBO 仍含全量实例; recordGeometry 以此为界
+        // 对预算外索引网格做 CPU 直绘兜底(见 recordGeometry)。
+        uint32_t                 FullInstanceCount{0};
         uint32_t                 PreviousVisibleCount{0};   // 上一帧读回(首帧 0 → 跳过几何)
         bool                     CullClearFailed{false};    // fillBuffer 清零失败 → 本帧跳过 indirect(评审修复)
         rdg::ResourceId          DrawArgs{rdg::InvalidId};       // 5×u32×maxInstances
         rdg::ResourceId          CountBuffer{rdg::InvalidId};    // 1×u32
         rdg::ResourceId          ClusterOffsets{rdg::InvalidId}; // uint/cluster(计数)
         rdg::ResourceId          LightIndexList{rdg::InvalidId}; // clusterCount×32
+        // 评审修复(2026-12-24): 白图上传同步 token(16B 瞬态缓冲)——
+        // WhiteUploadPass 声明 write、采样白图的 geometry pass 声明 read,
+        // 使"上传先于采样"成为显式 RDG 拓扑依赖(此前仅靠声明序 + Kahn
+        // 稳定序, 属隐式约定; 见 declareWhiteUpload/declareGeometry)。
+        rdg::ResourceId          WhiteUploadSync{rdg::InvalidId};
         uint32_t                 ClusterCount{0};
         uint32_t                 TilesX{0}, TilesY{0};
         std::shared_ptr<rhi::RBuffer> SharedVertexBuffer;   // 共享 VB 池
@@ -187,11 +217,13 @@ struct SceneRenderGraph::Impl
     {
         std::shared_ptr<rhi::RBuffer> FrameBuffer;      // 256B
         uint8_t* FrameMapped{nullptr};
-        std::shared_ptr<rhi::RBuffer> LightsBuffer;     // 7184B
+        std::shared_ptr<rhi::RBuffer> LightsBuffer;     // 9232B
         uint8_t* LightsMapped{nullptr};
+        std::shared_ptr<rhi::RBuffer> CsmBuffer;        // 288B(#7 CSM UBO)
+        uint8_t* CsmMapped{nullptr};
         std::shared_ptr<rhi::RBindGroup> BindGroup;
         uintptr_t BindGroupShadowViewKey{~0ull};        // 缓存键 = ShadowView.get()
-        std::shared_ptr<rhi::RBindGroup> ShadowBindGroup;   // 阴影 pass 专用(binding1 lights UBO)
+        std::shared_ptr<rhi::RBindGroup> ShadowBindGroup;   // 阴影 pass 专用(binding3 CSM UBO)
         std::shared_ptr<rhi::RBindGroup> CullSet0Group;     // cull compute set0(帧 UBO)
         std::shared_ptr<rhi::RBindGroup> ClusterSet0Group;  // cluster compute set0(帧+灯光 UBO)
     };
@@ -233,6 +265,10 @@ struct SceneRenderGraph::Impl
     std::unordered_map<uint32_t, std::shared_ptr<rhi::RPipeline>> CompositePipelineCache;   // 按 backbuffer 格式
     std::shared_ptr<rhi::RPipeline> CullPipeline;     // cull compute
     std::shared_ptr<rhi::RPipeline> ClusterPipeline;  // cluster compute
+    // 深度预 pass 管线(深度预填, 无片元; 几何 pass 转 Equal + 关写入)。
+    std::shared_ptr<rhi::RPipeline> DepthPrepassPipeline;
+    // 透明 pass 管线(alpha 混合, 深度测试开/写入关)。
+    std::shared_ptr<rhi::RPipeline> TransparentPipeline;
 
     // 几何/调试/阴影管线共享的布局(set0 = 帧 UBO 256B + 灯光 UBO 7184B +
     // 阴影 CIS, push = 顶点 80B); 调试与阴影管线用同一布局对象, 槽位 bind
@@ -274,6 +310,31 @@ struct SceneRenderGraph::Impl
     std::shared_ptr<rhi::RImage>      ShadowWhiteImage;
     std::shared_ptr<rhi::RImageView>  ShadowWhiteView;
     std::shared_ptr<rhi::RSampler>    ShadowCompareSampler;   // LessEqual + ClampToBorder(白)
+
+    // ---- H9 材质接线: 固定材质集合(set2)与默认材质资源 ----
+    // 材质集合布局取 scene_unlit 清单的 MaterialLayoutEntries(着色器固定 →
+    // 布局固定 → 几何管线唯一); 材质绑定组由 MaterialBinder 按同一清单
+    // 布局产出, 二者条目一致(布局兼容/后端按兼容性哈希去重)。
+    std::shared_ptr<rhi::RBindGroupLayout> MaterialSet2Layout;
+    std::shared_ptr<rhi::RBuffer>          DefaultMaterialUbo;      // 64B 零值(CPUToGPU 持久映射)
+    std::shared_ptr<rhi::RImage>           DefaultAlbedo;           // 1×1 白
+    std::shared_ptr<rhi::RImageView>       DefaultAlbedoView;
+    std::shared_ptr<rhi::RImage>           DefaultNormal;           // 1×1 (0.5,0.5,1)
+    std::shared_ptr<rhi::RImageView>       DefaultNormalView;
+    std::shared_ptr<rhi::RImage>           DefaultOrm;              // 1×1 (metallic=0, roughness=1)
+    std::shared_ptr<rhi::RImageView>       DefaultOrmView;
+    std::shared_ptr<rhi::RSampler>         DefaultMaterialSampler;  // Linear + Repeat
+    std::shared_ptr<rhi::RBindGroup>       DefaultMaterialGroup;
+    // 挂起的默认纹理上传(帧内录制, 与白图上传同模式): {图像, staging, 宽, 高}。
+    struct DefaultTexUpload
+    {
+        std::shared_ptr<rhi::RImage> Image;
+        std::shared_ptr<rhi::RBuffer> Staging;
+        uint32_t Width{0};
+        uint32_t Height{0};
+    };
+    std::vector<DefaultTexUpload> PendingDefaultUploads;
+
     // 白图上传改为帧内录制(评审 2026-12-23): 旧直提提交(独立命令列表 +
     // Queue->submit + Fence->wait)与 RhiThread 的帧提交并发使用同一 VkQueue
     // (getQueue 返回的 VulkanQueue 包装实例各自持锁, 锁不互斥) → 校验层
@@ -345,6 +406,14 @@ struct SceneRenderGraph::Impl
         std::string_view name() const override { return "ClusterPass"; }
         void declare(ScenePassDeclare& D) override { Owner->declareCluster(D); }
     };
+    // 深度预 pass(深度预填: 几何 pass 转 Equal 比较 + 关写入, 消除 overdraw)。
+    struct DepthPrepassPass final : IScenePass
+    {
+        Impl* Owner{nullptr};
+        explicit DepthPrepassPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "DepthPrepassPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareDepthPrepass(D); }
+    };
     struct GeometryPass final : IScenePass
     {
         Impl* Owner{nullptr};
@@ -358,6 +427,14 @@ struct SceneRenderGraph::Impl
         explicit DebugLinesPass(Impl* InOwner) : Owner(InOwner) {}
         std::string_view name() const override { return "DebugLinesPass"; }
         void declare(ScenePassDeclare& D) override { Owner->declareDebugLines(D); }
+    };
+    // 透明 pass(不透明几何之后: 深度只读、后→前、alpha 混合)。
+    struct TransparentPass final : IScenePass
+    {
+        Impl* Owner{nullptr};
+        explicit TransparentPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "TransparentPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareTransparent(D); }
     };
     struct CountReadbackPass final : IScenePass
     {
@@ -405,7 +482,9 @@ struct SceneRenderGraph::Impl
         Passes.push_back(std::make_unique<CullClearPass>(this));
         Passes.push_back(std::make_unique<CullPass>(this));
         Passes.push_back(std::make_unique<ClusterPass>(this));
+        Passes.push_back(std::make_unique<DepthPrepassPass>(this));
         Passes.push_back(std::make_unique<GeometryPass>(this));
+        Passes.push_back(std::make_unique<TransparentPass>(this));
         Passes.push_back(std::make_unique<DebugLinesPass>(this));
         Passes.push_back(std::make_unique<CountReadbackPass>(this));
         Passes.push_back(std::make_unique<AtmospherePass>(this));
@@ -448,6 +527,14 @@ struct SceneRenderGraph::Impl
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex) | rhi::EShaderStage_t::Pixel,
             {},
         });
+        // #7 CSM UBO(4 级联 VP + 切片 + 图集参数)。
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            SceneCsmUboBinding,
+            rhi::EDescriptorType::UniformBuffer,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex) | rhi::EShaderStage_t::Pixel,
+            {},
+        });
         BglDesc.DebugName = "scene_set0";
         auto Bgl = Device.createBindGroupLayout(BglDesc);
         if (!Bgl) {
@@ -474,7 +561,8 @@ struct SceneRenderGraph::Impl
         return true;
     }
 
-    /** @brief 阴影前级布局: set0(binding1 = 灯光 UBO, Vertex)+ push(Vertex, 0, 80)。 */
+    /** @brief 阴影前级布局: set0(binding3 = CSM UBO, Vertex)+ push(Vertex,
+     *         0..80 = 模型, 80..84 = 级联索引)。 */
     bool ensureShadowLayout()
     {
         if (ShadowPipelineLayout && ShadowSet0Layout) {
@@ -484,7 +572,7 @@ struct SceneRenderGraph::Impl
 
         rhi::BindGroupLayoutDescriptor BglDesc;
         BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
-            1,
+            SceneCsmUboBinding,
             rhi::EDescriptorType::UniformBuffer,
             1,
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
@@ -503,6 +591,11 @@ struct SceneRenderGraph::Impl
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
             0,
             static_cast<uint32_t>(sizeof(SceneObjectPush)),
+        });
+        LayoutDesc.PushConstantRanges.push_back(rhi::PushConstantRange{
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
+            ShadowPushCascadeOffset,
+            static_cast<uint32_t>(sizeof(uint32_t)),
         });
         LayoutDesc.DebugName = "scene_shadow_pipeline_layout";
         auto Layout = Device.createPipelineLayout(LayoutDesc);
@@ -556,7 +649,8 @@ struct SceneRenderGraph::Impl
         return true;
     }
 
-    /** @brief 几何管线布局: set0 共享 + set1(实例 SSBO + cluster), 无 push。 */
+    /** @brief 几何管线布局: set0 共享 + set1(实例 SSBO + cluster) + set2(材质
+     *         集合, H9 材质接线; 着色器无材质集合时退化为 2 集合)。 */
     bool ensureGeometryPipelineLayout()
     {
         if (GeometryPipelineLayout) {
@@ -568,7 +662,11 @@ struct SceneRenderGraph::Impl
         rhi::RDevice& Device = Backend->device();
 
         rhi::PipelineLayoutDescriptor LayoutDesc;
-        LayoutDesc.BindGroupLayouts = {Set0Layout, SceneSet1Layout};
+        if (ensureMaterialSet2Layout()) {
+            LayoutDesc.BindGroupLayouts = {Set0Layout, SceneSet1Layout, MaterialSet2Layout};
+        } else {
+            LayoutDesc.BindGroupLayouts = {Set0Layout, SceneSet1Layout};
+        }
         LayoutDesc.DebugName = "scene_geometry_pipeline_layout";
         auto Layout = Device.createPipelineLayout(LayoutDesc);
         if (!Layout) {
@@ -780,12 +878,14 @@ struct SceneRenderGraph::Impl
     {
         void apply(rhi::GraphicsPipelineDescriptor& Desc) const
         {
-            // 顶点布局: VertexPositionNormalColor(位置 0/12, 法线 12/12, 颜色 24/16)。
+            // 顶点布局: VertexPositionNormalColor(位置 0/12, 法线 12/12,
+            // 颜色 24/16, UV 40/8; v2 = 48B)。
             Desc.VertexInput.Buffers = {rhi::VertexBufferLayout{0, SceneVertexStride, rhi::EVertexInputRate::PerVertex}};
             Desc.VertexInput.Attributes = {
                 rhi::VertexAttribute{0, 0, 0, rhi::EVertexFormat::Float3},
                 rhi::VertexAttribute{1, 0, 12, rhi::EVertexFormat::Float3},
                 rhi::VertexAttribute{2, 0, 24, rhi::EVertexFormat::Float4},
+                rhi::VertexAttribute{3, 0, 40, rhi::EVertexFormat::Float2},
             };
         }
     };
@@ -820,15 +920,104 @@ struct SceneRenderGraph::Impl
         Desc.InputAssembly.Topology = rhi::EPrimitiveTopology::TriangleList;
         Desc.Rasterizer.Cull = rhi::ECullMode::Back;
         Desc.Rasterizer.FrontFace = rhi::EFrontFace::CounterClockwise;
+        // 深度预 pass 后: 比较转 Equal(同一 VS → 位精确深度), 写入关闭
+        // (预 pass 已填深度, 再写无意义; 关写省带宽且 Equal 下语义不变)。
         Desc.DepthStencil.DepthTest = true;
-        Desc.DepthStencil.DepthWrite = true;
-        Desc.DepthStencil.DepthCompare = rhi::ECompareOp::Less;
+        Desc.DepthStencil.DepthWrite = false;
+        Desc.DepthStencil.DepthCompare = rhi::ECompareOp::Equal;
         Desc.DebugName = "scene_unlit_pipeline";
         ScenePipeline = Device.createGraphicsPipeline(Desc);
         if (!ScenePipeline) {
             LOG_ERROR(LogSceneGraph, "scene_unlit 管线创建失败");
         }
         return ScenePipeline;
+    }
+
+    /** @brief 深度预 pass 管线: scene_unlit.vert 无片元, D32, Less + 写入。 */
+    std::shared_ptr<rhi::RPipeline> ensureDepthPrepassPipeline()
+    {
+        if (DepthPrepassPipeline) {
+            return DepthPrepassPipeline;
+        }
+        if (!ensureGeometryPipelineLayout()) {
+            return nullptr;
+        }
+        rhi::RDevice& Device = Backend->device();
+
+        auto Vs = Backend->shaders().get(Device, shaders::SceneUnlitShader, rhi::EShaderStage_t::Vertex);
+        if (!Vs) {
+            LOG_ERROR(LogSceneGraph, "scene_unlit 着色器缺失, 深度预 pass 管线创建中止");
+            return nullptr;
+        }
+
+        rhi::GraphicsPipelineDescriptor Desc;
+        Desc.Layout = GeometryPipelineLayout;
+        Desc.Rendering.ColorAttachmentCount = 0;      // 无颜色附件(深度预填)
+        Desc.Rendering.DepthFormat = rhi::EFormat::D32_Float;
+        Desc.Rendering.Samples = rhi::ESampleCount::Count1;
+        Desc.Vertex = {Vs, {}};
+        // 仅位置(location0)消费; 全属性布局会触发"attribute not consumed"警告。
+        Desc.VertexInput.Buffers = {rhi::VertexBufferLayout{0, SceneVertexStride, rhi::EVertexInputRate::PerVertex}};
+        Desc.VertexInput.Attributes = {
+            rhi::VertexAttribute{0, 0, 0, rhi::EVertexFormat::Float3},
+        };
+        Desc.InputAssembly.Topology = rhi::EPrimitiveTopology::TriangleList;
+        Desc.Rasterizer.Cull = rhi::ECullMode::Back;
+        Desc.Rasterizer.FrontFace = rhi::EFrontFace::CounterClockwise;
+        Desc.DepthStencil.DepthTest = true;
+        Desc.DepthStencil.DepthWrite = true;
+        Desc.DepthStencil.DepthCompare = rhi::ECompareOp::Less;
+        Desc.DebugName = "scene_depth_prepass_pipeline";
+        DepthPrepassPipeline = Device.createGraphicsPipeline(Desc);
+        if (!DepthPrepassPipeline) {
+            LOG_ERROR(LogSceneGraph, "深度预 pass 管线创建失败");
+        }
+        return DepthPrepassPipeline;
+    }
+
+    /** @brief 透明 pass 管线: scene_unlit + alpha 混合, 深度测试开/写入关。 */
+    std::shared_ptr<rhi::RPipeline> ensureTransparentPipeline()
+    {
+        if (TransparentPipeline) {
+            return TransparentPipeline;
+        }
+        if (!ensureGeometryPipelineLayout()) {
+            return nullptr;
+        }
+        rhi::RDevice& Device = Backend->device();
+
+        auto Vs = Backend->shaders().get(Device, shaders::SceneUnlitShader, rhi::EShaderStage_t::Vertex);
+        auto Ps = Backend->shaders().get(Device, shaders::SceneUnlitShader, rhi::EShaderStage_t::Pixel);
+        if (!Vs || !Ps) {
+            LOG_ERROR(LogSceneGraph, "scene_unlit 着色器缺失, 透明管线创建中止");
+            return nullptr;
+        }
+
+        rhi::GraphicsPipelineDescriptor Desc;
+        Desc.Layout = GeometryPipelineLayout;
+        Desc.Rendering.ColorFormats[0] = rhi::EFormat::RGBA16_Float;
+        Desc.Rendering.ColorAttachmentCount = 1;
+        Desc.Rendering.DepthFormat = rhi::EFormat::D32_Float;
+        Desc.Rendering.Samples = rhi::ESampleCount::Count1;
+        Desc.Vertex = {Vs, {}};
+        Desc.Pixel = {Ps, {}};
+        SceneVertexInput{}.apply(Desc);
+        Desc.InputAssembly.Topology = rhi::EPrimitiveTopology::TriangleList;
+        Desc.Rasterizer.Cull = rhi::ECullMode::Back;
+        Desc.Rasterizer.FrontFace = rhi::EFrontFace::CounterClockwise;
+        Desc.DepthStencil.DepthTest = true;
+        Desc.DepthStencil.DepthWrite = false;
+        Desc.DepthStencil.DepthCompare = rhi::ECompareOp::Less;
+        // 标准 alpha 混合: srcAlpha / 1-srcAlpha(Color), One/1-srcAlpha(Alpha)。
+        Desc.Blend.Attachments[0].Enable = true;
+        Desc.Blend.Attachments[0].Color = {rhi::EBlendFactor::SrcAlpha, rhi::EBlendFactor::OneMinusSrcAlpha};
+        Desc.Blend.Attachments[0].Alpha = {rhi::EBlendFactor::One, rhi::EBlendFactor::OneMinusSrcAlpha};
+        Desc.DebugName = "scene_transparent_pipeline";
+        TransparentPipeline = Device.createGraphicsPipeline(Desc);
+        if (!TransparentPipeline) {
+            LOG_ERROR(LogSceneGraph, "透明管线创建失败");
+        }
+        return TransparentPipeline;
     }
 
     /** @brief 调试线管线: scene_line(旧 scene_unlit 照搬)+ LineList 双面。 */
@@ -1067,7 +1256,7 @@ struct SceneRenderGraph::Impl
             FrameUboRing.resize(Slot + 1);
         }
         FrameUboSlot& S = FrameUboRing[Slot];
-        if (S.FrameBuffer && S.LightsBuffer) {
+        if (S.FrameBuffer && S.LightsBuffer && S.CsmBuffer) {
             return S;
         }
         rhi::RDevice& Device = Backend->device();
@@ -1096,7 +1285,22 @@ struct SceneRenderGraph::Impl
             if (S.LightsBuffer) {
                 S.LightsMapped = static_cast<uint8_t*>(S.LightsBuffer->map(0, LightsUboBytes));
             } else {
-                LOG_ERROR(LogSceneGraph, "灯光 UBO(7184B)创建失败(槽位 {})", Slot);
+                LOG_ERROR(LogSceneGraph, "灯光 UBO(9232B)创建失败(槽位 {})", Slot);
+            }
+        }
+        if (!S.CsmBuffer) {
+            // #7 CSM UBO(288B, 每槽位)。
+            rhi::BufferDescriptor Desc;
+            Desc.Size = sizeof(SceneCsmUniforms);
+            Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Uniform);
+            Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName = "scene_csm_ubo";
+            S.CsmBuffer = Device.createBuffer(Desc);
+            if (S.CsmBuffer) {
+                S.CsmMapped = static_cast<uint8_t*>(S.CsmBuffer->map(0, sizeof(SceneCsmUniforms)));
+            } else {
+                LOG_ERROR(LogSceneGraph, "CSM UBO(288B)创建失败(槽位 {})", Slot);
             }
         }
         return S;
@@ -1194,7 +1398,7 @@ struct SceneRenderGraph::Impl
     /** @brief 场景 set0 绑定组(键 = ShadowView.get(); 键变化才重建)。 */
     std::shared_ptr<rhi::RBindGroup> ensureFrameBindGroup(FrameUboSlot& S, rdg::PassContext& Ctx)
     {
-        if (!ensureSharedLayout() || !S.FrameBuffer || !S.LightsBuffer) {
+        if (!ensureSharedLayout() || !S.FrameBuffer || !S.LightsBuffer || !S.CsmBuffer) {
             return nullptr;
         }
         BuildContext const& B = Build;
@@ -1225,6 +1429,9 @@ struct SceneRenderGraph::Impl
             1, 0, rhi::BufferBinding{S.LightsBuffer, 0, LightsUboBytes}});
         Desc.Entries.push_back(rhi::BindGroupEntry{
             2, 0, rhi::CombinedImageSamplerBinding{ShadowView, ShadowCompareSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            SceneCsmUboBinding, 0,
+            rhi::BufferBinding{S.CsmBuffer, 0, sizeof(SceneCsmUniforms)}});
         Desc.DebugName = "scene_frame_bindgroup";
         S.BindGroup = Backend->device().createBindGroup(Desc);
         if (!S.BindGroup) {
@@ -1235,10 +1442,10 @@ struct SceneRenderGraph::Impl
         return S.BindGroup;
     }
 
-    /** @brief 阴影 pass set0 绑定组(仅 binding1 = 灯光 UBO; 每槽位缓存)。 */
+    /** @brief 阴影 pass set0 绑定组(binding3 = CSM UBO; 每槽位缓存)。 */
     std::shared_ptr<rhi::RBindGroup> ensureShadowBindGroup(FrameUboSlot& S)
     {
-        if (!ensureShadowLayout() || !S.LightsBuffer) {
+        if (!ensureShadowLayout() || !S.CsmBuffer) {
             return nullptr;
         }
         if (S.ShadowBindGroup) {
@@ -1247,7 +1454,8 @@ struct SceneRenderGraph::Impl
         rhi::BindGroupDescriptor Desc;
         Desc.Layout = ShadowSet0Layout;
         Desc.Entries.push_back(rhi::BindGroupEntry{
-            1, 0, rhi::BufferBinding{S.LightsBuffer, 0, LightsUboBytes}});
+            SceneCsmUboBinding, 0,
+            rhi::BufferBinding{S.CsmBuffer, 0, sizeof(SceneCsmUniforms)}});
         Desc.DebugName = "scene_shadow_bindgroup";
         S.ShadowBindGroup = Backend->device().createBindGroup(Desc);
         if (!S.ShadowBindGroup) {
@@ -1455,7 +1663,12 @@ struct SceneRenderGraph::Impl
 
     bool ensureShadowWhite()
     {
-        if (ShadowWhiteView && ShadowCompareSampler) {
+        // 评审修复(2026-12-24): 早退判据纳入 staging 就绪状态 —— 原判据只查
+        // 视图与采样器: staging 创建/映射失败后 ShadowWhiteView 已就绪, 后续
+        // 调用恒走早退 true 而不再重试, 白图保持 Undefined 被采样(阴影禁用
+        // 路径采样未定义深度), 失败告警一次后永久静默跳过。staging 存在即
+        // 代表"已挂起上传或上传已完成", 缺失则落到下方创建路径重试。
+        if (ShadowWhiteView && ShadowCompareSampler && ShadowWhiteStaging) {
             return true;
         }
         rhi::RDevice& Device = Backend->device();
@@ -1504,12 +1717,18 @@ struct SceneRenderGraph::Impl
             StagingDesc.DebugName = "scene_shadow_white_staging";
             ShadowWhiteStaging = Device.createBuffer(StagingDesc);
             if (!ShadowWhiteStaging) {
+                // 创建失败: 返回 false 保留下次调用重试(早退判据已含 staging,
+                // 不会再被"视图已就绪"短路)。
                 LOG_ERROR(LogSceneGraph, "阴影白图 staging 创建失败");
                 return false;
             }
             void* Mapped = ShadowWhiteStaging->map(0, 2);
             if (!Mapped) {
+                // 评审修复(2026-12-24): 映射失败的半成品 staging 必须作废 ——
+                // 否则早退判据(非空即就绪)会把它当作"已就绪", 上传永不挂起,
+                // 白图保持 Undefined(永久静默跳过)。
                 LOG_ERROR(LogSceneGraph, "阴影白图 staging 映射失败");
+                ShadowWhiteStaging.reset();
                 return false;
             }
             static_cast<uint8_t*>(Mapped)[0] = 0xFF;
@@ -1520,14 +1739,199 @@ struct SceneRenderGraph::Impl
         return true;
     }
 
-    // ---- 白图帧内上传 pass(声明期在 Passes 首位; 仅在挂起时存在) ----
-    void declareWhiteUpload(ScenePassDeclare& D)
+    // ========================================================================
+    // H9 材质接线: 固定材质集合布局 / 默认材质资源 / 默认材质绑定组
+    // ========================================================================
+
+    /** @brief 材质集合布局(取 scene_unlit 清单 MaterialLayoutEntries; 固定)。 */
+    bool ensureMaterialSet2Layout()
     {
-        if (!WhiteUploadPending) {
+        if (MaterialSet2Layout) {
+            return true;
+        }
+        shaders::ShaderManifest const* Manifest = shaders::findBuiltinManifest(shaders::SceneUnlitShader);
+        if (!Manifest || Manifest->MaterialSet == ~0u || Manifest->MaterialLayoutEntries.empty()) {
+            return false;   // 着色器无材质集合(旧着色器; 几何管线退化为 2 集合)
+        }
+        rhi::BindGroupLayoutDescriptor Desc;
+        Desc.Entries = Manifest->MaterialLayoutEntries;
+        Desc.DebugName = "scene_material_set2";
+        MaterialSet2Layout = Backend->device().createBindGroupLayout(Desc);
+        if (!MaterialSet2Layout) {
+            LOG_ERROR(LogSceneGraph, "材质集合布局(set2)创建失败");
+            return false;
+        }
+        return true;
+    }
+
+    /** @brief 默认材质采样器(Linear + Repeat; 材质贴图通用)。 */
+    bool ensureDefaultMaterialSampler()
+    {
+        if (DefaultMaterialSampler) {
+            return true;
+        }
+        rhi::SamplerDescriptor Desc;
+        Desc.MinFilter = rhi::EFilterMode::Linear;
+        Desc.MagFilter = rhi::EFilterMode::Linear;
+        Desc.MipFilter = rhi::EFilterMode::Linear;
+        Desc.AddressU = rhi::ESamplerAddressMode::Repeat;
+        Desc.AddressV = rhi::ESamplerAddressMode::Repeat;
+        Desc.AddressW = rhi::ESamplerAddressMode::Repeat;
+        Desc.MaxAnisotropy = 1.0f;
+        Desc.DebugName = "scene_default_material_sampler";
+        DefaultMaterialSampler = Backend->device().createSampler(Desc);
+        return DefaultMaterialSampler != nullptr;
+    }
+
+    /** @brief 建 1×1 默认纹理(图像 + 视图 + 持久 staging, 挂起帧内上传)。 */
+    void queueDefaultTexture(std::shared_ptr<rhi::RImage>& Image,
+                             std::shared_ptr<rhi::RImageView>& View,
+                             uint8_t R, uint8_t G, uint8_t B, uint8_t A)
+    {
+        rhi::RDevice& Device = Backend->device();
+        if (View) {
+            return;   // 已就绪
+        }
+        rhi::ImageDescriptor Desc;
+        Desc.Format = rhi::EFormat::RGBA8_UNorm;
+        Desc.Dimension = rhi::EImageDimension::Texture2D;
+        Desc.Width = 1;
+        Desc.Height = 1;
+        Desc.Depth = 1;
+        Desc.MipLevels = 1;
+        Desc.ArrayLayers = 1;
+        Desc.Samples = rhi::ESampleCount::Count1;
+        Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled) | rhi::EImageUsage_t::TransferDst;
+        Desc.SharingMode = rhi::ESharingMode::Exclusive;
+        Desc.Tiling = rhi::EImageTiling::Optimal;
+        Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+        Desc.DebugName = "scene_default_tex";
+        Image = Device.createImage(Desc);
+        View = Image ? Device.createImageView(rhi::ImageViewDescriptor{
+                           Image, rhi::EFormat::RGBA8_UNorm, rhi::EImageDimension::Texture2D,
+                           rhi::EImageAspect::Color, 0, 1, 0, 1})
+                     : nullptr;
+        if (!Image || !View) {
+            LOG_ERROR(LogSceneGraph, "默认材质纹理创建失败");
+            Image.reset();
+            View.reset();
             return;
         }
-        // 无资源访问的副作用 pass(设备级上传): 经 RDG 裁剪豁免保留(见
-        // rdg/RDG.cpp cullPasses 的无访问 pass 规则).
+        rhi::BufferDescriptor StagingDesc;
+        StagingDesc.Size = 4;
+        StagingDesc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::TransferSrc);
+        StagingDesc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+        StagingDesc.PersistentlyMapped = true;
+        StagingDesc.DebugName = "scene_default_tex_staging";
+        std::shared_ptr<rhi::RBuffer> Staging = Device.createBuffer(StagingDesc);
+        if (!Staging) {
+            LOG_ERROR(LogSceneGraph, "默认材质纹理 staging 创建失败");
+            return;
+        }
+        void* Mapped = Staging->map(0, 4);
+        if (!Mapped) {
+            LOG_ERROR(LogSceneGraph, "默认材质纹理 staging 映射失败");
+            return;
+        }
+        auto* Pixels = static_cast<uint8_t*>(Mapped);
+        Pixels[0] = R; Pixels[1] = G; Pixels[2] = B; Pixels[3] = A;
+        Staging->unmap();
+        PendingDefaultUploads.push_back(DefaultTexUpload{Image, Staging, 1, 1});
+    }
+
+    /** @brief 默认材质资源(白/法线/ORM 1×1 图 + 零值 UBO; 懒建)。 */
+    bool ensureDefaultMaterialResources()
+    {
+        if (!ensureDefaultMaterialSampler()) {
+            return false;
+        }
+        queueDefaultTexture(DefaultAlbedo, DefaultAlbedoView, 255, 255, 255, 255);
+        queueDefaultTexture(DefaultNormal, DefaultNormalView, 128, 128, 255, 255);
+        queueDefaultTexture(DefaultOrm, DefaultOrmView, 0, 255, 0, 255);
+        if (!DefaultMaterialUbo) {
+            rhi::BufferDescriptor Desc;
+            Desc.Size = sizeof(SceneMaterialUniforms);
+            Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Uniform);
+            Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName = "scene_default_material_ubo";
+            DefaultMaterialUbo = Backend->device().createBuffer(Desc);
+            if (!DefaultMaterialUbo) {
+                LOG_ERROR(LogSceneGraph, "默认材质 UBO 创建失败");
+                return false;
+            }
+            void* Mapped = DefaultMaterialUbo->map(0, sizeof(SceneMaterialUniforms));
+            if (Mapped) {
+                SceneMaterialUniforms U{};
+                std::memcpy(Mapped, &U, sizeof(U));
+                DefaultMaterialUbo->unmap();
+            }
+        }
+        return DefaultAlbedoView && DefaultNormalView && DefaultOrmView && DefaultMaterialUbo;
+    }
+
+    /** @brief 默认材质绑定组(按清单材质集合布局泛化构建; 懒建)。 */
+    std::shared_ptr<rhi::RBindGroup> ensureDefaultMaterialGroup()
+    {
+        if (DefaultMaterialGroup) {
+            return DefaultMaterialGroup;
+        }
+        if (!ensureMaterialSet2Layout() || !ensureDefaultMaterialResources()) {
+            return nullptr;
+        }
+        shaders::ShaderManifest const* Manifest = shaders::findBuiltinManifest(shaders::SceneUnlitShader);
+        if (!Manifest) {
+            return nullptr;
+        }
+        // 按清单材质集合条目逐 binding 填充(布局与清单一致, 绑定号来自反射
+        // 真值 —— DXC 剔除未消费资源时布局收缩, 条目亦随之收缩, 不会
+        // 绑定布局外的点)。
+        rhi::BindGroupDescriptor Desc;
+        Desc.Layout = MaterialSet2Layout;
+        for (rhi::BindGroupLayoutEntry const& Entry : Manifest->MaterialLayoutEntries) {
+            if (Entry.Type == rhi::EDescriptorType::UniformBuffer) {
+                Desc.Entries.push_back(rhi::BindGroupEntry{
+                    Entry.Binding, 0,
+                    rhi::BufferBinding{DefaultMaterialUbo, 0, sizeof(SceneMaterialUniforms)}});
+            } else if (Entry.Type == rhi::EDescriptorType::CombinedImageSampler) {
+                std::shared_ptr<rhi::RImageView> View = DefaultAlbedoView;
+                if (Entry.Binding == SceneNormalBinding) {
+                    View = DefaultNormalView;
+                } else if (Entry.Binding == SceneOrmBinding) {
+                    View = DefaultOrmView;
+                }
+                if (!View) {
+                    LOG_ERROR(LogSceneGraph, "默认材质纹理视图缺失(binding {})", Entry.Binding);
+                    return nullptr;
+                }
+                Desc.Entries.push_back(rhi::BindGroupEntry{
+                    Entry.Binding, 0,
+                    rhi::CombinedImageSamplerBinding{View, DefaultMaterialSampler}});
+            }
+        }
+        Desc.DebugName = "scene_default_material";
+        DefaultMaterialGroup = Backend->device().createBindGroup(Desc);
+        if (!DefaultMaterialGroup) {
+            LOG_ERROR(LogSceneGraph, "默认材质绑定组创建失败");
+        }
+        return DefaultMaterialGroup;
+    }
+
+
+    // ---- 白图/默认纹理帧内上传 pass(声明期在 Passes 首位; 仅在挂起时存在) ----
+    void declareWhiteUpload(ScenePassDeclare& D)
+    {
+        if (!WhiteUploadPending && PendingDefaultUploads.empty()) {
+            return;
+        }
+        // 评审修复(2026-12-24): 显式 RDG 依赖 —— 对同步 token 缓冲声明
+        // write(CopyDst), 采样白图的 geometry pass 声明 read(CopyDst),
+        // 使"上传先于采样"成为编译期拓扑依赖边, 不再依赖"无访问 pass 豁免"
+        // (rdg/RDG.cpp cullPasses)+ 声明序 + Kahn 稳定序的隐式约定。回调
+        // 无需触碰该缓冲(执行器自动插入的缓冲屏障为无害空屏障)。
+        if (Build.WhiteUploadSync.isValid()) {
+            D.Graph.write(Build.WhiteUploadSync, rdg::ERdgState::CopyDst);
+        }
         [[maybe_unused]] rdg::PassId const PassId = D.Graph.addCopyPass(
             "shadow_white_upload", [this](rdg::PassContext& Ctx) { recordWhiteUpload(Ctx); });
     }
@@ -1566,6 +1970,37 @@ struct SceneRenderGraph::Impl
         };
         CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
         WhiteUploadPending = false;   // 录制完毕(随本帧提交统一执行)
+        // ---- H9 材质接线: 挂起的默认材质纹理(白/法线/ORM 1×1)同帧上传 ----
+        for (DefaultTexUpload& Up : PendingDefaultUploads) {
+            rhi::ImageBarrier ToCopy{
+                Up.Image,
+                rhi::EResourceState::Undefined,
+                rhi::EResourceState::CopyDst,
+                {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                std::nullopt,
+                std::nullopt,
+            };
+            CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopy, 1));
+            rhi::BufferImageCopyRegion TexRegion;
+            TexRegion.BufferOffset = 0;
+            TexRegion.BufferRowLength = 0;
+            TexRegion.BufferImageHeight = 0;
+            TexRegion.Image = {rhi::EImageAspect::Color, 0, 1, 0, 1};
+            TexRegion.ImageOffset = {0, 0, 0};
+            TexRegion.ImageExtent = {Up.Width, Up.Height, 1};
+            CommandList.copyBufferToImage(Up.Staging, Up.Image,
+                                          std::span<rhi::BufferImageCopyRegion const>(&TexRegion, 1));
+            rhi::ImageBarrier ToSample{
+                Up.Image,
+                rhi::EResourceState::CopyDst,
+                rhi::EResourceState::ShaderReadOnly,
+                {rhi::EImageAspect::Color, 0, 1, 0, 1},
+                std::nullopt,
+                std::nullopt,
+            };
+            CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToSample, 1));
+        }
+        PendingDefaultUploads.clear();   // 录制完毕(随本帧提交统一执行)
     }
 
     // ========================================================================
@@ -1606,19 +2041,22 @@ struct SceneRenderGraph::Impl
     // 帧 UBO 内容
     // ========================================================================
 
-    void writePerFrameUniforms(FrameView const& View, scene::RenderScene const& Scene, uint8_t* Dst)
+    void writePerFrameUniforms(FrameView const& View, uint8_t* Dst)
     {
         ScenePerFrameUniforms U{};
         float const Aspect = View.Height > 0
                                  ? static_cast<float>(View.Width) / static_cast<float>(View.Height)
                                  : 1.0f;
-        infra::Mat4f const ViewProj = Scene.camera().viewProj(Aspect);
+        // W4 多视图参数化: 相机取自 FrameView(SceneCapture/3DView 子图传入
+        // 自己的相机; 主帧路径 View.Camera = Scene.camera(), 行为不变)。
+        scene::CameraComponent const& Camera = View.Camera;
+        infra::Mat4f const ViewProj = Camera.viewProj(Aspect);
         storeMat4ColumnMajor(ViewProj, U.ViewProj);
         storeMat4ColumnMajor(ViewProj.inverse(), U.InvViewProj);
 
-        U.CameraPos = {Scene.camera().Position.x(), Scene.camera().Position.y(),
-                       Scene.camera().Position.z(), 1.0f};
-        U.ViewParams = {Scene.camera().Near, Scene.camera().Far,
+        U.CameraPos = {Camera.Position.x(), Camera.Position.y(),
+                       Camera.Position.z(), 1.0f};
+        U.ViewParams = {Camera.Near, Camera.Far,
                         static_cast<float>(View.Width), static_cast<float>(View.Height)};
         // 评审修复: time 原恒 0(与布局契约注释不符)。当前帧级上下文无
         // DeltaSeconds 通道, 以帧号作单调时间代理; 接入真实时钟后再替换。
@@ -1660,16 +2098,35 @@ struct SceneRenderGraph::Impl
                                 L.Color.b() * L.Intensity, L.Range};
             if (L.Type == scene::ELightType::Directional) {
                 infra::Vec3f const Dir = L.Direction.normalized(infra::Vec3f{0.3f, 1.0f, 0.2f});
-                E.DirOrPos = {Dir.x(), Dir.y(), Dir.z(), 0.0f};
+                E.DirOrPos = {Dir.x(), Dir.y(), Dir.z(), SceneLightTypeDirectional};
+            } else if (L.Type == scene::ELightType::Spot) {
+                // 聚光: DirOrPos = 位置(w=2), DirOrPos2 = 光轴方向。
+                infra::Vec3f const Dir = L.Direction.normalized(infra::Vec3f{0.0f, -1.0f, 0.0f});
+                E.DirOrPos = {L.Position.x(), L.Position.y(), L.Position.z(), SceneLightTypeSpot};
+                E.DirOrPos2 = {Dir.x(), Dir.y(), Dir.z(), 0.0f};
+            } else if (L.Type == scene::ELightType::Rect) {
+                // 矩形光(#6 MRP): DirOrPos = 中心(w=3); DirOrPos2/3 = 正交边向量
+                // (L.Direction = 面法线; 半边长取 SourceRadius —— 无独立字段,
+                // 复用为"半宽/半高"的等值近似, 命名上保持 v1 兼容)。
+                infra::Vec3f const N = L.Direction.normalized(infra::Vec3f{0.0f, -1.0f, 0.0f});
+                infra::Vec3f const Ref = std::abs(N.y()) < 0.99f
+                                             ? infra::Vec3f{0.0f, 1.0f, 0.0f}
+                                             : infra::Vec3f{1.0f, 0.0f, 0.0f};
+                infra::Vec3f const Lx = infra::Vec3f::cross(N, Ref).normalized();
+                infra::Vec3f const Ly = infra::Vec3f::cross(N, Lx).normalized();
+                float const HalfSize = std::max(L.SourceRadius, 0.01f);
+                E.DirOrPos = {L.Position.x(), L.Position.y(), L.Position.z(), SceneLightTypeRect};
+                E.DirOrPos2 = {Lx.x() * HalfSize, Lx.y() * HalfSize, Lx.z() * HalfSize, HalfSize};
+                E.DirOrPos3 = {Ly.x() * HalfSize, Ly.y() * HalfSize, Ly.z() * HalfSize, HalfSize};
             } else {
-                E.DirOrPos = {L.Position.x(), L.Position.y(), L.Position.z(), 1.0f};
+                E.DirOrPos = {L.Position.x(), L.Position.y(), L.Position.z(), SceneLightTypePoint};
             }
             E.ConeParams = {L.InnerCone, L.OuterCone, L.SourceRadius, L.Shadow.Bias};
             if (L.CastShadow && L.Type == scene::ELightType::Directional
                 && ShadowGranted < ShadowBudget) {
                 ShadowLightIndex = Count;                        // 与 build 的启用判定同序一致
-                // 完整列主序 16 分量(ortho×view 最后一列是平移量, 不可省略)。
-                E.ShadowViewProj = Build.LightViewProj;
+                // #7 CSM: 单灯级联 VP 已改走 CSM UBO(binding3), 此处保持全零
+                // (vert 的 LightClip 遗留输出已无消费方; 片元经 SampleCsmShadow)。
                 ++ShadowGranted;
             }
             ++Count;
@@ -1679,58 +2136,66 @@ struct SceneRenderGraph::Impl
         std::memcpy(Dst, &U, sizeof(U));
     }
 
-    // ========================================================================
-    // 阴影光 VP: 相机视锥 8 角点 → 光空间 AABB → 正交包围(±50m 深容差)
-    // ========================================================================
-
-    [[nodiscard]] infra::Mat4f computeLightViewProj(scene::RenderScene const& Scene,
-                                                    infra::Vec3f const& LightDir)
+    /** @brief #7 CSM UBO 写入(构建期; 矩阵/切片/图集参数来自 Build)。 */
+    void writeCsmUniforms(uint8_t* Dst)
     {
-        // 阴影正交包围(1 级联)按【场景世界 AABB】收紧 —— 不用相机视锥:
-        // 视锥深达 Far(默认 1000m), 其光空间 AABB 可达公里级, 阴影图分辨率
-        // 被稀释到每纹素数米, 小物体阴影只剩 1 纹素且被 PCF 抹成伪影带。
-        // 采样只发生在可见几何上, 场景 AABB 内的几何必在包围内, 收紧无损。
-        std::optional<infra::AABB> SceneBounds;
-        for (scene::MeshComponent const& Mesh : Scene.meshes()) {
-            scene::GpuMesh const* Gpu = Backend->meshes().get(Mesh.Mesh);
-            if (!Gpu) {
-                continue;   // 未注册网格无包围信息
-            }
-            infra::AABB const Transformed = Gpu->Bounds.transformed(Mesh.LocalToWorld.toMatrix());
-            SceneBounds = SceneBounds ? SceneBounds->united(Transformed) : Transformed;
+        BuildContext const& B = Build;
+        SceneCsmUniforms U{};
+        for (uint32_t C = 0; C < MaxShadowCascades; ++C) {
+            U.ShadowViewProj[C] = B.CsmViewProj[C];
         }
-        if (!SceneBounds) {
-            // 无网格场景: 回退相机视锥 AABB(近平面附近区域)。
-            SceneBounds = infra::AABB{infra::Vec3f{-1.0f}, infra::Vec3f{1.0f}};
-            SceneBounds = SceneBounds->transformed(Scene.camera().viewProj(1.0f).inverse());
+        U.CascadeSplits = B.CascadeSplits;
+        uint32_t const GridW = B.CascadeCount >= 2 ? 2u : 1u;
+        uint32_t const GridH = B.CascadeCount == 4 ? 2u : 1u;
+        U.AtlasParams = {static_cast<float>(B.CascadeCount),
+                         static_cast<float>(GridW),
+                         static_cast<float>(GridH),
+                         static_cast<float>(B.ShadowCellSize)};
+        std::memcpy(Dst, &U, sizeof(U));
+    }
+
+    // ========================================================================
+    // 阴影光 VP(#7 CSM): 级联子视锥 8 角点 → 光空间 AABB → 正交包围(±5m)
+    // ========================================================================
+
+    [[nodiscard]] infra::Mat4f computeCascadeLightViewProj(scene::CameraComponent const& Camera,
+                                                           float Aspect,
+                                                           infra::Vec3f const& LightDir,
+                                                           float SplitNear, float SplitFar)
+    {
+        // 子视锥 8 角点(NDC 反变换; 深度端点按与相机投影一致的 0..1 映射
+        // 换算到 [SplitNear, SplitFar])。
+        float const N = Camera.Near;
+        float const F = Camera.Far;
+        auto ZToNdc = [&](float Z) { return (F / (F - N)) * (1.0f - N / Z); };
+        float const NdcN = ZToNdc(std::max(SplitNear, N * 1.0001f));
+        float const NdcF = ZToNdc(std::min(SplitFar, F * 0.9999f));
+        infra::Mat4f const InvVP = Camera.viewProj(Aspect).inverse();
+        std::array<infra::Vec3f, 8> Corners{};
+        for (uint32_t I = 0; I < 8; ++I) {
+            infra::Vec3f const Ndc{
+                (I & 1) ? 1.0f : -1.0f,
+                (I & 2) ? 1.0f : -1.0f,
+                (I & 4) ? NdcF : NdcN,
+            };
+            infra::Vec4f const World = InvVP * infra::Vec4f(Ndc.x(), Ndc.y(), Ndc.z(), 1.0f);
+            Corners[I] = {World.x() / World.w(), World.y() / World.w(), World.z() / World.w()};
         }
 
-        infra::Vec3f const Min = SceneBounds->Min;
-        infra::Vec3f const Max = SceneBounds->Max;
-        infra::Vec3f const Center = SceneBounds->center();
-        float const Radius = SceneBounds->extents().length();
+        infra::Vec3f Center{};
+        for (infra::Vec3f const& C : Corners) {
+            Center = Center + C;
+        }
+        Center = Center / 8.0f;
 
         infra::Vec3f const Dir = LightDir.normalized(infra::Vec3f{0.3f, 1.0f, 0.2f});
         infra::Vec3f const Up = std::abs(Dir.y()) > 0.99f
                                     ? infra::Vec3f{1.0f, 0.0f, 0.0f}
                                     : infra::Vec3f{0.0f, 1.0f, 0.0f};
-        // 光眼放在包围球前 Radius + 50(评审修正注释): 阴影相机的视线方向
-        // (Forward)取 -Dir = 逆着光照传播方向观察 —— 即光眼位于"光发出侧"、
-        // 朝场景回望, 与光照传播方向(+Dir)相反。这样阴影图记录的是受光面
-        // 的最近深度; 若取 +Dir, 背面剔除翻转, 面向光的面被裁掉, 阴影图
-        // 只剩背向面(整地面误判为阴影)。
-        infra::Vec3f const Eye = Center + Dir * (Radius + 50.0f);
+        // 光眼在子视锥中心沿光方向前移(受光面最近深度写入; 见旧实现注释)。
+        infra::Vec3f const Eye = Center + Dir * 100.0f;
         infra::Mat4f const LightView = infra::Mat4f::lookAt(Eye, Center, Up);
 
-        // 场景 AABB 8 角点 → 光空间 AABB → 正交包围(±5m 深容差)。
-        std::array<infra::Vec3f, 8> Corners{};
-        for (uint32_t I = 0; I < 8; ++I) {
-            Corners[I] = {
-                (I & 1) ? Max.x() : Min.x(),
-                (I & 2) ? Max.y() : Min.y(),
-                (I & 4) ? Max.z() : Min.z(),
-            };
-        }
         infra::Vec3f LMin = LightView.transformPoint(Corners[0]);
         infra::Vec3f LMax = LMin;
         for (uint32_t I = 1; I < 8; ++I) {
@@ -1738,9 +2203,9 @@ struct SceneRenderGraph::Impl
             LMin = {std::min(LMin.x(), P.x()), std::min(LMin.y(), P.y()), std::min(LMin.z(), P.z())};
             LMax = {std::max(LMax.x(), P.x()), std::max(LMax.y(), P.y()), std::max(LMax.z(), P.z())};
         }
-        float const Near = -LMax.z() - 5.0f;   // 近端朝光方向扩 5m
-        float const Far = -LMin.z() + 5.0f;
-        infra::Mat4f const Ortho = infra::Mat4f::ortho(LMin.x(), LMax.x(), LMin.y(), LMax.y(), Near, Far);
+        float const NearZ = -LMax.z() - 5.0f;
+        float const FarZ = -LMin.z() + 5.0f;
+        infra::Mat4f const Ortho = infra::Mat4f::ortho(LMin.x(), LMax.x(), LMin.y(), LMax.y(), NearZ, FarZ);
         return Ortho * LightView;
     }
 
@@ -1753,16 +2218,22 @@ struct SceneRenderGraph::Impl
         if (!D.ShadowEnabled || !D.ShadowMap.isValid()) {
             return;
         }
-        rdg::DepthTargetDesc Depth;
-        Depth.Resource = D.ShadowMap;
-        Depth.ReadOnly = false;
-        Depth.Load = rhi::ELoadOp::Clear;
-        Depth.Store = rhi::EStoreOp::Store;   // 几何/调试 Pass 采样消费
-        Depth.Clear = rhi::ClearDepthStencilValue{1.0f, 0};
-        std::array<rdg::RenderTargetDesc, 0> const NoColors{};
-        // 深度附件自动声明 write(DepthWrite); 无颜色附件。
-        [[maybe_unused]] rdg::PassId const ShadowPassId = D.Graph.addRenderPass(
-            "shadow", NoColors, Depth, [this](rdg::PassContext& Ctx) { recordShadow(Ctx); });
+        // #7 CSM: 每级联一个 pass(同一图集纹理的不同单元格视口; 级联 0
+        // Clear 整图, 其余 Load=Load 保留已写格)。
+        for (uint32_t C = 0; C < Build.CascadeCount; ++C) {
+            rdg::DepthTargetDesc Depth;
+            Depth.Resource = D.ShadowMap;
+            Depth.ReadOnly = false;
+            Depth.Load = (C == 0) ? rhi::ELoadOp::Clear : rhi::ELoadOp::Load;
+            Depth.Store = rhi::EStoreOp::Store;   // 几何/调试 Pass 采样消费
+            if (C == 0) {
+                Depth.Clear = rhi::ClearDepthStencilValue{1.0f, 0};
+            }
+            std::array<rdg::RenderTargetDesc, 0> const NoColors{};
+            std::string const Name = "shadow_c" + std::to_string(C);
+            [[maybe_unused]] rdg::PassId const ShadowPassId = D.Graph.addRenderPass(
+                Name, NoColors, Depth, [this, C](rdg::PassContext& Ctx) { recordShadow(Ctx, C); });
+        }
     }
 
     void declareCullClear(ScenePassDeclare& D)
@@ -1811,8 +2282,34 @@ struct SceneRenderGraph::Impl
             "count_readback", [this](rdg::PassContext& Ctx) { recordCountReadback(Ctx); });
     }
 
+    void declareDepthPrepass(ScenePassDeclare& D)
+    {
+        // 深度预填: 与几何 pass 同一组绘制参数(indirect args + 直绘兜底);
+        // 恒在(即使 0 绘制也执行, 保证深度被 Clear → 几何/透明/调试
+        // Load=Load 合法)。
+        if (Build.DrawArgs.isValid()) {
+            D.Graph.read(Build.DrawArgs, rdg::ERdgState::IndirectArgument);
+        }
+        rdg::DepthTargetDesc Depth;
+        Depth.Resource = D.Depth;
+        Depth.ReadOnly = false;
+        Depth.Load = rhi::ELoadOp::Clear;
+        Depth.Store = rhi::EStoreOp::Store;   // 几何/透明/调试 pass 相继 Load=Load
+        Depth.Clear = rhi::ClearDepthStencilValue{1.0f, 0};
+        std::array<rdg::RenderTargetDesc, 0> const NoColors{};
+        [[maybe_unused]] rdg::PassId const PassId = D.Graph.addRenderPass(
+            "depth_prepass", NoColors, Depth, [this](rdg::PassContext& Ctx) { recordDepthPrepass(Ctx); });
+    }
+
     void declareGeometry(ScenePassDeclare& D)
     {
+        // 评审修复(2026-12-24): 白图上传同步 token 的 read —— 白图/默认材质
+        // 纹理挂起上传(上传 pass 存在的帧)时, 本 pass 与上传 pass 建立显式
+        // RAW 依赖(上传 → 本 pass 采样)。稳态帧(pending 全空)不声明, 零额外
+        // 屏障开销。
+        if ((WhiteUploadPending || !PendingDefaultUploads.empty()) && Build.WhiteUploadSync.isValid()) {
+            D.Graph.read(Build.WhiteUploadSync, rdg::ERdgState::CopyDst);
+        }
         if (D.ShadowEnabled && D.ShadowMap.isValid()) {
             // 片元 PCF 采样阴影图: RDG 自动插 DepthWrite→ShaderReadOnly 屏障。
             D.Graph.read(D.ShadowMap, rdg::ERdgState::ShaderReadOnly);
@@ -1839,12 +2336,33 @@ struct SceneRenderGraph::Impl
         rdg::DepthTargetDesc Depth;
         Depth.Resource = D.Depth;
         Depth.ReadOnly = false;
-        Depth.Load = rhi::ELoadOp::Clear;
+        // 深度预 pass 已填深度: Load=Load(预 pass 恒 Clear → 内容有效);
+        // 本管线写入关闭 + Equal 比较(同一 VS → 位精确)。
+        Depth.Load = rhi::ELoadOp::Load;
         bool const HasDebug = Build.DebugLines != nullptr && !Build.DebugLines->lines().empty();
-        Depth.Store = HasDebug ? rhi::EStoreOp::Store : rhi::EStoreOp::DontCare;
-        Depth.Clear = rhi::ClearDepthStencilValue{1.0f, 0};
+        bool const HasTransparent = !Build.TransparentSorted.empty();
+        Depth.Store = (HasDebug || HasTransparent) ? rhi::EStoreOp::Store : rhi::EStoreOp::DontCare;
         [[maybe_unused]] rdg::PassId const GeometryPassId = D.Graph.addRenderPass(
             "geometry", Colors, Depth, [this](rdg::PassContext& Ctx) { recordGeometry(Ctx); });
+    }
+
+    void declareTransparent(ScenePassDeclare& D)
+    {
+        if (Build.TransparentSorted.empty()) {
+            return;
+        }
+        // 透明: SceneColor Load=Load(叠加), 深度 Load=Load(测试), 后→前
+        // (build 期按视深排序)。
+        std::array<rdg::RenderTargetDesc, 1> const Colors{
+            rdg::RenderTargetDesc{D.SceneColor, rhi::ELoadOp::Load, rhi::EStoreOp::Store, std::nullopt},
+        };
+        rdg::DepthTargetDesc Depth;
+        Depth.Resource = D.Depth;
+        Depth.ReadOnly = false;
+        Depth.Load = rhi::ELoadOp::Load;
+        Depth.Store = rhi::EStoreOp::DontCare;
+        [[maybe_unused]] rdg::PassId const PassId = D.Graph.addRenderPass(
+            "transparent", Colors, Depth, [this](rdg::PassContext& Ctx) { recordTransparent(Ctx); });
     }
 
     void declareDebugLines(ScenePassDeclare& D)
@@ -1935,10 +2453,10 @@ struct SceneRenderGraph::Impl
     // Pass 录制(执行器回调; 屏障已由 RDG 插入)
     // ========================================================================
 
-    void recordShadow(rdg::PassContext& Ctx)
+    void recordShadow(rdg::PassContext& Ctx, uint32_t Cascade)
     {
         BuildContext const& B = Build;
-        if (!B.ShadowEnabled || !B.Scene) {
+        if (!B.ShadowEnabled || !B.Scene || Cascade >= B.CascadeCount) {
             return;
         }
         std::shared_ptr<rhi::RPipeline> const Pipeline = ensureShadowPipeline();
@@ -1951,6 +2469,20 @@ struct SceneRenderGraph::Impl
         CommandList.bindPipeline(Pipeline);
         std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{BindGroup};
         CommandList.bindBindGroups(ShadowPipelineLayout, 0, Groups);
+
+        // #7 CSM: 视口 = 图集单元格(正向视口 y 向下; 与片元采样约定一致)。
+        uint32_t const GridW = B.CascadeCount >= 2 ? 2u : 1u;
+        uint32_t const Cell = B.ShadowCellSize;
+        uint32_t const Col = Cascade % GridW;
+        uint32_t const Row = Cascade / GridW;
+        std::array<rhi::Viewport, 1> const Viewports{
+            rhi::Viewport{static_cast<float>(Col * Cell), static_cast<float>(Row * Cell),
+                          static_cast<float>(Cell), static_cast<float>(Cell), 0.0f, 1.0f}};
+        CommandList.setViewports(Viewports);
+        std::array<rhi::RenderArea, 1> const Scissors{
+            rhi::RenderArea{static_cast<int32_t>(Col * Cell), static_cast<int32_t>(Row * Cell),
+                            Cell, Cell}};
+        CommandList.setScissors(Scissors);
 
         // 共享 VB/IB 池绑定一次(全部网格共用, 见 MeshRegistry; B2)。
         std::shared_ptr<rhi::RBuffer> const SharedVb = Backend->meshes().sharedVertexBuffer();
@@ -1979,6 +2511,12 @@ struct SceneRenderGraph::Impl
                               0,
                               std::span<std::byte const>{
                                   reinterpret_cast<std::byte const*>(&Push), sizeof(Push)});
+            // #7 CSM: 级联索引(offset 80, 4B)。
+            CommandList.pushConstants(ShadowPipelineLayout,
+                              infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
+                              ShadowPushCascadeOffset,
+                              std::span<std::byte const>{
+                                  reinterpret_cast<std::byte const*>(&Cascade), sizeof(Cascade)});
             if (Gpu->Indexed && SharedIb) {
                 CommandList.bindIndexBuffer(SharedIb, 0, rhi::EIndexFormat::UInt32);
                 CommandList.drawIndexed(Gpu->IndexCount, 1, Gpu->IndexOffset,
@@ -2092,6 +2630,17 @@ struct SceneRenderGraph::Impl
         std::array<std::shared_ptr<rhi::RBindGroup>, 2> const Groups{Set0, Set1};
         CommandList.bindBindGroups(GeometryPipelineLayout, 0, Groups);
 
+        // H9 材质接线: 管线含材质集合(set2)时先绑默认材质组 —— 着色器静态
+        // 使用 Material UBO, 间接/兜底/非索引路径不绑 set2 会读未定义描述符
+        // (黑图)。材质化实例随后按材质覆盖 set2。
+        if (MaterialSet2Layout) {
+            std::shared_ptr<rhi::RBindGroup> DefaultGroup = ensureDefaultMaterialGroup();
+            if (DefaultGroup) {
+                std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Set2{DefaultGroup};
+                CommandList.bindBindGroups(GeometryPipelineLayout, 2, Set2);
+            }
+        }
+
         // 共享 VB/IB 池绑定一次(全部网格共用; 非索引网格同池不同偏移)。
         if (!B.SharedVertexBuffer) {
             return;
@@ -2107,23 +2656,214 @@ struct SceneRenderGraph::Impl
         // 不得作为绘制参数。
         std::shared_ptr<rhi::RBuffer> const Args = Ctx.buffer(B.DrawArgs);
         uint32_t const DrawCount = B.CullClearFailed ? 0u : std::min(B.PreviousVisibleCount, B.InstanceCount);
-        if (DrawCount > 0 && Args && B.SharedIndexBuffer) {
+        // 评审修复(2026-12-24): GPU 剔除预算外索引网格兜底直绘 —— 钳制后
+        // SSBO 仍含全量实例(build 先填 SSBO 后钳 InstanceCount), 但 cull 只
+        // 处理前 InstanceCount 个、索引网格只有 indirect 路径 → SsboIndex ≥
+        // InstanceCount 的索引实例此前整帧不绘制(注释"CPU 直绘路径不受影响"
+        // 与实现不符: 非索引实例有直绘, 索引实例没有)。兜底: 无剔除地 CPU
+        // 直绘(firstInstance = SSBO 槽, 与 scene_unlit.vert 的 SV_InstanceID
+        // 寻址一致, set1 实例 SSBO 已含全量实例)。CullClearFailed 时跳过
+        // (保留既有安全语义: 清零失败即本帧禁画全部索引网格)。
+        bool const OverflowFallback = !B.CullClearFailed && B.FullInstanceCount > B.InstanceCount
+            && std::any_of(B.Instances.begin() + B.InstanceCount, B.Instances.end(),
+                           [](BuildContext::CpuInstance const& I) {
+                               return I.Indexed && !I.Material.isValid() && !I.Transparent;   // H9/#3: 走直绘路径
+                           });
+        if ((DrawCount > 0 && Args && B.SharedIndexBuffer) || (OverflowFallback && B.SharedIndexBuffer)) {
             CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
+        }
+        if (DrawCount > 0 && Args && B.SharedIndexBuffer) {
             for (uint32_t I = 0; I < DrawCount; ++I) {
                 // RHI drawIndexedIndirect 硬编码 drawCount=1、stride 由绑定的
                 // UInt32 索引缓冲导出(20B): 每个可见实例一次调用, 语义与
                 // 单次多 draw 相同。
+                // TODO(评审 2026-12-24): RHI 尚无支持 drawCount 的批量
+                // drawIndexedIndirect 接口 —— 每帧调用次数上限 =
+                // MaxGpuCullInstances(4096); 接口支持后改为单次多 draw。
                 CommandList.drawIndexedIndirect(Args, static_cast<uint64_t>(I) * SceneDrawArgsStride);
+            }
+        }
+        if (OverflowFallback && B.SharedIndexBuffer) {
+            for (BuildContext::CpuInstance const& Inst : B.Instances) {
+                if (!Inst.Indexed || Inst.SsboIndex < B.InstanceCount
+                    || Inst.Material.isValid() || Inst.Transparent) {   // H9/#3: 走下方直绘路径
+                    continue;
+                }
+                CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
+                                        static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
             }
         }
 
         // 非索引网格: CPU 直绘(firstInstance = 实例 SSBO 槽, VS 经
-        // SV_InstanceID 读取 Model/BaseColor)。
+        // SV_InstanceID 读取 Model/BaseColor)。材质化/透明实例走各自路径。
         for (BuildContext::CpuInstance const& Inst : B.Instances) {
-            if (Inst.Indexed) {
+            if (Inst.Indexed || Inst.Material.isValid() || Inst.Transparent) {
                 continue;
             }
             CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
+        }
+
+        // ---- H9 材质接线: 材质化实例按材质句柄分组 CPU 直绘(set2 每材质
+        //      绑定一次; 绑定失败回落默认材质组; 默认组不可用则跳过) ----
+        if (!B.MaterializedInstances.empty()) {
+            material::MaterialInstanceHandle BoundMaterial{};
+            std::shared_ptr<rhi::RBindGroup> BoundGroup;
+            for (uint32_t Idx : B.MaterializedInstances) {
+                BuildContext::CpuInstance const& Inst = B.Instances[Idx];
+                if (Inst.Transparent) {
+                    continue;   // #3: 透明实例走透明 pass
+                }
+                if (Inst.Material != BoundMaterial || !BoundGroup) {
+                    BoundMaterial = Inst.Material;
+                    BoundGroup = Backend->binder().bind(Backend->materials(), Inst.Material);
+                    if (!BoundGroup) {
+                        BoundGroup = ensureDefaultMaterialGroup();   // 默认材质兜底
+                    }
+                    if (!BoundGroup) {
+                        continue;
+                    }
+                    std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Set2{BoundGroup};
+                    CommandList.bindBindGroups(GeometryPipelineLayout, 2, Set2);
+                }
+                if (Inst.Indexed) {
+                    if (!B.SharedIndexBuffer) {
+                        continue;
+                    }
+                    CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
+                    CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
+                                            static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
+                } else {
+                    CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
+                }
+            }
+        }
+    }
+
+    void recordDepthPrepass(rdg::PassContext& Ctx)
+    {
+        BuildContext const& B = Build;
+        if (!B.Scene) {
+            return;
+        }
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureDepthPrepassPipeline();
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RBindGroup> const Set0 = ensureFrameBindGroup(Ubo, Ctx);
+        std::shared_ptr<rhi::RBindGroup> const Set1 = ensureGeometrySet1Group(Ctx);
+        if (!Pipeline || !Set0 || !Set1) {
+            return;
+        }
+        if (!B.SharedVertexBuffer) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 2> const Groups{Set0, Set1};
+        CommandList.bindBindGroups(GeometryPipelineLayout, 0, Groups);
+        std::array<rhi::VertexBufferBinding, 1> const VertexBuffers{
+            rhi::VertexBufferBinding{B.SharedVertexBuffer, 0}};
+        CommandList.bindVertexBuffers(0, VertexBuffers);
+
+        // 与几何 pass 同一绘制集合(透明实例除外 —— 不写深度); 材质化实例
+        // 走 CPU 直绘(不进 cull args)。
+        std::shared_ptr<rhi::RBuffer> const Args = Ctx.buffer(B.DrawArgs);
+        uint32_t const DrawCount = B.CullClearFailed ? 0u : std::min(B.PreviousVisibleCount, B.InstanceCount);
+        bool const OverflowFallback = !B.CullClearFailed && B.FullInstanceCount > B.InstanceCount
+            && std::any_of(B.Instances.begin() + B.InstanceCount, B.Instances.end(),
+                           [](BuildContext::CpuInstance const& I) {
+                               return I.Indexed && !I.Material.isValid() && !I.Transparent;
+                           });
+        if ((DrawCount > 0 && Args && B.SharedIndexBuffer) || (OverflowFallback && B.SharedIndexBuffer)) {
+            CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
+        }
+        if (DrawCount > 0 && Args && B.SharedIndexBuffer) {
+            for (uint32_t I = 0; I < DrawCount; ++I) {
+                CommandList.drawIndexedIndirect(Args, static_cast<uint64_t>(I) * SceneDrawArgsStride);
+            }
+        }
+        if (OverflowFallback && B.SharedIndexBuffer) {
+            for (BuildContext::CpuInstance const& Inst : B.Instances) {
+                if (!Inst.Indexed || Inst.SsboIndex < B.InstanceCount
+                    || Inst.Material.isValid() || Inst.Transparent) {
+                    continue;
+                }
+                CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
+                                        static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
+            }
+        }
+        for (BuildContext::CpuInstance const& Inst : B.Instances) {
+            if (Inst.Indexed || Inst.Material.isValid() || Inst.Transparent) {
+                continue;
+            }
+            CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
+        }
+        for (uint32_t Idx : B.MaterializedInstances) {
+            BuildContext::CpuInstance const& Inst = B.Instances[Idx];
+            if (Inst.Transparent) {
+                continue;
+            }
+            if (Inst.Indexed) {
+                if (!B.SharedIndexBuffer) {
+                    continue;
+                }
+                CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
+                CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
+                                        static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
+            } else {
+                CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
+            }
+        }
+    }
+
+    void recordTransparent(rdg::PassContext& Ctx)
+    {
+        BuildContext const& B = Build;
+        if (!B.Scene || B.TransparentSorted.empty()) {
+            return;
+        }
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureTransparentPipeline();
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RBindGroup> const Set0 = ensureFrameBindGroup(Ubo, Ctx);
+        std::shared_ptr<rhi::RBindGroup> const Set1 = ensureGeometrySet1Group(Ctx);
+        if (!Pipeline || !Set0 || !Set1 || !B.SharedVertexBuffer) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 2> const Groups{Set0, Set1};
+        CommandList.bindBindGroups(GeometryPipelineLayout, 0, Groups);
+        std::array<rhi::VertexBufferBinding, 1> const VertexBuffers{
+            rhi::VertexBufferBinding{B.SharedVertexBuffer, 0}};
+        CommandList.bindVertexBuffers(0, VertexBuffers);
+
+        // 默认材质组兜底(透明实例可能无材质; 材质化透明实例按材质切换)。
+        material::MaterialInstanceHandle BoundMaterial{};
+        std::shared_ptr<rhi::RBindGroup> BoundGroup;
+        for (uint32_t Idx : B.TransparentSorted) {
+            BuildContext::CpuInstance const& Inst = B.Instances[Idx];
+            if (Inst.Material != BoundMaterial || !BoundGroup) {
+                BoundMaterial = Inst.Material;
+                BoundGroup = Inst.Material.isValid()
+                                 ? Backend->binder().bind(Backend->materials(), Inst.Material)
+                                 : nullptr;
+                if (!BoundGroup) {
+                    BoundGroup = ensureDefaultMaterialGroup();
+                }
+                if (!BoundGroup) {
+                    continue;
+                }
+                std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Set2{BoundGroup};
+                CommandList.bindBindGroups(GeometryPipelineLayout, 2, Set2);
+            }
+            if (Inst.Indexed) {
+                if (!B.SharedIndexBuffer) {
+                    continue;
+                }
+                CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
+                CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
+                                        static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
+            } else {
+                CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
+            }
         }
     }
 
@@ -2152,9 +2892,11 @@ struct SceneRenderGraph::Impl
             V0.PositionX = L.From.x(); V0.PositionY = L.From.y(); V0.PositionZ = L.From.z();
             V0.NormalX = 0.0f; V0.NormalY = 0.0f; V0.NormalZ = 0.0f;
             V0.R = L.Color.r(); V0.G = L.Color.g(); V0.B = L.Color.b(); V0.A = L.Color.a();
+            V0.U = 0.0f; V0.V = 0.0f;   // v2 布局: 调试线无 UV
             V1.PositionX = L.To.x(); V1.PositionY = L.To.y(); V1.PositionZ = L.To.z();
             V1.NormalX = 0.0f; V1.NormalY = 0.0f; V1.NormalZ = 0.0f;
             V1.R = L.Color.r(); V1.G = L.Color.g(); V1.B = L.Color.b(); V1.A = L.Color.a();
+            V1.U = 0.0f; V1.V = 0.0f;
             Out += 2;
         }
 
@@ -2278,6 +3020,59 @@ struct SceneRenderGraph::Impl
                              B.View.LogicalWidth, B.View.LogicalHeight,
                              B.View.BackbufferFormat);
     }
+
+    // ========================================================================
+    // 管线缓存重置(评审修复 2026-12-24: 与 invalidateDeviceResources 共享)
+    // ========================================================================
+    // 重置全部 ensure*Pipeline 缓存与布局对象 —— 热重载路径只失效管线(保
+    // 留帧 ring 缓冲/白图), 设备失效路径在调用本函数后继续清设备级资源。
+    // 布局重建后, 引用旧布局的绑定组(每槽位 set0/阴影/cull/cluster + 跨帧
+    // set1 缓存 + Bloom 绑定组)全部作废, 一并清空 —— 否则新管线布局与旧
+    // 绑定组布局对象不兼容, 校验层报 bind group 不兼容。帧 ring 的缓冲与
+    // 映射指针保留(绑定组按需用新布局重建, 无需重建缓冲)。
+    void resetPipelineCaches() noexcept
+    {
+        ScenePipeline.reset();
+        DebugPipeline.reset();
+        ShadowPipeline.reset();
+        DepthPrepassPipeline.reset();
+        TransparentPipeline.reset();
+        BloomBrightPipeline.reset();
+        BloomBlurPipeline.reset();
+        CullPipeline.reset();
+        ClusterPipeline.reset();
+        CompositePipelineCache.clear();
+        Set0Layout.reset();
+        PipelineLayout.reset();
+        SceneSet1Layout.reset();
+        GeometryPipelineLayout.reset();
+        CullSet0Layout.reset();
+        CullSet1Layout.reset();
+        CullPipelineLayout.reset();
+        ClusterSet0Layout.reset();
+        ClusterSet1Layout.reset();
+        ClusterPipelineLayout.reset();
+        ShadowSet0Layout.reset();
+        ShadowPipelineLayout.reset();
+        BloomSet0Layout.reset();
+        BloomPipelineLayout.reset();
+        // H9 材质接线: 材质集合布局与默认材质绑定组随管线缓存一并失效
+        // (布局对象作废; 纹理/UBO 资源保留, ensure* 懒重建)。
+        MaterialSet2Layout.reset();
+        DefaultMaterialGroup.reset();
+        // 绑定组缓存(布局对象已作废; 缓冲/映射保留, 由 ensure* 懒重建)。
+        BloomBindGroups.clear();
+        CullSet1Groups.clear();
+        ClusterSet1Groups.clear();
+        GeometrySet1Groups.clear();
+        for (FrameUboSlot& Slot : FrameUboRing) {
+            Slot.BindGroup.reset();
+            Slot.BindGroupShadowViewKey = ~0ull;
+            Slot.ShadowBindGroup.reset();
+            Slot.CullSet0Group.reset();
+            Slot.ClusterSet0Group.reset();
+        }
+    }
 };
 
 SceneRenderGraph::SceneRenderGraph(RenderBackend& InBackend)
@@ -2322,14 +3117,22 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     B.BloomEnabled = Impl->Settings.Post.Bloom;
     B.LightViewProj = {};
     B.ShadowLightIndex = ~0u;
+    B.CascadeCount = 0;
+    B.CsmViewProj = {};
+    B.CascadeSplits = {};
+    B.ShadowCellSize = 0;
     B.ShadowMapSize = std::max(1u, Impl->Settings.ShadowMapSize);
     B.SceneColor = rdg::ResourceId{rdg::InvalidId};
     B.Depth = rdg::ResourceId{rdg::InvalidId};
     B.ShadowMap = rdg::ResourceId{rdg::InvalidId};
     B.BloomA = rdg::ResourceId{rdg::InvalidId};
     B.BloomB = rdg::ResourceId{rdg::InvalidId};
+    B.WhiteUploadSync = rdg::ResourceId{rdg::InvalidId};
     B.Instances.clear();
+    B.MaterializedInstances.clear();
+    B.TransparentSorted.clear();
     B.InstanceCount = 0;
+    B.FullInstanceCount = 0;
     B.PreviousVisibleCount = 0;
     B.CullClearFailed = false;
     B.DrawArgs = rdg::ResourceId{rdg::InvalidId};
@@ -2359,6 +3162,23 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     // VUID)。复合 pass 以 Load=DontCare + 全屏覆盖实现"不需要清屏", 语义
     // 等价且布局合法(见 declareBloom 的复合附件 LoadOp 选择)。
     rdg::ResourceId const Backbuffer = Graph.createTexture(BackbufferDesc);
+
+    // ---- 白图上传同步 token(评审修复 2026-12-24): 16B 瞬态缓冲, 仅承载
+    //      RDG 依赖边 —— WhiteUploadPass 声明 write(CopyDst)、采样白图的
+    //      geometry pass 声明 read(CopyDst), 使"上传先于采样"成为显式拓扑
+    //      依赖, 不再依赖"声明序 + Kahn 稳定序"的隐式约定(见 declareWhite
+    //      Upload/declareGeometry)。执行回调不触碰该缓冲, 执行器自动插入
+    //      的缓冲屏障(Undefined→CopyDst, srcAccess=0)为无害空屏障; 稳态帧
+    //      无访问 → 不材质化、零开销。
+    {
+        rdg::BufferDesc SyncDesc;
+        SyncDesc.Size = 16;
+        SyncDesc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Storage)
+            | rhi::EBufferUsage_t::TransferDst;
+        SyncDesc.Transient = true;
+        SyncDesc.Name = "white_upload_sync";
+        B.WhiteUploadSync = Graph.createBuffer(SyncDesc);
+    }
 
     // ---- 场景色(HDR 瞬态, 几何/调试 → Bloom → composite 的中间载体) ----
     rdg::TextureDesc SceneColorDesc;
@@ -2409,9 +3229,35 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     if (B.ShadowEnabled) {
         // 比较采样器两条阴影路径共用(白图仅禁用路径需要)。
         Impl->ensureShadowCompareSampler();
-        storeMat4ColumnMajor(
-            Impl->computeLightViewProj(Scene, Scene.lights()[ShadowLightIndex].Direction),
-            B.LightViewProj);
+
+        // #7 CSM: 级联数取灯光 Shadow.Cascades(钳 1..4, 吸附 1/2/4), 图集
+        // 网格 1×1 / 2×1 / 2×2, 单元格 = ShadowMapSize / 网格边长。
+        scene::LightComponent const& ShadowLight = Scene.lights()[ShadowLightIndex];
+        uint32_t Cascades = std::clamp(ShadowLight.Shadow.Cascades, 1u, 4u);
+        if (Cascades == 3u) {
+            Cascades = 4u;   // 图集布局仅支持 1/2/4
+        }
+        B.CascadeCount = Cascades;
+        B.ShadowCellSize = std::max(2u, B.ShadowMapSize / (Cascades >= 2 ? 2u : 1u));
+        // 级联切片(实用对数混合, λ = CascadeSplitLambda)。
+        float const Lambda = std::clamp(ShadowLight.Shadow.CascadeSplitLambda, 0.0f, 1.0f);
+        float const NearZ = std::max(View.Camera.Near, 0.01f);
+        float const FarZ = std::max(View.Camera.Far, NearZ + 0.1f);
+        float const Ratio = FarZ / NearZ;
+        float const Aspect = View.Height > 0
+                                 ? static_cast<float>(View.Width) / static_cast<float>(View.Height)
+                                 : 1.0f;
+        for (uint32_t C = 0; C < Cascades; ++C) {
+            float const Frac = static_cast<float>(C + 1) / static_cast<float>(Cascades);
+            float const Uniform = NearZ + (FarZ - NearZ) * Frac;
+            float const Log = NearZ * std::pow(Ratio, Frac);
+            B.CascadeSplits[C] = (C + 1 < Cascades) ? std::lerp(Uniform, Log, Lambda) : FarZ;
+            float const SplitNear = (C == 0) ? NearZ : B.CascadeSplits[C - 1];
+            float const SplitFar = (C + 1 < Cascades) ? B.CascadeSplits[C] : FarZ;
+            infra::Mat4f const Vp = Impl->computeCascadeLightViewProj(
+                View.Camera, Aspect, ShadowLight.Direction, SplitNear, SplitFar);
+            storeMat4ColumnMajor(Vp, B.CsmViewProj[C]);
+        }
 
         rdg::TextureDesc ShadowDesc;
         ShadowDesc.Format = rhi::EFormat::D16_UNorm;
@@ -2429,16 +3275,22 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     }
 
     // ---- 帧 UBO 写入(构建期, Pass 声明之前): 阴影 pass 先于几何 pass 执行,
-    //      灯光 VP 必须在执行前就位; 每帧槽位映射指针直接 CPU 写入。 ----
+    //      灯光/CSM 矩阵必须在执行前就位; 每帧槽位映射指针直接 CPU 写入。 ----
     auto& Ubo = Impl->ensureFrameUbo(View.FrameSlot);
     if (Ubo.FrameMapped) {
-        Impl->writePerFrameUniforms(View, Scene, Ubo.FrameMapped);
+        Impl->writePerFrameUniforms(View, Ubo.FrameMapped);
     }
     if (Ubo.LightsMapped) {
         Impl->writeLightsUniforms(Scene, Ubo.LightsMapped);
     }
+    if (Ubo.CsmMapped) {
+        Impl->writeCsmUniforms(Ubo.CsmMapped);
+    }
 
     // ---- B2: 实例拍平 + 实例 SSBO 填充(构建期写入, 执行回调只读) ----
+    // 相机前向(#3 透明排序的视深轴; W4 相机取自帧视图)。
+    infra::Vec3f const CamForward =
+        (View.Camera.LookAt - View.Camera.Position).normalized(infra::Vec3f{0.0f, 0.0f, -1.0f});
     for (scene::MeshComponent const& Mesh : Scene.meshes()) {
         scene::GpuMesh const* Gpu = Impl->Backend->meshes().get(Mesh.Mesh);
         if (!Gpu) {
@@ -2451,9 +3303,36 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
         Inst.IndexCount = Gpu->IndexCount;
         Inst.FirstIndex = Gpu->IndexOffset;
         Inst.Indexed = Gpu->Indexed;
+        Inst.Material = Mesh.Material;        // H9: 材质句柄(无效 = 默认材质路径)
+        Inst.Transparent = Mesh.Transparent;  // #3 透明 pass 分流
+        if (Mesh.Transparent) {
+            infra::AABB const WorldBounds = Gpu->Bounds.transformed(Mesh.LocalToWorld.toMatrix());
+            Inst.ViewDepth = (WorldBounds.center() - View.Camera.Position).dot(CamForward);
+        }
         B.Instances.push_back(Inst);
     }
     B.InstanceCount = static_cast<uint32_t>(B.Instances.size());
+    B.FullInstanceCount = B.InstanceCount;   // 钳制前全量(评审修复 2026-12-24: 兜底直绘用)
+    // H9 材质接线: 材质化实例按材质句柄排序(几何 pass 按材质分组切换 set2)。
+    for (uint32_t I = 0; I < B.Instances.size(); ++I) {
+        if (B.Instances[I].Material.isValid()) {
+            B.MaterializedInstances.push_back(I);
+        }
+    }
+    std::stable_sort(B.MaterializedInstances.begin(), B.MaterializedInstances.end(),
+                     [&B](uint32_t A, uint32_t C) {
+                         return B.Instances[A].Material < B.Instances[C].Material;
+                     });
+    // #3 透明: 收集透明实例并按视深后→前排序(远者先画)。
+    for (uint32_t I = 0; I < B.Instances.size(); ++I) {
+        if (B.Instances[I].Transparent) {
+            B.TransparentSorted.push_back(I);
+        }
+    }
+    std::stable_sort(B.TransparentSorted.begin(), B.TransparentSorted.end(),
+                     [&B](uint32_t A, uint32_t C) {
+                         return B.Instances[A].ViewDepth > B.Instances[C].ViewDepth;
+                     });
     {
         uint64_t const Needed = std::max<uint64_t>(1, B.InstanceCount) * SceneInstanceStride;
         auto& InstSsb = Impl->ensureInstanceSsb(View.FrameSlot, Needed);
@@ -2472,7 +3351,10 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
                 infra::Vec3f const Center = WorldBounds.center();
                 Out->CenterRadius = {Center.x(), Center.y(), Center.z(),
                                      WorldBounds.extents().length()};
-                Out->Misc = {Mesh.Mesh.Index, Mesh.CastShadow ? 1u : 0u, 0u, 0u};
+                // H9/#3: z = 跳过 GPU 剔除(材质化/透明实例走 CPU 直绘路径,
+                // cull.comp 据此排除); 否则会被间接路径重复绘制。
+                uint32_t const SkipCull = (Mesh.Material.isValid() || Mesh.Transparent) ? 1u : 0u;
+                Out->Misc = {Mesh.Mesh.Index, Mesh.CastShadow ? 1u : 0u, SkipCull, 0u};
                 ++Out;
             }
         }
@@ -2481,7 +3363,10 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     // ---- GPU 剔除实例数上限(评审修复): SSBO 已按全量实例写入; 此后把
     //      cull/dispatch/readback 消费口径钳到 MaxGpuCullInstances —— DrawArgs
     //      按固定上限分配, 实例数不再参与构图哈希(每帧重编/材质化击穿根因
-    //      同模式), 超出上限的实例仅跳过 GPU 剔除(CPU 直绘路径不受影响)。
+    //      同模式)。评审修复(2026-12-24): 超出上限的索引网格实例由
+    //      recordGeometry 的 CPU 直绘兜底(firstInstance = SSBO 槽, 无剔除)
+    //      照常绘制, 不再整帧静默丢失; 非索引实例本就走 CPU 直绘, 不受影响;
+    //      CullClearFailed 时跳过兜底(保留既有安全语义)。
     if (B.InstanceCount > MaxGpuCullInstances) {
         if (!Impl->InstanceBudgetLogged) {
             Impl->InstanceBudgetLogged = true;
@@ -2590,28 +3475,9 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
 
 void SceneRenderGraph::invalidateDeviceResources() noexcept
 {
-    Impl->ScenePipeline.reset();
-    Impl->DebugPipeline.reset();
-    Impl->ShadowPipeline.reset();
-    Impl->BloomBrightPipeline.reset();
-    Impl->BloomBlurPipeline.reset();
-    Impl->CullPipeline.reset();
-    Impl->ClusterPipeline.reset();
-    Impl->CompositePipelineCache.clear();
-    Impl->Set0Layout.reset();
-    Impl->PipelineLayout.reset();
-    Impl->SceneSet1Layout.reset();
-    Impl->GeometryPipelineLayout.reset();
-    Impl->CullSet0Layout.reset();
-    Impl->CullSet1Layout.reset();
-    Impl->CullPipelineLayout.reset();
-    Impl->ClusterSet0Layout.reset();
-    Impl->ClusterSet1Layout.reset();
-    Impl->ClusterPipelineLayout.reset();
-    Impl->ShadowSet0Layout.reset();
-    Impl->ShadowPipelineLayout.reset();
-    Impl->BloomSet0Layout.reset();
-    Impl->BloomPipelineLayout.reset();
+    // 管线/布局/绑定组缓存重置(评审修复 2026-12-24: 抽出共享函数, 热重载
+    // 路径复用); 随后清设备级资源。
+    Impl->resetPipelineCaches();
     Impl->BloomLinearSampler.reset();
     Impl->ShadowWhiteImage.reset();
     Impl->ShadowWhiteView.reset();
@@ -2620,14 +3486,31 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     // 标记残留 false, 白图永不重传, 阴影禁用路径采样未定义深度)。
     Impl->ShadowWhiteStaging.reset();
     Impl->WhiteUploadPending = false;
-    Impl->BloomBindGroups.clear();
-    Impl->CullSet1Groups.clear();
-    Impl->ClusterSet1Groups.clear();
-    Impl->GeometrySet1Groups.clear();
+    // H9 材质接线: 默认材质设备资源随设备失效一并作废(纹理/视图/UBO 由
+    // ensureDefaultMaterialResources 在新设备上懒重建; 挂起上传清空)。
+    Impl->DefaultAlbedo.reset();
+    Impl->DefaultAlbedoView.reset();
+    Impl->DefaultNormal.reset();
+    Impl->DefaultNormalView.reset();
+    Impl->DefaultOrm.reset();
+    Impl->DefaultOrmView.reset();
+    Impl->DefaultMaterialUbo.reset();
+    Impl->DefaultMaterialSampler.reset();
+    Impl->PendingDefaultUploads.clear();
     Impl->FrameUboRing.clear();
     Impl->DebugVbRing.clear();
     Impl->InstanceSsbRing.clear();
     Impl->CountReadbackRing.clear();
+}
+
+void SceneRenderGraph::invalidatePipelines() noexcept
+{
+    // 评审修复(2026-12-24): 着色器热重载后管线失效 —— pollHotReload 已
+    // 替换 ShaderLibrary 中的模块, 但 ensure*Pipeline 缓存与布局仍引用旧
+    // 模块; 全部重置后下一帧按需用新模块重建。仅渲染线程调用(recordFrame
+    // 帧首), 与录制串行; 不触碰帧 ring 缓冲/白图等设备级资源(绑定组缓存
+    // 一并清空, 帧 ring 的缓冲与映射保留, ensure* 用新布局懒重建)。
+    Impl->resetPipelineCaches();
 }
 
 void SceneRenderGraph::onFrameRecordingReset() noexcept

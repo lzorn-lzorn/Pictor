@@ -80,7 +80,9 @@ private:
     struct Key
     {
         std::string Name;
-        uint8_t Stage{0};
+        // 修复 M3: 阶段为位掩码枚举(RayGeneration = 256), uint8_t 会截断为 0
+        // 与 Vertex 键冲突(不同阶段模块互相顶替缓存)。
+        uint32_t Stage{0};
 
         bool operator==(Key const&) const noexcept = default;
     };

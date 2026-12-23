@@ -54,7 +54,18 @@ struct UIDrawList
     std::vector<UIVertex> Vertices;
     std::vector<uint32_t> Indices;
     std::vector<UIDrawCommand> Commands;
-    bool Changed{true};                // 保留模式: false = 复用上一帧 GPU 缓冲
+    // Changed 跨线程归属契约(评审修复; 不采用原子 —— 原子会使本结构不可
+    // 拷贝, 破坏帧包按值拷贝):
+    //   * 生产端(游戏/逻辑线程)每帧重写自己持有的原件: 立即模式恒 true
+    //     (ImmediateContext::begin), 保留模式由适配层按内容是否变更写
+    //     !ReuseBuffers(CaelumMirfakBackend::endFrame → MergeToDrawList 透传);
+    //   * 帧包按值拷贝(深拷贝)把列表送往渲染线程(Game::tick →
+    //     FramePacket.Ui); 渲染线程只读自己副本的 Changed 做复用判定
+    //     (SceneRenderGraph::build / UIRenderer::prepare);
+    //   * 双方各自独占对象, 不存在跨线程写同一对象 —— 任何一侧都不得清除
+    //     对方持有的对象的 Changed(旧"record 后由调用方清 Changed"约定作废,
+    //     生产端每帧重写使清除无必要且有跨线程写风险)。
+    bool Changed{true};
 
     /** @brief 清空但保留容量(帧间复用, 稳态零分配)。 */
     void clear() noexcept

@@ -37,6 +37,9 @@ static_assert(sizeof(PostProcessParams) <= 64, "PostProcessParams 须 ≤64B(帧
 
 struct RenderSettings
 {
+    // WIP/未接入(评审修复 2026-12-24 标注现状): 质量档枚举当前无消费方 ——
+    // 阴影/后处理预算由 MaxShadowedLights 与 Post 显式驱动; 字段保留, 待
+    // 质量档映射(预算 → 各开关)落地后消费。
     enum class EQuality : uint8_t {
         Low,     // 无阴影、最小后处理
         Medium,  // 1 级联阴影 + SSAO
@@ -56,17 +59,25 @@ struct RenderSettings
         float BloomThreshold{1.0f};   // Bloom 亮度提取 soft-knee 阈值
     };
 
+    // WIP/未接入(评审修复 2026-12-24 标注现状): 当前无消费方, 保留字段待
+    // 质量档映射落地后消费。
     EQuality Quality{EQuality::High};
     PostSettings Post;                  // 开关级: 后处理开关(质量档之上的显式覆盖; 变化 → bump 重编 RDG)
     PostProcessParams PostProcess;      // 数值级: 后处理数值(每帧快照 → 帧级 UBO PostProcess 段, 不触发重编)
 
+    // WIP/未接入(评审修复 2026-12-24 标注现状): 动态分辨率钩子, 当前帧图按
+    // 交换链像素尺寸构图, 无消费方; 字段保留待动态分辨率接入。
     float RenderScale{1.0f};            // 渲染分辨率缩放(动态分辨率钩子)
     uint32_t UILogicalWidth{0};         // UI 逻辑尺寸(逻辑点; 0 = 交换链像素 → DPI=1)
     uint32_t UILogicalHeight{0};
     float UIDpiScale{1.0f};             // UI 逻辑点 → 像素缩放(Retina ≥1; ≤0 = 按逻辑/像素推断)
-    uint32_t MaxFramesInFlight{2};      // 在途帧数(须与 RhiSystem 槽位数一致)
+    // 在途帧数(必须与 RhiSystem 槽位数一致; 评审修复 2026-12-24: RenderService::
+    // initialize 校验 —— 不一致时告警并以 RhiSystem::framesInFlight() 为准)。
+    uint32_t MaxFramesInFlight{2};
     uint32_t ShadowMapSize{2048};
     uint32_t MaxShadowedLights{8};
+    // WIP/未接入(评审修复 2026-12-24 标注现状): 调试层开关, RHI 初始化路径
+    // 未读取该字段(校验层启用由 RHI 侧自行决定); 字段保留待接入。
     bool ValidationEnabled{false};      // 调试层开关(由 RHI 后端消费)
 
     /**

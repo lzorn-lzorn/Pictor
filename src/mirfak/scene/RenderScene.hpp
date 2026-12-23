@@ -79,10 +79,13 @@ public:
     /**
      * @brief 视锥剔除: 遍历两棵 BVH 读 Front 变换, 过滤 Visible/Mask,
      *        按 (RenderGroup, Mesh, Material) 排序输出。
-     * @param Camera 相机(视锥经 viewProj(宽高比 1.0)提取; M2 帧视图接入后补真实宽高比)
+     * @param Camera 相机
+     * @param Aspect 帧视图宽高比(W/H, 由帧视图传入; 视锥经 viewProj(Aspect)
+     *               提取, 签名不带默认值以强制调用方显式指定 —— 评审修复 H5,
+     *               原实现固定 1.0 会错误剔除宽视口的屏幕边缘实例)
      * @note 前置: drainCommands + refitDynamicBvh 已完成。
      */
-    [[nodiscard]] CullResult cull(CameraComponent const& Camera) const;
+    [[nodiscard]] CullResult cull(CameraComponent const& Camera, float Aspect) const;
 
     /**
      * @brief 读取 Front 页变换(剔除/录制读侧唯一入口)。
@@ -107,13 +110,12 @@ public:
         return Slot < Instances.size() ? &Instances[Slot] : nullptr;
     }
 
-    /** @brief 句柄有效性: 索引在界 && 世代匹配 && 槽位存活。 */
+    /** @brief 句柄有效性: 索引在界 && 世代匹配 && 槽位存活。
+     *  @note 与 isTargetAlive 同语义(仅入参形式不同: 句柄 vs 拆开的
+     *        Index/Epoch), 委托后者以保持单一语义来源(评审修复 L14)。 */
     [[nodiscard]] bool isRefAlive(SceneInstanceRef Ref) const noexcept
     {
-        return Ref.Index >= 1 && Ref.Index < Instances.size()
-            && Instances[Ref.Index].Epoch != 0
-            && Instances[Ref.Index].Epoch == Ref.Epoch
-            && Instances[Ref.Index].BvhLeaf != Bvh::InvalidNode;
+        return isTargetAlive(Ref.Index, Ref.Epoch);
     }
 
     /** @brief 命令流帧号(drainCommands 递增; CullResult::FrameNumber 来源)。 */
@@ -154,6 +156,9 @@ private:
     // ---- W2 命令队列 ----
     infra::MPMCQueue<SceneCommand> Commands;  // 游戏线程 push, drainCommands 消费
     uint64_t CullFrameNumber{0};
+
+    // ---- W3 剔除 scratch(渲染线程独占; cull 为 const 成员故用 mutable) ----
+    mutable std::vector<uint32_t> CullStackScratch; // 显式栈遍历的复用缓冲(评审修复 L8: 免每帧堆分配)
 
     // ---- 内部 ----
     void applyCommand(SceneCommand const& Command);

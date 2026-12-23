@@ -19,7 +19,9 @@
 //   flush 时补发。
 //
 // 注意: 代理不可拷贝/移动 —— 握手单元格地址在 Create 命令里被引用, 移动会
-// 令其悬垂(契约见 CreatePayload::RefOut)。
+// 令其悬垂(契约见 CreatePayload::RefOut)。析构同理: 在途 Create 未完成握手
+// 回填前不得销毁 RefCell, 故析构函数会等待握手完成(见实现注释), 契约要求
+// 命令队列与渲染线程在代理析构期间保持存活。
 
 #include <infra/containers/MPMCQueue.hpp>
 #include <infra/math/Transform.hpp>
@@ -50,7 +52,16 @@ public:
     MeshRenderProxy& operator=(MeshRenderProxy&&) = delete;
 
     /**
-     * @brief 创建实例(仅一次; 重复调用为 no-op): 入队 Create 命令。
+     * @brief 析构: 等待在途 Create 的握手回填完成后才销毁 RefCell(见实现)。
+     * @note 语义: 1) 存活代理自动补发 Destroy 清理渲染侧槽位; 2) Create 未
+     *       入队则直接析构(队列无引用 &RefCell 的命令); 3) 否则轮询握手
+     *       单元格至有效(2 秒兜底超时告警)。契约: 队列与渲染线程在析构
+     *       期间必须存活(见类头注释)。
+     */
+    ~MeshRenderProxy();
+
+    /**
+     * @brief 创建实例(仅一次; 重复调用或销毁后调用为 no-op): 入队 Create 命令。
      * @param Kind 实例类别(Light 入剔除结果的 VisibleLights)
      * @param Flags 标志位(Visible 控制剔除参与; Static 入静态 BVH 且禁变换命令)
      * @param Mesh 网格句柄
@@ -78,7 +89,7 @@ public:
     void setAssets(MeshHandle Mesh, std::span<MaterialHandle const> Materials);
 
     /** @brief 可见性: 相机掩码 + 主开关(入队 SetVisibility)。 */
-    void setVisibility(uint32_t VisibilityMask, bool Visible);
+    void setVisibility(uint8_t VisibilityMask, bool Visible);
 
     /** @brief 销毁: 入队 Destroy(世代推进, 旧句柄与旧命令即刻失效)。 */
     void destroy();
@@ -121,7 +132,7 @@ private:
     MeshHandle PendingMesh{};
     std::array<MaterialHandle, 8> PendingMaterials{};
     uint8_t PendingMaterialCount{0};
-    uint32_t PendingVisibilityMask{0xFF};
+    uint8_t PendingVisibilityMask{0xFF};   // 相机掩码(与 RSceneInstance/载荷同宽 uint8_t, 见 M3)
     bool PendingVisible{true};
 };
 

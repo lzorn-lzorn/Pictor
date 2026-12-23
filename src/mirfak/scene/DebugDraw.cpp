@@ -19,6 +19,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
 #include <optional>
 
 namespace pictor::mirfak::scene {
@@ -87,11 +88,12 @@ void DebugDrawList::addFrustum(infra::Frustum const& Frustum, infra::LinearColor
     }
     if (Degenerate) {
         // 结构不支持(平面退化, 如 infinite far plane): 提示一次并降级为不画。
-        static bool WarnedOnce = false;
-        if (!WarnedOnce) {
+        // 评审修复(L13): static bool WarnedOnce 的读改写非线程安全(本类可能
+        // 被多线程调用), 改用 std::once_flag + std::call_once。
+        static std::once_flag WarnedOnceFlag;
+        std::call_once(WarnedOnceFlag, [] {
             std::fprintf(stderr, "[DebugDraw] addFrustum: 视锥平面退化, 无法求 8 角点, 已跳过绘制(仅提示一次)\n");
-            WarnedOnce = true;
-        }
+        });
         return;
     }
 

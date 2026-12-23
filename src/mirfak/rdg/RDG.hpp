@@ -20,9 +20,11 @@
 //
 // [瞬态资源与别名]
 //   瞬态(Transient)资源不跨帧存活: 编译期为它们计算 [FirstUse, LastUse]
-//   区间, 按区间分配器安排同一段显存上的别名复用; 执行期经 infra 的
-//   RTransientHeap(suballocate + createPlaced*)落地。后端不支持 placed
-//   resource 时自动退化为独立申请, 功能不变, 仅失去别名收益。
+//   区间; 执行期按 MemoryRequirements 经 infra 的 RTransientHeap
+//   (suballocate + createPlaced*)动态分配, 帧内区间复用由执行期占位记账
+//   补别名 drain 屏障。后端不支持 placed resource 时自动退化为独立申请,
+//   功能不变, 仅失去别名收益。(评审修复 M2: 原"编译期虚拟堆贪心区间
+//   分配器"及其 AliasOffset/SizeEstimate 产物为死代码, 已删除。)
 //
 // [屏障]
 //   RDG 保留自有状态枚举(ERdgState)再映射到 rhi::EResourceState —— 图算法
@@ -39,6 +41,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace pictor::mirfak::rdg {
@@ -83,6 +86,8 @@ enum class EAccess : uint8_t
 {
     Read      = 1 << 0,
     Write     = 1 << 1,
+    // 保留(评审修复 L8): ReadWrite 是 operator| 组合结果的语义完备值, 读写
+    // 均由 read()/write() 各自声明; 当前无调用点, 长期无使用者可删。
     ReadWrite = Read | Write,
 };
 
@@ -142,12 +147,13 @@ enum class ERdgState : uint8_t
         case ERdgState::IndexBuffer:
         case ERdgState::UniformBuffer:
         case ERdgState::CopySrc:
-        case ERdgState::CopyDst:
         case ERdgState::DepthRead:
         case ERdgState::ShaderReadOnly:
         case ERdgState::Present:
             return false;
         default:
+            // CopyDst 是纯写状态(评审修复): 连续 CopyDst 写同一资源的相邻
+            // copy pass 属 WAW, 此前判非写 → 二者间无任何依赖屏障, 写未同步。
             return true;
     }
 }
@@ -165,6 +171,9 @@ struct TextureDesc
     bool              Transient{true};     // 参与别名复用
     bool              External{false};     // 导入外部图像(交换链/持久 RT)
     std::shared_ptr<rhi::RImage> Imported; // External 时提供
+    // 契约(评审修复 L1): Name 是 string_view 视图 —— 调用方须保证其指向的
+    // 字符在 RDG 存活期间有效。声明期不拷贝、不入构图哈希(改名不击穿计划
+    // 缓存); 执行期才拷贝进 DebugName, 悬垂视图届时才会 UB。
     std::string_view  Name{};
     // External 资源的跨帧进入状态: 编译状态机的初值(见 compileGraph)。
     // 默认为 Undefined = 上帧内容丢弃(交换链 acquire 语义, 正确且必要);
@@ -182,6 +191,8 @@ struct BufferDesc
     bool                Transient{true};
     bool                External{false};
     std::shared_ptr<rhi::RBuffer> Imported;
+    // 契约同 TextureDesc::Name(评审修复 L1): 视图语义, 声明期不拷贝、不入
+    // 构图哈希; 调用方须保证字符串在图存活期间有效。
     std::string_view    Name{};
     // 同 TextureDesc::InitialState: 外部缓冲的跨帧进入状态(默认 Undefined)。
     ERdgState           InitialState{ERdgState::Undefined};
@@ -239,6 +250,15 @@ using PassExecutor = std::function<void(PassContext&)>;
 // 5. 编译产物: RdgPlan(纯 CPU, 可缓存、可单测)
 // ============================================================================
 
+/**
+ * @brief 编译产物: 纯 CPU, 可缓存、可单测。
+ *
+ * [缓存闭包契约](评审修复 M4): 计划经 RdgCache 按构图哈希跨帧复用, 缓存
+ * 命中后执行的是**原始闭包** —— PassPlan::Exec 持有的 PassExecutor 不得捕获
+ * 逐帧数据(帧数据须经 PassContext 或构建侧声明读取), 否则缓存复用后回调仍
+ * 读取其首帧捕获值。SceneRenderGraph 已遵守该约定(逐帧数据经图声明/上下文
+ * 注入)。
+ */
 struct RdgPlan
 {
     struct Transition
@@ -278,18 +298,25 @@ struct RdgPlan
         bool        Transient{false};
         uint32_t    FirstPass{InvalidId};      // 拓扑序号(编译期)
         uint32_t    LastPass{InvalidId};
-        uint64_t    AliasOffset{~0ull};        // 瞬态别名槽(执行期回填)
-        uint64_t    SizeEstimate{0};           // 编译期占位尺寸: 纹理=按描述估算, 缓冲=声明字节数
+        // (评审修复 M2: 原 AliasOffset/SizeEstimate 为编译期区间分配器的死
+        //  产物, 执行期按 MemoryRequirements 动态分配, 从不消费 —— 已删除)
     };
 
     std::vector<PassPlan> Passes;          // 拓扑序
     std::vector<ResourcePlan> Resources;   // 按 ResourceId.Value 索引
-    std::vector<PassId> CulledPasses;      // 被裁剪(不执行)
+    // 跨队列显式依赖边(评审修复 M3): 计划中保留, 多队列调度迁移时生效;
+    // 当前单队列后端下仅参与拓扑/裁剪, 不产生额外同步。
+    std::vector<std::pair<PassId, PassId>> QueueSyncs;
     uint64_t Hash{0};                      // 构图哈希(缓存键之一)
     uint32_t RenderWidth{0}, RenderHeight{0}; // 图默认渲染尺寸
 };
 
-/** @brief 编译缓存: 构图哈希 → 计划; 跨帧复用。 */
+/**
+ * @brief 编译缓存: 构图哈希 → 计划; 跨帧复用。
+ * 契约(评审修复 L7): find() 返回缓存内部裸指针, 仅在下次 put() 前有效
+ * (put 扩容会整体搬迁, 指针失效); put() 满 64 条时整体清空(帧图变体
+ * 极少, 命中率代价远低于查找退化)。
+ */
 class RdgCache
 {
 public:
@@ -331,7 +358,9 @@ public:
 
     /**
      * @brief 跨队列依赖声明(异步计算)。
-     * @note 当前单队列后端下为 no-op 记录, 计划中保留该边(迁移多队列时生效)。
+     * @note 边校验后记录并在 RdgPlan 保留(评审修复 M3): 编译期作为无资源的
+     *       显式依赖边参与拓扑排序与裁剪闭包; 当前单队列后端下不产生额外
+     *       同步, 多队列迁移时生效。无效句柄仅告警并忽略。
      */
     void addQueueSync(PassId From, PassId To);
 
@@ -377,6 +406,9 @@ private:
     std::string Name;
     std::vector<Resource> Resources;
     std::vector<Pass> Passes;
+    // 跨队列显式依赖边(评审修复 M3): addQueueSync 记录, compile 时并入依赖
+    // 边参与拓扑排序与裁剪闭包, 并保留进 RdgPlan。
+    std::vector<std::pair<PassId, PassId>> QueueSyncs;
     uint32_t DefaultWidth{0}, DefaultHeight{0};
 
     // 声明期挂起访问暂存区: read()/write() 先写入, 下一个 add*Pass 一次性
@@ -434,7 +466,8 @@ public:
      *        执行期状态机绑定旧设备对象 —— 设备丢失重建后必须调用, 否则
      *        新设备上继续复用旧设备资源(崩溃/黑图)。调用前提: 无在途录制
      *        (渲染线程已 join), 与 RenderService::invalidateDeviceResources
-     *        同一窗口。
+     *        同一窗口。调用后按 FrameSlots 复原槽位结构, 执行器可继续
+     *        beginFrame/execute(设备恢复复用契约, 评审修复 H11)。
      */
     void invalidate() noexcept;
 

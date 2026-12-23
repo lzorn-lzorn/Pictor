@@ -25,6 +25,7 @@
 
 #include <mirfak/core/RenderSettings.hpp>
 #include <mirfak/rdg/RDG.hpp>
+#include <mirfak/scene/Scene.hpp>
 
 namespace pictor::mirfak {
 
@@ -39,7 +40,7 @@ namespace ui { struct UISubmission; }
 
 namespace render {
 
-/** @brief 帧视图: backbuffer 导入描述 + 逻辑尺寸。 */
+/** @brief 帧视图: backbuffer 导入描述 + 逻辑尺寸 + 相机(多视图参数化)。 */
 struct FrameView
 {
     uint32_t Width{0}, Height{0};                       // 像素
@@ -52,6 +53,9 @@ struct FrameView
     rhi::ClearColorValue ClearColor{0.02f, 0.02f, 0.03f, 1.0f};
     uint32_t FrameSlot{0};                              // 上传槽位(取模于帧数)
     uint32_t FrameIndex{0};
+    // 相机(W4 多视图参数化: SceneCapture/3DView 子图传入自己的相机;
+    // 主帧路径由 RenderService 以 Scene.camera() 填充, 行为与旧实现一致)。
+    scene::CameraComponent Camera{};
 };
 
 class SceneRenderGraph
@@ -89,6 +93,17 @@ public:
 
     /** @brief 设备失效: 清空管线缓存(着色器/网格/材质经 RenderBackend)。 */
     void invalidateDeviceResources() noexcept;
+
+    /**
+     * @brief 着色器热重载后管线失效(评审修复 2026-12-24): ShaderLibrary::
+     *        pollHotReload 已替换模块, 但 ensure*Pipeline 缓存与布局仍引用
+     *        旧模块 —— 重置全部管线/布局缓存与引用这些布局的绑定组缓存,
+     *        下一帧按需用新模块重建。仅渲染线程调用(recordFrame 帧首,
+     *        与录制串行); 不触碰帧 ring 缓冲/白图等设备级资源。
+     * @note  UI 管线缓存(UIRenderer)不在本类 —— 其失效接口在 ui/ 目录,
+     *        另行接入(见 RenderService::recordFrame 的 TODO)。
+     */
+    void invalidatePipelines() noexcept;
 
     /**
      * @brief 录制异常回滚(RenderService 异常路径调用, 与 UIRenderer::

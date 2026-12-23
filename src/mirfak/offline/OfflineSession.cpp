@@ -20,8 +20,10 @@
 #include <mirfak/ui/UI.hpp>
 #include <mirfak/ui/UIRenderer.hpp>
 
+#include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -35,7 +37,12 @@ namespace {
     {
         switch (Format) {
             case rhi::EFormat::RGBA8_UNorm:   return 4;
+            // 修复 H6: sRGB 渲染目标(硬件编码)读回同为 4B/像素, 字节已是
+            // sRGB 编码 —— sink 直通即可与实时窗口外观一致。Vulkan 后端映射
+            // eR8G8B8A8Srgb(VulkanConversions.hpp)支持颜色附件渲染。
+            case rhi::EFormat::RGBA8_sRGB:    return 4;
             case rhi::EFormat::RGBA32_Float:  return 16;
+            // 注: BGRA8_sRGB 有意不支持 —— 通道序与 sink 的 RGBA 假设不符。
             default:                          return std::nullopt;
         }
     }
@@ -45,6 +52,8 @@ namespace {
     {
         switch (Format) {
             case rhi::EFormat::RGBA8_UNorm:   return EPixelFormat::RGBA8_UNorm;
+            // sRGB 目标: 字节已由硬件编码, sink 按 RGBA8_UNorm 直通(见 ImageSink.hpp)。
+            case rhi::EFormat::RGBA8_sRGB:    return EPixelFormat::RGBA8_UNorm;
             case rhi::EFormat::RGBA32_Float:  return EPixelFormat::RGBA32_Float;
             default:                          return std::nullopt;
         }
@@ -238,7 +247,12 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         View.ClearBackbuffer  = true;
         // ClearColor 用默认 {0.02,0.02,0.03,1}
         View.FrameSlot = 0;
+        // 帧号截断契约: FrameView.FrameIndex 为 uint32(帧图哈希/资源 ring 均按
+        // uint32), 单会话 2^32 帧内(@60fps ≈ 828 天)截断无损 —— 断言守护。
+        assert(FrameIndex <= std::numeric_limits<uint32_t>::max());
         View.FrameIndex = static_cast<uint32_t>(FrameIndex);
+        // W4 多视图参数化: 离线路径以场景相机填充 FrameView。
+        View.Camera = Impl->Scene.camera();
 
         // 构图 + 编译 + 执行(计划按构图哈希缓存)。
         // UI: 单列表包一层 UISubmission 走多列表统一路径(与实时一致)。
@@ -309,10 +323,17 @@ std::vector<std::byte> OfflineSession::readback()
         return {}; // 无在途帧
     }
     if (!Impl->Fence->wait()) {
+        // 评审修复: fence 等待失败与 map 失败路径统一 —— 同样重置 Pending
+        // 并报告, 否则在途帧标记残留, 后续 renderFrame 的 waitForPending 会
+        // 反复等待同一失败 fence。
+        std::fprintf(stderr, "OfflineSession::readback: fence 等待失败\n");
+        Impl->Fence->reset();
+        Impl->Pending = false;
         return {};
     }
     void* Mapped = Impl->Readback->map();
     if (Mapped == nullptr) {
+        std::fprintf(stderr, "OfflineSession::readback: 读回缓冲 map 失败\n");
         Impl->Fence->reset();
         Impl->Pending = false;
         return {};
@@ -350,8 +371,8 @@ bool OfflineSession::save(std::string_view Path, IImageSink& Sink)
         std::fprintf(stderr, "OfflineSession::save: 读回失败(无在途帧或缓冲不可映射)\n");
         return false;
     }
-    Sink.write(Path, Impl->Settings.Width, Impl->Settings.Height, *SinkFormat, Pixels);
-    return true;
+    // 修复 H7: 写出失败可检测 —— 返回值直通 Sink.write 的结果。
+    return Sink.write(Path, Impl->Settings.Width, Impl->Settings.Height, *SinkFormat, Pixels);
 }
 
 void OfflineSession::shutdown() noexcept

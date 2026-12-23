@@ -133,9 +133,16 @@ namespace {
             }
 
             // 4 顶点(pushRect 同款几何): TL/TR/BR/BL, UV 取 U0V0U1V1, 同色.
+            // 评审修复: 仅 TexturedRect 读 Image 联合成员; 实心 Rect 的 UV 恒
+            // (0,0)-(1,1) —— 读未激活 union 成员是 UB(此前无差别读 Image)。
             Rect const& R = Element.LocalRect;
-            float const U0 = Element.PrimData.Image.U0, V0 = Element.PrimData.Image.V0;
-            float const U1 = Element.PrimData.Image.U1, V1 = Element.PrimData.Image.V1;
+            float U0 = 0.0f, V0 = 0.0f, U1 = 1.0f, V1 = 1.0f;
+            if (Element.Prim == EUIPrim::TexturedRect) {
+                U0 = Element.PrimData.Image.U0;
+                V0 = Element.PrimData.Image.V0;
+                U1 = Element.PrimData.Image.U1;
+                V1 = Element.PrimData.Image.V1;
+            }
             infra::LinearColor4D const& C = Element.Color;
             Out.Vertices.push_back(UIVertex{ R.X, R.Y, U0, V0, C.r(), C.g(), C.b(), C.a() });
             Out.Vertices.push_back(UIVertex{ R.right(), R.Y, U1, V0, C.r(), C.g(), C.b(), C.a() });
@@ -182,10 +189,12 @@ void fillBatchIds(std::span<RUIElement> Elements, std::span<RUIBatch const> Batc
 {
     for (size_t BatchIndex = 0; BatchIndex < Batches.size(); ++BatchIndex) {
         RUIBatch const& Batch = Batches[BatchIndex];
+        // 评审修复: 加法形式 Batch.FirstElement + Batch.ElementCount 会 32 位
+        // 溢出回绕(畸形批次下条件恒假/跳区间)—— 改写为余量递减, 无溢出。
+        uint32_t Remaining = Batch.ElementCount;
         for (uint32_t ElementIndex = Batch.FirstElement;
-             ElementIndex < Batch.FirstElement + Batch.ElementCount &&
-             ElementIndex < Elements.size();
-             ++ElementIndex) {
+             Remaining > 0 && ElementIndex < Elements.size();
+             ++ElementIndex, --Remaining) {
             Elements[ElementIndex].BatchId = static_cast<uint32_t>(BatchIndex);
         }
     }

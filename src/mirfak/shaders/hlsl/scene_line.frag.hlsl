@@ -50,10 +50,11 @@ struct PSInput
 float SamplePcf3x3(float4 LightClip, float Bias)
 {
     float3 Ndc = LightClip.xyz / LightClip.w;
-    // Vulkan 约定: 渲染时 NDC y=-1 → 帧缓冲底部(视口原点左上、高向下),
-    // 而图像采样 v=0 → 顶行 —— 直接 Ndc.y*0.5+0.5 会垂直镜像, 阴影整体
-    // 错位并伴随满屏深度痤疮。y 分量必须翻转。
-    float2 Uv = float2(Ndc.x * 0.5 + 0.5, 0.5 - Ndc.y * 0.5);
+    // 修复 H8: Vulkan 正向视口下 NDC y=-1 → y_f=0 → 帧缓冲顶行(v=0),
+    // y=+1 → 底行(v=1)。阴影 pass 按正向视口光栅化(CPU ortho 无 Y 翻转),
+    // 光空间 +Y 写入底行 —— 采样 v 与 NDC y 同向, 直接取 +, 不再翻转
+    // (旧 0.5 - Ndc.y*0.5 垂直镜像, 阴影错位)。
+    float2 Uv = float2(Ndc.x * 0.5 + 0.5, 0.5 + Ndc.y * 0.5);
     if (Uv.x < 0.0 || Uv.x > 1.0 || Uv.y < 0.0 || Uv.y > 1.0)
     {
         return 1.0;   // UV 出 [0,1] → 不阴影(与采样器 border white 双保险)
@@ -107,7 +108,11 @@ float4 main(PSInput Input) : SV_Target
             {
                 continue;   // 点/聚光不进调试线光照(v1)
             }
-            float3 L = normalize(Entry.DirOrPos.xyz);
+            float3 DirVec = Entry.DirOrPos.xyz;
+            // 修复 L5: normalize(0) 未定义(NaN 会污染整个光照项) —— 零/退化
+            // 方向退回固定下方向(与 v1 默认主光方向同族, 结果确定)。
+            float DirLen = length(DirVec);
+            float3 L = DirLen > 1e-8 ? DirVec / DirLen : float3(0.0, -1.0, 0.0);
             float NoL = max(dot(N, L), 0.0);
             float3 Contribution = Entry.ColorIntensity.rgb * NoL;
             if (Frame.FrameParams.z > 0.5 && I == Lights.ShadowLightIndex)

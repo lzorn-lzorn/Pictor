@@ -68,7 +68,9 @@ struct ManifestParam
 {
     std::string Name;
     EParamType  Type{EParamType::Float};
-    uint32_t    Offset{0};          // uniform 段内字节偏移(按清单顺序打包)
+    // 字节偏移 = SPIR-V Offset 装饰真值(多 UBO 时各偏移从各自 UBO 头起;
+    // 材质打包直接采用该值, C4)。
+    uint32_t    Offset{0};
     uint32_t    Size{0};
     uint32_t    Set{0}, Binding{0};
     rhi::EShaderStage Stages{};     // 参数可见阶段
@@ -80,6 +82,16 @@ struct ShaderManifest
     std::vector<rhi::BindGroupLayoutEntry> LayoutEntries;
     uint32_t PushConstantSize{0};
     rhi::EShaderStage PushConstantStages{};
+
+    // H9 契约: 材质专用 UBO 的 set/binding(由 ShaderReflect 按 UBO 变量名
+    // 约定 —— 名字以 "Material" 开头 —— 反射写入生成文件; 无 = ~0u)。
+    // MaterialBinder 只允许把实例 UBO 绑定到该槽, 绝不顶替 Frame/Lights 等
+    // 场景 UBO 槽。v2 起材质可位于任意 set(如 scene 着色的 set2); MaterialSet
+    // 为所在 set 号, MaterialLayoutEntries 为该 set 的全部布局条目(供
+    // 场景管线固定集合布局与 MaterialBinder 布局/绑定组构建共用)。
+    uint32_t MaterialUboBinding{~0u};
+    uint32_t MaterialSet{~0u};
+    std::vector<rhi::BindGroupLayoutEntry> MaterialLayoutEntries;
 
     /** @brief 按名字查 uniform 参数(找不到返回 nullptr)。 */
     [[nodiscard]] ManifestParam const* findParam(std::string_view Name) const noexcept;

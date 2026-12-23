@@ -15,6 +15,8 @@
 #include <mirfak/scene/Primitives.hpp>
 
 #include <array>
+#include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <unordered_map>
 #include <utility>
@@ -37,11 +39,15 @@ void pushFace(std::vector<VertexPositionNormalColor>& Vertices, std::vector<uint
         (Normal + U - V) * HalfExtent,
     };
     uint32_t const Base = static_cast<uint32_t>(Vertices.size());
-    for (infra::Vec3f const& Corner : Corners) {
+    // v2: 每面 4 角 UV 展开为 [0,1]²(角序 P0..P3 与 UV 角一一对应)。
+    float const Uvs[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    for (uint32_t I = 0; I < 4; ++I) {
+        infra::Vec3f const& Corner = Corners[I];
         Vertices.push_back(VertexPositionNormalColor {
             Corner.x(), Corner.y(), Corner.z(),
             Normal.x(), Normal.y(), Normal.z(),
             White, White, White, White,
+            Uvs[I][0], Uvs[I][1],
         });
     }
     Indices.insert(Indices.end(), {Base, Base + 1, Base + 2, Base, Base + 2, Base + 3});
@@ -67,6 +73,11 @@ constexpr std::array<std::array<uint32_t, 3>, 20> IcoFaces {{
 
 PrimitiveMesh makeCube(float HalfExtent)
 {
+    // 评审修复(L12): 负半边长生成法线/绕序翻转的镜像几何(背面剔除下不可见);
+    // Debug 断言暴露调用错误, Release 取绝对值兜底。
+    assert(HalfExtent > 0.0f && "makeCube: 半边长必须为正");
+    HalfExtent = std::abs(HalfExtent);
+
     PrimitiveMesh Result;
     Result.Vertices.reserve(24);
     Result.Indices.reserve(36);
@@ -85,6 +96,11 @@ PrimitiveMesh makeCube(float HalfExtent)
 
 PrimitiveMesh makeUVSphere(uint32_t Sectors, uint32_t Rings, float Radius)
 {
+    // 评审修复(L12): 负半径生成内翻镜像球(剔除下不可见); Debug 断言暴露
+    // 调用错误, Release 取绝对值兜底。
+    assert(Radius > 0.0f && "makeUVSphere: 半径必须为正");
+    Radius = std::abs(Radius);
+
     // 最少 3 经线 × 2 纬线, 否则退化。
     Sectors = std::max(Sectors, 3u);
     Rings = std::max(Rings, 2u);
@@ -108,6 +124,8 @@ PrimitiveMesh makeUVSphere(uint32_t Sectors, uint32_t Rings, float Radius)
                 NX * Radius, NY * Radius, NZ * Radius,
                 NX, NY, NZ,
                 White, White, White, White,
+                static_cast<float>(Sector) / static_cast<float>(Sectors),
+                1.0f - static_cast<float>(Ring) / static_cast<float>(Rings),
             });
         }
     }
@@ -130,9 +148,20 @@ PrimitiveMesh makeUVSphere(uint32_t Sectors, uint32_t Rings, float Radius)
 
 PrimitiveMesh makeIcosphere(uint32_t Subdivisions, float Radius)
 {
+    // 评审修复(L12): 负半径生成内翻镜像球(剔除下不可见); Debug 断言暴露
+    // 调用错误, Release 取绝对值兜底。
+    assert(Radius > 0.0f && "makeIcosphere: 半径必须为正");
+    Radius = std::abs(Radius);
+
     // 基础网格: 12 顶点 / 20 面, 顶点先归一化到单位球再缩放到 Radius。
     std::vector<infra::Vec3f> Points;
-    Points.reserve(12 + Subdivisions * 60); // 粗略预留
+    // 评审修复(L12): 原预留 12 + Subdivisions*60 低估 —— 细分 n 次的精确
+    // 顶点数为 10·4^n + 2(每层新增边中点 30·4^k 个)。按精确公式预留; 对
+    // n > 10 按 10·4^10+2 上限预留后按需增长(极大 n 的 4^n 属天文数字,
+    // 避免移位回绕与天文数字预留)。
+    uint32_t const ReserveSubdivisions = (std::min)(Subdivisions, 10u);
+    Points.reserve(static_cast<size_t>(10) * (static_cast<size_t>(1) << (ReserveSubdivisions * 2u))
+                   + 2u);
     for (std::array<float, 3> const& V : IcoVertices) {
         Points.push_back(infra::Vec3f {V[0], V[1], V[2]}.normalized() * Radius);
     }
@@ -175,10 +204,16 @@ PrimitiveMesh makeIcosphere(uint32_t Subdivisions, float Radius)
     for (infra::Vec3f const& P : Points) {
         // P 已落在半径 Radius 球面上 → 法线 = P / Radius(单位化)。
         infra::Vec3f const N = (P / Radius).normalized();
+        // v2: 球面 UV(经度/纬度映射; 主子午线接缝处允许重复, 图元级 UV 容差)。
+        float const Longitude = std::atan2(N.z(), N.x());   // [-π, π]
+        float const Latitude  = std::asin(std::clamp(N.y(), -1.0f, 1.0f));
+        float const U = 0.5f + Longitude / infra::TwoPi;
+        float const V = 0.5f - Latitude / infra::Pi;
         Result.Vertices.push_back(VertexPositionNormalColor {
             P.x(), P.y(), P.z(),
             N.x(), N.y(), N.z(),
             White, White, White, White,
+            U, V,
         });
     }
     for (std::array<uint32_t, 3> const& F : Faces) {
@@ -191,6 +226,11 @@ PrimitiveMesh makeIcosphere(uint32_t Subdivisions, float Radius)
 
 PrimitiveMesh makePlane(float HalfExtent)
 {
+    // 评审修复(L12): 负半边长生成绕序翻转的镜像平面(背面剔除后不可见);
+    // Debug 断言暴露调用错误, Release 取绝对值兜底。
+    assert(HalfExtent > 0.0f && "makePlane: 半边长必须为正");
+    HalfExtent = std::abs(HalfExtent);
+
     PrimitiveMesh Result;
     Result.Vertices.reserve(4);
     Result.Indices.reserve(6);
@@ -205,6 +245,7 @@ PrimitiveMesh makePlane(float HalfExtent)
             C[0], C[1], C[2],
             0.0f, 1.0f, 0.0f,
             White, White, White, White,
+            (C[0] + H) / (2.0f * H), (C[2] + H) / (2.0f * H),
         });
     }
     Result.Indices = {0, 1, 2, 0, 2, 3};

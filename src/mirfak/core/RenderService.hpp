@@ -42,8 +42,13 @@ namespace ui { struct UISubmission; }
 enum class EFrameStatus : uint8_t
 {
     Rendered,           // 已录制并提交
-    Skipped,            // 无可用槽位/交换链过期(等待重建)
-    SwapchainOutOfDate, // 交换链尺寸失效, 调用方应触发 resize
+    Skipped,            // 无可用槽位/交换链过期(等待重建; 引擎层 RenderModule 自愈)
+    // 评审修复(2026-12-24): 保留值 —— recordFrame 不会产生该状态: RhiSystem::
+    // beginFrame 无法区分 OutOfDate 与"无槽位"(统一返回 nullopt → Skipped),
+    // 交换链重建由引擎层基于 Skipped 的自愈逻辑驱动。消费方(Game.cpp:250 /
+    // RenderModule.cpp:104)仍引用此枚举值, 删除会破坏其编译 —— 故保留并
+    // 标注废弃语义(其分支按 Skipped 同等处理, 语义自洽)。
+    SwapchainOutOfDate, // [已废弃语义] recordFrame 不产生; 保留供消费方兼容
     DeviceLost          // 设备丢失, 需要整体重建
 };
 

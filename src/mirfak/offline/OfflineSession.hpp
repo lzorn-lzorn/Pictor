@@ -33,7 +33,9 @@ namespace offline {
 struct OfflineSettings
 {
     uint32_t Width{640}, Height{480};
-    rhi::EFormat Format{rhi::EFormat::RGBA8_UNorm};   // 渲染目标格式
+    // 渲染目标格式: RGBA8_UNorm = 线性直通写出; RGBA8_sRGB = 硬件 sRGB 编码
+    // (与实时窗口 BGRA8_sRGB 外观一致, 读回字节已是 sRGB 编码)。
+    rhi::EFormat Format{rhi::EFormat::RGBA8_UNorm};
     uint32_t MaxFramesInFlight{1};
     RenderSettings Render{};                           // 渲染质量档(阴影/后处理开关)
 };
@@ -68,7 +70,9 @@ public:
      */
     [[nodiscard]] std::vector<std::byte> readback();
 
-    /** @brief 读回并写出(需要 readback 未过期的结果; 便捷路径内部重读)。 */
+    /** @brief 读回并写出: 内部执行 readback(消费在途帧), 经 Sink 写出。
+     *  @return 需要存在在途帧且 Sink.write 完整写出成功(H7 契约); 无在途帧/
+     *          读回失败/写出失败返回 false。 */
     bool save(std::string_view Path, IImageSink& Sink);
 
     /** @brief 更新渲染设置(质量档/后处理开关; 帧图计划缓存按版本失效)。 */

@@ -83,8 +83,12 @@ struct MaterialTemplate
 {
     MaterialTemplateDesc Desc;
     shaders::ShaderManifest const* Manifest{nullptr};
-    uint32_t UniformSize{0};               // 打包后 uniform 段字节数
-    std::vector<uint32_t> ParamOffset;     // 与 Desc.Params 对齐的打包偏移
+    // 打包后 uniform 段字节数 = max(清单偏移 + packedSizeOf)(值类参数; C4)。
+    uint32_t UniformSize{0};
+    // 与 Desc.Params 对齐的打包偏移: 直接采用清单 ManifestParam::Offset
+    // (SPIR-V Offset 装饰真值), 声明序不影响布局; 未通过校验/绑定类参数记
+    // 哨兵 ~0u。
+    std::vector<uint32_t> ParamOffset;
 };
 
 // ============================================================================
@@ -200,18 +204,20 @@ public:
     //   (参数保持上一落地值)。
     //   待定通道未启用(单线程离线路径): 直接落地, 行为与 v1 同步语义一致。
     /**
-     * @brief 浮点参数写入(值类参数写值槽 x 分量; 标量语义)。
+     * @brief 浮点参数写入(非矩阵值类参数写值槽 x 分量; 标量/向量均接受,
+     *        矩阵返回 false —— 单独写分量无矩阵语义, M4 清单类型校验)。
      * @param InstanceHandle 实例句柄; 失效返回 false
-     * @param Name 参数名(按模板参数表解析); 不存在/绑定类参数返回 false
+     * @param Name 参数名(按模板参数表解析); 不存在/绑定类/矩阵参数返回 false
      * @param Value 写入值
      * @return 通道启用 = 已入队(队满 false); 未启用 = 已落地
      */
     bool setFloat(MaterialInstanceHandle InstanceHandle, std::string_view Name, float Value);
 
     /**
-     * @brief 四分量参数写入(值类参数写值槽前 4 分量; 其余分量保持原值)。
+     * @brief 向量参数写入(仅 Vec2/Vec3/Vec4 参数; 写值槽前 4 分量, 其余分量
+     *        保持原值; 标量/矩阵返回 false —— M4 清单类型校验)。
      * @param InstanceHandle 实例句柄; 失效返回 false
-     * @param Name 参数名; 不存在/绑定类参数返回 false
+     * @param Name 参数名; 不存在/绑定类/标量/矩阵参数返回 false
      * @param Value xyzw 四分量
      * @return 通道启用 = 已入队(队满 false); 未启用 = 已落地
      */
@@ -219,7 +225,7 @@ public:
 
     /**
      * @brief Mat4 值槽写入(仅 Mat4 参数; 列主序 16 分量, 与 SceneShaderLayout
-     *        约定一致, std140 4 列 × 16B 直接拷贝)。
+     *        约定一致, std140 4 列 × 16B 直接拷贝; 类型不符返回 false —— M4)。
      * @return 通道启用 = 已入队(队满 false); 未启用 = 已落地
      */
     bool setMat4(MaterialInstanceHandle InstanceHandle, std::string_view Name,
@@ -279,7 +285,8 @@ private:
     bool PendingChannelEnabled{false};
 };
 
-/** @brief 按类型打包对齐与大小(清单顺序即布局; 与 MaterialLibrary 共用)。 */
+/** @brief 按类型打包大小与对齐(供值槽有效字节/测试契约; 偏移布局见
+ *         MaterialTemplate::ParamOffset —— 已改为清单反射真值, C4)。 */
 [[nodiscard]] uint32_t packedSizeOf(shaders::EParamType Type) noexcept;
 [[nodiscard]] uint32_t packedAlignOf(shaders::EParamType Type) noexcept;
 

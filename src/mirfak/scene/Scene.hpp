@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <infra/functions/Handle.hpp>
+#include <mirfak/material/Material.hpp>
 #include <mirfak/scene/DebugDraw.hpp>
 
 namespace pictor::mirfak::scene {
@@ -36,9 +37,16 @@ struct MeshComponent
 {
     MeshHandle Mesh;
     infra::Transform LocalToWorld;
-    std::array<float, 4> BaseColor{1.0f, 1.0f, 1.0f, 1.0f};   // v1: 组件直带基色
-    uint32_t VisibilityMask{0xFFFF};
+    std::array<float, 4> BaseColor{1.0f, 1.0f, 1.0f, 1.0f};   // 顶点色调制(材质参数另有 BaseColor)
+    // H9 材质接线: 可选材质实例(无效 = 无材质, 走默认材质/GPU 剔除间接路径;
+    // 有效 = 几何 pass 按材质分组 CPU 直绘, 跳过 GPU 剔除)。
+    material::MaterialInstanceHandle Material{};
+    // 相机掩码(评审修复 M3: 原 uint32_t{0xFFFF} 与命令流槽位/载荷的 uint8_t
+    // 不一致; 统一为 uint8_t{0xFF}。v1 快照路径的 SceneRenderGraph 未拷贝
+    // 该字段到 GPU 数据(grep 确认), 宽度收紧无消费方影响)。
+    uint8_t VisibilityMask{0xFF};
     bool CastShadow{true};
+    bool Transparent{false};    // 半透明(透明 pass 渲染: 深度只读, 后→前)
 };
 
 enum class ELightType : uint8_t { Directional, Point, Spot, Rect };
@@ -154,6 +162,19 @@ struct Scene
     std::vector<ReflectionProbeComponent> Probes;
 };
 
+/**
+ * @brief 场景视图请求(3DView / SceneCapture 捕获子图; 设计报告 §6.3)。
+ *        与主相机解耦: 捕获子图用自己的相机/尺寸渲到离屏 RT, 由 UI
+ *        Viewport 元素采样或读回/反射消费; CaptureDepth 为递归捕获
+ *        (镜中镜)深度上限防护。
+ */
+struct SceneViewRequest
+{
+    CameraComponent Camera;
+    uint32_t Width{0}, Height{0};
+    uint32_t CaptureDepth{0};
+};
+
 /** @brief 帧交换包: 游戏线程填充, 渲染线程消费(move 语义)。 */
 struct PICTOR_CORE_API SceneSubmission
 {
@@ -169,7 +190,12 @@ struct PICTOR_CORE_API SceneSubmission
     DebugDrawList DebugLines;              // 调试绘制(场景数据的一部分)
     uint64_t Version{0};
 
-    static SceneSubmission fromScene(Scene const& Scene);   // 整拷贝(编辑器/离线路径)
+    /**
+     * @brief 整拷贝(编辑器/离线路径); 调试线段不再被丢弃(评审修复 L7)。
+     * @param Scene 场景描述
+     * @param DebugLines 调试绘制(值传入, move 进帧包; 默认空列表, 调用方可省略)
+     */
+    static SceneSubmission fromScene(Scene const& Scene, DebugDrawList DebugLines = {});
 };
 
 } // namespace pictor::mirfak::scene

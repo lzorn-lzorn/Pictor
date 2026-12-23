@@ -110,7 +110,8 @@ std::shared_ptr<rhi::RShader> ShaderLibrary::get(rhi::RDevice& Device,
                                                   std::string_view Name,
                                                   rhi::EShaderStage_t Stage)
 {
-    Key const Lookup{ std::string(Name), static_cast<uint8_t>(Stage) };
+    // 修复 M3: Stage 键字段为 uint32_t(位掩码不截断; RayGeneration=256)。
+    Key const Lookup{ std::string(Name), static_cast<uint32_t>(Stage) };
 
     // 1) 命中缓存
     auto const It = Cache.find(Lookup);
@@ -176,7 +177,7 @@ bool ShaderLibrary::reloadFromDisk(rhi::RDevice& Device, std::string_view Direct
         }
 
         uint64_t const DiskHash = Fnv1a64(*Bytes);
-        Key const Lookup{ std::string(Builtin.Name), static_cast<uint8_t>(Builtin.Stage) };
+        Key const Lookup{ std::string(Builtin.Name), static_cast<uint32_t>(Builtin.Stage) };
 
         // 当前内容: 缓存命中取模块哈希; 未命中与嵌入字节比对(磁盘改了嵌入
         // 字节就"过期", 直接按磁盘内容预填缓存)。

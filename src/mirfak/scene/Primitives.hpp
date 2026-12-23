@@ -4,7 +4,8 @@
 // Primitives.hpp — 基础几何体生成
 // ============================================================================
 //
-// 顶点布局 v1: VertexP3N3C4(位置 + 法线 + 颜色), 与 scene_unlit 着色器一致。
+// 顶点布局 v2: VertexP3N3C4UV2(位置 + 法线 + 颜色 + UV, 48B), 与 scene_unlit/
+// scene_pbr 着色器一致(UV 供材质贴图/法线贴图采样; 调试线 UV 恒 0)。
 // 所有图元为右手系、外表面正向(CCW 正面, 与 RHI 默认 FrontFace 一致)。
 
 #include <infra/math/Geometry.hpp>
@@ -19,7 +20,10 @@ struct VertexPositionNormalColor
     float PositionX{0}, PositionY{0}, PositionZ{0};
     float NormalX{0}, NormalY{0}, NormalZ{0};
     float R{1}, G{1}, B{1}, A{1};
+    float U{0}, V{0};   // v2: 材质贴图 UV(调试线/无 UV 资产恒 0)
 };
+
+static_assert(sizeof(VertexPositionNormalColor) == 48, "顶点布局 P3N3C4UV2 = 48B");
 
 struct PrimitiveMesh
 {

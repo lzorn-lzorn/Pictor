@@ -50,8 +50,12 @@ public:
      *                     上传、容量足够时复用本槽位 GPU 缓冲; 任一条件不
      *                     满足则重建/重传。
      * @return false 表示无内容可绘制。
-     * @note  Changed 标志只读 —— record 后由调用方负责清 Changed(约定不变);
-     *        命令的 FirstVertex/FirstIndex 已加本列表基偏移, record 直接消费。
+     * @note  Changed 标志只读(跨线程归属契约见 UI.hpp: 生产端每帧重写原件,
+     *        渲染线程只读帧包副本; 任何一侧都不得清除对方持有的对象 —— 旧
+     *        "record 后由调用方清 Changed"约定作废)。命令的 FirstVertex/
+     *        FirstIndex 已加本列表基偏移, record 直接消费。
+     * @note  预扫描对每个列表调用 UIDrawList::validate(): 校验失败(命令/顶点/
+     *        索引区间不合法)记日志并整体跳过该列表。
      */
     [[nodiscard]] bool prepare(std::span<UIDrawList const> Lists, bool ReuseBuffers);
 
@@ -99,8 +103,20 @@ public:
     void invalidateDeviceResources() noexcept;
 
     /**
+     * @brief 管线失效(着色器热重载接线; 渲染线程调用, 与 prepare/record 串行):
+     *        仅重置管线与其依赖的布局/绑定组缓存 —— Pipelines、Layout、
+     *        UboLayout/TexLayout、各槽位 Set0、白图 Set1 与注册纹理 Set1;
+     *        **不清空** VB/IB/视口 UBO/白图/注册纹理等几何与资源缓存(下帧
+     *        复用)。懒重建路径(ensureBindLayouts/ensureSet0/ensurePipeline/
+     *        纹理 Set1 懒重建)下帧自动恢复, 着色器模块经 ShaderLib 取热重载
+     *        后的新模块重建管线。
+     */
+    void invalidatePipelines() noexcept;
+
+    /**
      * @brief 设置本帧渲染线程使用的槽位 ring 索引(渲染线程在帧首调用;
-     *        prepare/record/drain 共享该索引; 取模于 frameSlots())。
+     *        prepare/record/drain 共享该索引)。调用方按 frameSlots() 取模;
+     *        越界时钳制到末槽并告警(不再静默取模包装)。
      */
     void setFrameSlot(uint32_t SlotIndex) noexcept;
 

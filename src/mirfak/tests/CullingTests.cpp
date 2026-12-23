@@ -46,7 +46,7 @@ TEST_CASE(FrustumCullingCorrectness)
     Add({0.0f, 0.5f, -2000.0f}, 0.5f); // D: 出远平面
     Add({0.0f, 0.5f, 5.2f}, 0.1f);     // E: 近平面后(完全在相机背后)
 
-    CullResult const Result = Scene.cull(Camera);
+    CullResult const Result = Scene.cull(Camera, 1.0f);
     CHECK_EQ(Result.VisibleSlots.size(), 1u);
     CHECK_EQ(Result.VisibleSlots[0], Refs[0].Index);
     CHECK(Result.VisibleLights.empty());
@@ -108,7 +108,7 @@ TEST_CASE(SortByRenderGroupMeshMaterial)
                   return A.Index < B.Index;
               });
 
-    CullResult const Result = Scene.cull(Camera);
+    CullResult const Result = Scene.cull(Camera, 1.0f);
     CHECK_EQ(Result.VisibleSlots.size(), Refs.size());
     for (size_t Index = 0; Index < Result.VisibleSlots.size(); ++Index) {
         CHECK_EQ(Result.VisibleSlots[Index], Expected[Index].Index);
@@ -129,7 +129,7 @@ TEST_CASE(LightsGoToVisibleLights)
         scenetest::makeMesh(), scenetest::makeBox({0.0f, 0.5f, -3.0f}, 0.5f),
         scenetest::makeTransform({0.0f, 0.5f, -3.0f}));
 
-    CullResult const Result = Scene.cull(Camera);
+    CullResult const Result = Scene.cull(Camera, 1.0f);
     CHECK_EQ(Result.VisibleSlots.size(), 1u);
     CHECK_EQ(Result.VisibleSlots[0], MeshRef.Index);
     CHECK_EQ(Result.VisibleLights.size(), 1u);
@@ -157,7 +157,7 @@ TEST_CASE(VisibilityAndMaskFiltering)
     Add(EInstanceFlags::None, 0xFF, {0.0f, 0.5f, -5.0f});    // 无 Visible: 不可见
 
     {
-        CullResult const Result = Scene.cull(Camera);
+        CullResult const Result = Scene.cull(Camera, 1.0f);
         CHECK_EQ(Result.VisibleSlots.size(), 1u);
         CHECK_EQ(Result.VisibleSlots[0], Refs[0].Index);
     }
@@ -167,7 +167,7 @@ TEST_CASE(VisibilityAndMaskFiltering)
     Scene.drainCommands();
     Scene.refitDynamicBvh();
     {
-        CullResult const Result = Scene.cull(Camera);
+        CullResult const Result = Scene.cull(Camera, 1.0f);
         CHECK_EQ(Result.VisibleSlots.size(), 2u);
     }
 }
@@ -186,10 +186,42 @@ TEST_CASE(CullParallelMatchesSingleThread)
         scenetest::addBox(Scene, *Proxies.back(), {X, Y, Z}, 0.4f);
     }
 
-    CullResult const Single = Scene.cull(Camera);
-    CullResult const Parallel = cullParallel(Scene, Camera);
+    CullResult const Single = Scene.cull(Camera, 1.0f);
+    CullResult const Parallel = cullParallel(Scene, Camera, 1.0f);
     CHECK(Single.VisibleSlots == Parallel.VisibleSlots);
     CHECK(Single.VisibleLights == Parallel.VisibleLights);
     CHECK_EQ(Single.FrameNumber, Parallel.FrameNumber);
     CHECK(!Single.VisibleSlots.empty());
+}
+
+// 评审修复(H5)回归用例: cull 的宽高比不再固定 1.0。宽视口(16:9)下屏幕
+// 左右边缘的实例在 Aspect=1.0 时会被错误剔除, 传入 16/9 后可见。
+TEST_CASE(WideAspectKeepsScreenEdgeInstances)
+{
+    RenderScene Scene;
+    // 相机在原点看向 -Z, FOV 60°(垂直): z = -5 处视锥半高 ≈ 2.887,
+    // Aspect=1.0 时半宽同样 ≈ 2.887, 16:9 时半宽 ≈ 5.132。
+    CameraComponent Camera;
+    Camera.Position = infra::Vec3f{0.0f, 0.0f, 0.0f};
+    Camera.LookAt = infra::Vec3f{0.0f, 0.0f, -1.0f};
+
+    std::vector<std::unique_ptr<MeshRenderProxy>> Proxies;
+    std::vector<SceneInstanceRef> Refs;
+    auto Add = [&](infra::Vec3f const& Center, float Half) {
+        Proxies.push_back(std::make_unique<MeshRenderProxy>(Scene.commands()));
+        Refs.push_back(scenetest::addBox(Scene, *Proxies.back(), Center, Half));
+    };
+
+    Add({0.0f, 0.0f, -5.0f}, 0.5f);  // 中心: 两种宽高比均可见
+    Add({4.0f, 0.0f, -5.0f}, 0.5f);  // 右边缘: 16:9 视锥内, 1:1 视锥外
+    Add({-4.0f, 0.0f, -5.0f}, 0.5f); // 左边缘: 16:9 视锥内, 1:1 视锥外
+
+    // 宽高比 1.0(旧行为): 两侧实例被错误剔除, 仅中心实例可见。
+    CullResult const Square = Scene.cull(Camera, 1.0f);
+    CHECK_EQ(Square.VisibleSlots.size(), 1u);
+    CHECK_EQ(Square.VisibleSlots[0], Refs[0].Index);
+
+    // 16:9(帧视图真实宽高比): 三个实例全部可见。
+    CullResult const Wide = Scene.cull(Camera, 16.0f / 9.0f);
+    CHECK_EQ(Wide.VisibleSlots.size(), 3u);
 }

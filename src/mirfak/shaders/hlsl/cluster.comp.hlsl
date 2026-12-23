@@ -28,6 +28,8 @@ struct SceneLightEntry
 {
     float4     ColorIntensity;     // rgb × 强度, w = Range
     float4     DirOrPos;           // xyz = dir/pos, w = Type(0 方向, 1 点)
+    float4     DirOrPos2;          // 聚光方向 / 矩形边 Lx
+    float4     DirOrPos3;          // 矩形边 Ly
     float4     ConeParams;         // inner, outer, sourceRadius, bias
     float4x4   ShadowViewProj;     // 阴影光 VP(完整列主序; 禁用时全零)
 };

@@ -18,10 +18,47 @@
 #include <mirfak/scene/MeshRenderProxy.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <thread>
 
 namespace pictor::mirfak::scene {
 
 // ----------------------------------------------------------------------------
+
+MeshRenderProxy::~MeshRenderProxy()
+{
+    // 1) 存活代理: 补发 Destroy(清理渲染侧槽位; flushPending 幂等)。
+    if (Created && !Destroyed) {
+        destroy();
+    }
+    // 2) Create 从未入队: 队列中不存在引用 &RefCell 的命令, 直接析构安全。
+    if (!CreateSent) {
+        return;
+    }
+    // 3) Create 在途(可能仍在队列或已被消费): 等待渲染线程 drain 完成握手
+    //    回填。契约见 SceneCommand.hpp:150-153 —— 渲染线程对 RefCell 仅做
+    //    一次 store, 之后不再触碰; 握手完成后 RefCell 不再有任何写者,
+    //    此时析构才是安全的。
+    auto const Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!RefCell.load(std::memory_order_acquire).isValid()) {
+        if (std::chrono::steady_clock::now() >= Deadline) {
+            // 最后兜底: 渲染线程已死/停滞(正常生命周期不可达 —— 渲染线程
+            // 必须保证在代理析构前存活)。残余风险: 超时后若渲染线程复活并
+            // drain 在途 Create, 仍会写入已析构的 RefCell(UAF) —— 因此该
+            // 兜底只覆盖进程关闭等渲染线程已终结的场景。
+            std::fprintf(stderr,
+                         "[MeshRenderProxy] 析构等待握手回填超时(2s), 渲染线程疑似停滞/已退出, "
+                         "强行析构(残余风险: 渲染线程复活后 drain 在途 Create 将写已析构内存)\n");
+            break;
+        }
+        std::this_thread::yield();
+    }
+    // 握手完成后补发一次: destroy() 里的 flushPending 可能因握手未完成而把
+    // Destroy 滞留(flushPending 幂等, 可重复调用)。队满时放弃重试 —— 渲染
+    // 线程后续 drain 不再有本代理参与, 属尽力而为语义。
+    flushPending();
+}
 
 bool MeshRenderProxy::push(SceneCommand const& Command)
 {
@@ -36,6 +73,9 @@ void MeshRenderProxy::create(EInstanceKind Kind, EInstanceFlags Flags, MeshHandl
                              std::span<MaterialHandle const> Materials,
                              uint8_t VisibilityMask, uint16_t RenderGroup)
 {
+    if (Destroyed) {
+        return; // 防御(L9): create-after-destroy no-op, 销毁后不再产生任何命令
+    }
     if (Created) {
         return; // 每代理仅一次
     }
@@ -114,7 +154,7 @@ void MeshRenderProxy::setAssets(MeshHandle Mesh, std::span<MaterialHandle const>
     flushPending();
 }
 
-void MeshRenderProxy::setVisibility(uint32_t VisibilityMask, bool Visible)
+void MeshRenderProxy::setVisibility(uint8_t VisibilityMask, bool Visible)
 {
     if (Destroyed) {
         return;

@@ -12,6 +12,8 @@
 #   - arm64:  NEON 为指令集基线, 无需额外选项
 #   - 确定性: SIMD 的 + - * 与标量逐位一致; FMA 收缩仅影响末位 ULP(见
 #     MathCommon.hpp 的确定性契约)。
+add_subdirectory(units)
+
 add_library(InfraMath INTERFACE
         MathCommon.hpp
         MathFast.hpp
@@ -47,4 +49,4 @@ if(PICTOR_SIMD)
     endif()
 endif()
 
-target_link_libraries(InfraMath INTERFACE InfraCommon)
+target_link_libraries(InfraMath INTERFACE InfraCommon InfraUnits)

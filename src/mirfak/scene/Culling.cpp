@@ -11,14 +11,17 @@
 // 当前实现直接委托 RenderScene::cull(遍历逻辑唯一权威来源, 避免两份剔除
 // 语义漂移), 并行化时只替换本函数体。
 
+// 函数名 cullParallel 为并行位预留(评审修复 L15: 名实暂不符, 刻意保留 ——
+// 并行化落地时只替换本函数体, 调用点签名不变), 实现见 Culling.hpp 头注释。
+
 #include <mirfak/scene/Culling.hpp>
 #include <mirfak/scene/RenderScene.hpp>
 
 namespace pictor::mirfak::scene {
 
-CullResult cullParallel(RenderScene const& Scene, CameraComponent const& Camera)
+CullResult cullParallel(RenderScene const& Scene, CameraComponent const& Camera, float Aspect)
 {
-    return Scene.cull(Camera);
+    return Scene.cull(Camera, Aspect);
 }
 
 } // namespace pictor::mirfak::scene

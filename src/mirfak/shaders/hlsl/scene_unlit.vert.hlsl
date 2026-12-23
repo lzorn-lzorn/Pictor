@@ -23,6 +23,8 @@ struct SceneLightEntry
 {
     float4     ColorIntensity;     // rgb × 强度, w = Range
     float4     DirOrPos;           // xyz = dir/pos, w = Type(0 方向, 1 点)
+    float4     DirOrPos2;          // 聚光方向 / 矩形边 Lx
+    float4     DirOrPos3;          // 矩形边 Ly
     float4     ConeParams;         // inner, outer, sourceRadius, bias
     float4x4   ShadowViewProj;     // 阴影光 VP(完整列主序; 禁用时全零)
 };
@@ -60,6 +62,7 @@ struct VSInput
     float3 Position : ATTRIBUTE0;
     float3 Normal   : ATTRIBUTE1;
     float4 Color    : ATTRIBUTE2;
+    float2 UV       : ATTRIBUTE3;
 };
 
 struct VSOutput
@@ -69,6 +72,7 @@ struct VSOutput
     float4 Color     : COLOR0;
     float3 WorldPos  : TEXCOORD1;
     float4 LightClip : TEXCOORD2;
+    float2 UV        : TEXCOORD3;
 };
 
 VSOutput main(VSInput Input, uint InstanceId : SV_InstanceID)
@@ -94,6 +98,7 @@ VSOutput main(VSInput Input, uint InstanceId : SV_InstanceID)
     Out.Normal = TNormalLen > 1e-8f ? TNormal * rsqrt(TNormalLen) : TNormal;
     Out.Color     = Input.Color * Instance.BaseColor;
     Out.WorldPos  = World.xyz;
+    Out.UV        = Input.UV;
     // 阴影禁用时 ShadowLightIndex = ~0 → 钳到 63(全零条目 → LightClip = 0,
     // 片元阶段由 FrameParams.z 门控, 不会被采样)。
     uint ShadowIdx = min(Lights.ShadowLightIndex, 63u);

@@ -10,9 +10,12 @@
 // UBO 为 CPUToGPU 持久映射缓冲, 按模板 ParamOffset/打包规则逐参数写入;
 // 值槽为 std::array<float,16>(有效字节 = packedSizeOf), Mat4 按列主序 64B
 // 整段拷贝(每列 16B, std140 矩阵布局, 与 HLSL float4x4 一致)。
-// 绑定组条目 = 实例 UBO(binding 取清单 UniformBuffer 条目) + 纹理参数的
-// CombinedImageSampler(位置取清单 ManifestParam.Set/Binding; P1 仅 set0;
-// 未绑定纹理的槽跳过写入 —— 当前 HLSL 未采样, 安全)。
+// 绑定组条目 = 实例 UBO(binding 取清单 MaterialUboBinding —— 材质专用 UBO
+// 槽, H9) + 纹理参数的 CombinedImageSampler(位置取清单 ManifestParam.Set/
+// Binding; P1 仅 set0; 未绑定纹理的槽跳过写入 —— 当前 HLSL 未采样, 安全)。
+// H9 契约: 清单无材质专用 UBO(MaterialUboBinding == ~0u; scene_unlit 的
+// LayoutEntries UBO 条目是 Frame/Lights 场景常量)时 bind() 一次性告警并
+// 返回 nullptr —— 绝不把实例 UBO 顶替 Frame 槽(布局冲突/覆盖帧数据)。
 // 设备失效: invalidateDeviceResources() 清布局缓存并递增世代;
 // 实例 GPU 字段由后续 bind() 按世代惰性重建(CPU 值保留)。
 
@@ -23,6 +26,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace pictor::mirfak::material {
@@ -70,11 +74,19 @@ bool UploadUniforms(rhi::RBuffer& Buffer, MaterialTemplate const& Template,
     return true;
 }
 
-// 从清单 LayoutEntries 取 UniformBuffer 条目的 binding 号(无 → false)。
-bool FindUniformBufferBinding(shaders::ShaderManifest const& Manifest, uint32_t& OutBinding) noexcept
+// 修复 H9/v2: 取材质专用 UBO 的 set/binding(清单 MaterialSet/MaterialUboBinding,
+// ShaderReflect 按 UBO 变量名约定反射; v2 起材质可位于任意 set)。无(哨兵 ~0u)
+// 返回 false —— bind() 据此中止, 绝不退化为"取清单第一个 UniformBuffer 条目"
+// (那会把实例 UBO 顶到 Frame 槽)。
+bool FindMaterialUniformBufferBinding(shaders::ShaderManifest const& Manifest, uint32_t& OutBinding) noexcept
 {
-    for (rhi::BindGroupLayoutEntry const& Entry : Manifest.LayoutEntries) {
-        if (Entry.Type == rhi::EDescriptorType::UniformBuffer) {
+    if (Manifest.MaterialUboBinding == ~0u || Manifest.MaterialSet == ~0u) {
+        return false;
+    }
+    // 交叉校验: 该 binding 必须确为材质集合布局中的 UniformBuffer 条目。
+    for (rhi::BindGroupLayoutEntry const& Entry : Manifest.MaterialLayoutEntries) {
+        if (Entry.Binding == Manifest.MaterialUboBinding
+            && Entry.Type == rhi::EDescriptorType::UniformBuffer) {
             OutBinding = Entry.Binding;
             return true;
         }
@@ -82,12 +94,13 @@ bool FindUniformBufferBinding(shaders::ShaderManifest const& Manifest, uint32_t&
     return false;
 }
 
-// 把实例纹理槽写进绑定组条目(set0 组合图像采样器); 不可写入的槽警告并跳过。
+// 把实例纹理槽写进绑定组条目(材质集合内组合图像采样器; v2 任意 set);
+// 不可写入的槽警告并跳过。
 void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance const& Instance,
                            std::vector<rhi::BindGroupEntry>& Entries) noexcept
 {
     shaders::ShaderManifest const* Manifest = Template.Manifest;
-    if (!Manifest) {
+    if (!Manifest || Manifest->MaterialSet == ~0u) {
         return;
     }
     size_t const Count = Template.Desc.Params.size() < Instance.Textures.size()
@@ -104,15 +117,15 @@ void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance co
                          Template.Desc.Name.c_str(), Param.Name.c_str());
             continue;
         }
-        if (ManifestParam->Set != 0) {
+        if (ManifestParam->Set != Manifest->MaterialSet) {
             std::fprintf(stderr, "[MaterialBinder] 模板 '%s': 纹理参数 '%s' 位于 set%u(binding %u), "
-                                 "P1 仅管理 set0, 跳过写入\n",
+                                 "材质集合为 set%u, 跳过写入\n",
                          Template.Desc.Name.c_str(), Param.Name.c_str(),
-                         ManifestParam->Set, ManifestParam->Binding);
+                         ManifestParam->Set, ManifestParam->Binding, Manifest->MaterialSet);
             continue;
         }
         bool Covered = false;
-        for (rhi::BindGroupLayoutEntry const& Entry : Manifest->LayoutEntries) {
+        for (rhi::BindGroupLayoutEntry const& Entry : Manifest->MaterialLayoutEntries) {
             if (Entry.Binding == ManifestParam->Binding) {
                 Covered = true;
                 break;
@@ -120,7 +133,7 @@ void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance co
         }
         if (!Covered) {
             std::fprintf(stderr, "[MaterialBinder] 模板 '%s': 纹理参数 '%s' 的 binding %u "
-                                 "未被清单 LayoutEntries 覆盖, 跳过写入\n",
+                                 "未被清单材质集合布局覆盖, 跳过写入\n",
                          Template.Desc.Name.c_str(), Param.Name.c_str(), ManifestParam->Binding);
             continue;
         }
@@ -144,6 +157,9 @@ struct MaterialBinder::Impl
     std::unordered_map<MaterialTemplateHandle, std::shared_ptr<rhi::RBindGroupLayout>,
                        infra::HandleHasher<MaterialTemplateTag>>
         Layouts;
+    // 已告警"无材质 UBO"的模板集合(H9: 一次性告警降噪)。
+    std::unordered_set<MaterialTemplateHandle, infra::HandleHasher<MaterialTemplateTag>>
+        WarnedNoMaterialUbo;
     // 世代计数器: 设备失效时递增; 实例 BindGeneration 与它不符 → 重建 GPU 缓存。
     uint64_t Generation{1};
 };
@@ -170,21 +186,23 @@ std::shared_ptr<rhi::RBindGroupLayout> MaterialBinder::layout(MaterialLibrary& L
         return It->second;
     }
 
-    // 按清单 LayoutEntries(set0 = 实例 UBO + 材质级纹理槽)建布局并缓存。
+    // 按清单材质集合布局(MaterialLayoutEntries, v2 任意 set)建布局并缓存;
+    // 与场景管线固定集合布局的条目一致(同一清单反射), 布局兼容。
     rhi::BindGroupLayoutDescriptor Desc;
-    Desc.Entries   = Template->Manifest->LayoutEntries;
+    Desc.Entries   = Template->Manifest->MaterialLayoutEntries;
     Desc.DebugName = Template->Desc.Name + "_material_layout";
 
-    // 契约校验(每模板一次): 清单纹理参数须位于 set0 且绑定被 LayoutEntries 覆盖,
+    // 契约校验(每模板一次): 清单纹理参数须位于材质集合且绑定被集合布局覆盖,
     // 否则 Binder 无法写入该槽(违规仅警告, 绑定组构建时按条目过滤, 不崩溃)。
     for (shaders::ManifestParam const& Param : Template->Manifest->Params) {
         if (!shaders::isTextureParam(Param.Type)) {
             continue;
         }
-        if (Param.Set != 0) {
+        if (Param.Set != Template->Manifest->MaterialSet) {
             std::fprintf(stderr, "[MaterialBinder] 模板 '%s': 清单纹理参数 '%s' 位于 set%u(binding %u), "
-                                 "P1 仅管理 set0\n",
-                         Template->Desc.Name.c_str(), Param.Name.c_str(), Param.Set, Param.Binding);
+                                 "材质集合为 set%u\n",
+                         Template->Desc.Name.c_str(), Param.Name.c_str(), Param.Set, Param.Binding,
+                         Template->Manifest->MaterialSet);
             continue;
         }
         bool Covered = false;
@@ -196,7 +214,7 @@ std::shared_ptr<rhi::RBindGroupLayout> MaterialBinder::layout(MaterialLibrary& L
         }
         if (!Covered) {
             std::fprintf(stderr, "[MaterialBinder] 模板 '%s': 清单纹理参数 '%s' 的 binding %u "
-                                 "未被 LayoutEntries 覆盖\n",
+                                 "未被材质集合布局覆盖\n",
                          Template->Desc.Name.c_str(), Param.Name.c_str(), Param.Binding);
         }
     }
@@ -236,7 +254,22 @@ std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
         return nullptr;
     }
 
-    // 按 (UBO 条目 + 纹理条目) 构建绑定组; 失败返回 nullptr。
+    // 修复 H9: 值类参数需要材质专用 UBO 槽(清单 MaterialUboBinding)。当前
+    // scene_unlit/scene_line 没有材质 UBO —— 其 LayoutEntries 的 UniformBuffer
+    // 条目是 Frame/Lights 场景常量, 顶替绑定会布局冲突/覆盖帧数据。缺失即
+    // 一次性告警并中止, 绝不回退到"首个 UniformBuffer 条目"。
+    uint32_t MaterialUboBinding = ~0u;
+    if (HasUniforms && !FindMaterialUniformBufferBinding(*Template->Manifest, MaterialUboBinding)) {
+        if (Impl->WarnedNoMaterialUbo.insert(Instance->Template).second) {
+            std::fprintf(stderr,
+                         "[MaterialBinder] 模板 '%s': 材质 UBO 未在着色器中定义, 材质绑定中止"
+                         "(H9: 待 scene_unlit 增加专用材质 UBO 绑定后启用)\n",
+                         Template->Desc.Name.c_str());
+        }
+        return nullptr;
+    }
+
+    // 按 (材质 UBO 条目 + 纹理条目) 构建绑定组; 失败返回 nullptr。
     auto BuildBindGroup = [&]() -> std::shared_ptr<rhi::RBindGroup> {
         std::shared_ptr<rhi::RBindGroupLayout> GroupLayout = layout(Library, Instance->Template);
         if (!GroupLayout) {
@@ -245,15 +278,9 @@ std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
         rhi::BindGroupDescriptor GroupDesc;
         GroupDesc.Layout = GroupLayout;
         if (HasUniforms) {
-            uint32_t UboBinding = 0;
-            if (!FindUniformBufferBinding(*Template->Manifest, UboBinding)) {
-                std::fprintf(stderr, "[MaterialBinder] 模板 '%s' 清单 LayoutEntries 缺少 "
-                                     "UniformBuffer 条目, 无法绑定\n",
-                             Template->Desc.Name.c_str());
-                return nullptr;
-            }
+            // H9: binding 取材质专用 UBO(见上方 FindMaterialUniformBufferBinding)。
             GroupDesc.Entries.push_back(
-                { UboBinding, 0, rhi::BufferBinding{ Instance->UniformBuffer, 0, Template->UniformSize } });
+                { MaterialUboBinding, 0, rhi::BufferBinding{ Instance->UniformBuffer, 0, Template->UniformSize } });
         }
         AppendTextureBindings(*Template, *Instance, GroupDesc.Entries);
         GroupDesc.DebugName = Template->Desc.Name + "_material";

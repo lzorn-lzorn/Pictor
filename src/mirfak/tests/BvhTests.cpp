@@ -47,7 +47,8 @@ void checkParentUnionInvariant(Bvh const& Tree)
             continue;
         }
         BvhNode const& Node = Tree.node(Index);
-        infra::AABB const United = Tree.node(Node.Left).Bounds.united(Tree.node(Node.Right).Bounds);
+        infra::AABB const United = Tree.node(Node.Internal.Left).Bounds
+                                       .united(Tree.node(Node.Internal.Right).Bounds);
         CHECK(United == Node.Bounds);
     }
 }
@@ -66,11 +67,11 @@ std::vector<uint32_t> collectReachableSlots(Bvh const& Tree)
         Stack.pop_back();
         BvhNode const& Node = Tree.node(NodeIndex);
         if (Tree.isLeaf(NodeIndex)) {
-            Slots.push_back(Node.FirstLeaf);
+            Slots.push_back(Node.Leaf.FirstLeaf);
         }
         else {
-            Stack.push_back(Node.Right);
-            Stack.push_back(Node.Left);
+            Stack.push_back(Node.Internal.Right);
+            Stack.push_back(Node.Internal.Left);
         }
     }
     return Slots;
@@ -199,7 +200,7 @@ TEST_CASE(CullMatchesBruteForce10k)
     }
     std::sort(Expected.begin(), Expected.end());
 
-    CullResult const Result = Scene.cull(Camera);
+    CullResult const Result = Scene.cull(Camera, 1.0f);
     std::vector<uint32_t> Got = Result.VisibleSlots;
     std::sort(Got.begin(), Got.end());
 
@@ -216,7 +217,7 @@ TEST_CASE(CullBoundaryEmptyAllVisibleAllInvisible)
     // 空场景。
     {
         RenderScene Scene;
-        CullResult const Result = Scene.cull(Camera);
+        CullResult const Result = Scene.cull(Camera, 1.0f);
         CHECK(Result.VisibleSlots.empty());
         CHECK(Result.VisibleLights.empty());
     }
@@ -232,7 +233,7 @@ TEST_CASE(CullBoundaryEmptyAllVisibleAllInvisible)
                                    scenetest::makeBox({0.0f, 0.0f, -5.0f - Index}, 0.5f),
                                    scenetest::makeTransform({0.0f, 0.0f, -5.0f - Index}));
         }
-        CullResult const Result = Scene.cull(Camera);
+        CullResult const Result = Scene.cull(Camera, 1.0f);
         CHECK(Result.VisibleSlots.empty());
     }
 
@@ -245,7 +246,7 @@ TEST_CASE(CullBoundaryEmptyAllVisibleAllInvisible)
             scenetest::addBox(Scene, *Proxies.back(),
                               {0.0f, 0.0f, -5.0f - static_cast<float>(Index)}, 0.5f);
         }
-        CullResult const Result = Scene.cull(Camera);
+        CullResult const Result = Scene.cull(Camera, 1.0f);
         CHECK_EQ(Result.VisibleSlots.size(), 5u);
     }
 }

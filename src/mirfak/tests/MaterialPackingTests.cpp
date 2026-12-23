@@ -4,7 +4,11 @@
 //
 // 覆盖(任务书 W5 完成标准):
 //   打包表(packedSizeOf/packedAlignOf)与 std140 契约;
-//   createTemplate 的 Mat4 偏移/对齐/大小布局;
+//   createTemplate 采用清单反射偏移(C4): ParamOffset == ManifestParam::Offset,
+//   声明序不影响布局, UniformSize = max(offset + size);
+//   清单偏移与 render::SceneShaderLayout 的 std140 期望一致;
+//   混用多 UBO 参数的模板偏移重叠语义(v1 跨 UBO 值视图);
+//   set* 的清单类型校验(M4): 类型不符一次性告警 + 拒绝写入;
 //   setMat4 列主序值槽与行主序 Mat4f 重载的转置;
 //   待定队列(报告 §5.2 方案 A): 入队未 apply 不生效 / applyPending 落地标
 //   Dirty / 同参数多条命令末条生效 / 混流按序落地 / setTexture 入队落地 /
@@ -28,6 +32,7 @@
 
 #include <infra/math/Matrix.hpp>
 #include <mirfak/material/Material.hpp>
+#include <mirfak/render/SceneShaderLayout.hpp>   // C4: 校验清单偏移与 std140 期望一致
 #include <mirfak/shaders/ShaderManifest.hpp>
 
 using namespace pictor::mirfak;
@@ -159,11 +164,14 @@ TEST_CASE(Mat4Std140LayoutViaCreateTemplate)
     REQUIRE(AmbientIdx != infra::HandleInvalidIndex);
     REQUIRE(FrameIdx != infra::HandleInvalidIndex);
 
-    // 声明序打包: Mat4 @0(64B) → Vec4 @64 → Vec4 @80 → UniformSize 96。
-    CHECK_EQ(T->ParamOffset[Mat4Idx], 0u);
-    CHECK_EQ(T->ParamOffset[AmbientIdx], 64u);
-    CHECK_EQ(T->ParamOffset[FrameIdx], 80u);
-    CHECK_EQ(T->UniformSize, 96u);
+    // 修复 C4: 打包直接采用清单反射偏移(SPIR-V Offset 真值), 声明序不影响
+    // 布局: ViewProj@0(64B, end 64)、FrameParams@160(16B, end 176)、
+    // Ambient@176(16B, end 192) —— 模板声明序 {ViewProj, Ambient, FrameParams}
+    // 与清单成员序不同, ParamOffset 仍取各自清单偏移。
+    CHECK_EQ(T->ParamOffset[Mat4Idx], 0u);       // ViewProj@0
+    CHECK_EQ(T->ParamOffset[AmbientIdx], 176u);  // Ambient@176
+    CHECK_EQ(T->ParamOffset[FrameIdx], 160u);    // FrameParams@160
+    CHECK_EQ(T->UniformSize, 192u);              // max(end) = 192
 
     // 实例值槽/纹理槽与参数表对齐, 每参数一个 64B 值槽。
     MaterialInstanceHandle const Instance = Library.createInstance(Template);
@@ -172,6 +180,120 @@ TEST_CASE(Mat4Std140LayoutViaCreateTemplate)
     REQUIRE(I != nullptr);
     CHECK_EQ(I->Values.size(), 3u);
     CHECK_EQ(I->Textures.size(), 3u);
+}
+
+TEST_CASE(ManifestOffsetsIndependentOfDeclarationOrder)
+{
+    // 修复 C4 新增: 模板参数声明序倒置(Ambient, FrameParams, ViewProj)→ 偏移
+    // 仍取清单真值, 不随声明序重排。
+    MaterialTemplateDesc Desc;
+    Desc.Name   = "PackingReversed";
+    Desc.Shader = std::string(SceneUnlitShader);
+    Desc.Params = {
+        ParamDefault{ std::string(ParamNames::Vec4ParamA), EParamType::Vec4, {}, {} },
+        ParamDefault{ std::string(ParamNames::Vec4ParamB), EParamType::Vec4, {}, {} },
+        ParamDefault{ std::string(ParamNames::Mat4Param), EParamType::Mat4, {}, {} },
+    };
+    MaterialLibrary Library;
+    MaterialTemplateHandle const Template = Library.createTemplate(Desc);
+    REQUIRE(Template.isValid());
+    MaterialTemplate const* T = Library.get(Template);
+    REQUIRE(T != nullptr);
+
+    uint32_t const Mat4Idx    = findParamIndex(Library, Template, ParamNames::Mat4Param);
+    uint32_t const AmbientIdx = findParamIndex(Library, Template, ParamNames::Vec4ParamA);
+    uint32_t const FrameIdx   = findParamIndex(Library, Template, ParamNames::Vec4ParamB);
+    REQUIRE(Mat4Idx != infra::HandleInvalidIndex);
+    REQUIRE(AmbientIdx != infra::HandleInvalidIndex);
+    REQUIRE(FrameIdx != infra::HandleInvalidIndex);
+
+    CHECK_EQ(T->ParamOffset[AmbientIdx], 176u);  // 声明序第 1, 偏移仍 176
+    CHECK_EQ(T->ParamOffset[FrameIdx], 160u);    // 声明序第 2, 偏移仍 160
+    CHECK_EQ(T->ParamOffset[Mat4Idx], 0u);       // 声明序第 3, 偏移仍 0
+    CHECK_EQ(T->UniformSize, 192u);
+}
+
+TEST_CASE(ManifestOffsetsMatchSceneShaderLayout)
+{
+    // 修复 C4 新增: 清单偏移与 render::SceneShaderLayout 的 std140 期望一致
+    // (offsetof 直证 —— ScenePerFrameUniforms 为标准布局)。
+    ShaderManifest const* Manifest = findBuiltinManifest(SceneUnlitShader);
+    REQUIRE(Manifest != nullptr);
+    ManifestParam const* ViewProj = Manifest->findParam(ParamNames::Mat4Param);
+    ManifestParam const* FrameParams = Manifest->findParam(ParamNames::Vec4ParamB);
+    ManifestParam const* Ambient = Manifest->findParam(ParamNames::Vec4ParamA);
+    REQUIRE(ViewProj != nullptr);
+    REQUIRE(FrameParams != nullptr);
+    REQUIRE(Ambient != nullptr);
+
+    CHECK_EQ(ViewProj->Offset, static_cast<uint32_t>(offsetof(render::ScenePerFrameUniforms, ViewProj)));
+    CHECK_EQ(FrameParams->Offset, static_cast<uint32_t>(offsetof(render::ScenePerFrameUniforms, FrameParams)));
+    CHECK_EQ(Ambient->Offset, static_cast<uint32_t>(offsetof(render::ScenePerFrameUniforms, Ambient)));
+    CHECK_EQ(ViewProj->Size, 64u);
+    CHECK_EQ(FrameParams->Size, 16u);
+    CHECK_EQ(Ambient->Size, 16u);
+}
+
+TEST_CASE(MixedUboTemplateUsesManifestOffsetsWithOverlap)
+{
+    // 修复 C4 新增: Count 属于 Lights UBO(set0/binding1), 与 Frame UBO
+    // (set0/binding0) 偏移空间重叠 —— 实例 UBO 是跨 UBO 的"值视图"(v1 已知
+    // 语义, createTemplate 打印一次性告警); ParamOffset 仍取各自清单偏移
+    // (Count@0), UniformSize = max(64, 4) = 64。
+    MaterialTemplateDesc Desc;
+    Desc.Name   = "MixedUboTest";
+    Desc.Shader = std::string(SceneUnlitShader);
+    Desc.Params = {
+        ParamDefault{ std::string(ParamNames::Mat4Param), EParamType::Mat4, {}, {} },
+        ParamDefault{ std::string("Count"), EParamType::UInt, {}, {} },
+    };
+    MaterialLibrary Library;
+    MaterialTemplateHandle const Template = Library.createTemplate(Desc);
+    REQUIRE(Template.isValid());
+    MaterialTemplate const* T = Library.get(Template);
+    REQUIRE(T != nullptr);
+
+    uint32_t const Mat4Idx  = findParamIndex(Library, Template, ParamNames::Mat4Param);
+    uint32_t const CountIdx = findParamIndex(Library, Template, "Count");
+    REQUIRE(Mat4Idx != infra::HandleInvalidIndex);
+    REQUIRE(CountIdx != infra::HandleInvalidIndex);
+
+    CHECK_EQ(T->ParamOffset[Mat4Idx], 0u);
+    CHECK_EQ(T->ParamOffset[CountIdx], 0u);   // 跨 UBO 偏移重叠(v1 值视图语义)
+    CHECK_EQ(T->UniformSize, 64u);
+}
+
+TEST_CASE(SetTypeValidationRejectsMismatchedSetters)
+{
+    // 修复 M4: setFloat 拒绝矩阵(单独写 m00 无矩阵语义); setVec4 拒绝标量
+    // (4B 有效槽被 16B 写)与矩阵; setMat4 仅 Mat4 —— 类型不符一次性告警并
+    // 忽略写入(返回 false)。非矩阵向量经 setFloat 写前导分量保持 v1 语义。
+    MaterialLibrary Library;
+    MaterialTemplateHandle const Template = Library.createTemplate(makeTemplateDesc());
+    MaterialInstanceHandle const Instance = Library.createInstance(Template);
+    REQUIRE(Template.isValid());
+    REQUIRE(Instance.isValid());
+
+    CHECK(!Library.setFloat(Instance, ParamNames::Mat4Param, 1.0f));
+    CHECK(!Library.setVec4(Instance, ParamNames::Mat4Param, {1.0f, 0.0f, 0.0f, 0.0f}));
+    CHECK(!Library.setMat4(Instance, ParamNames::Vec4ParamB, std::array<float, 16>{}));
+    // 合法写入不受影响: setFloat 写向量前导分量, setVec4 写 Vec4 前 4 分量。
+    REQUIRE(Library.setFloat(Instance, ParamNames::Vec4ParamB, 7.0f));
+    REQUIRE(Library.setVec4(Instance, ParamNames::Vec4ParamB, {1.0f, 2.0f, 3.0f, 4.0f}));
+
+    // 标量槽(Count, UInt)拒绝 16B 向量写与矩阵写。
+    MaterialTemplateDesc ScalarDesc;
+    ScalarDesc.Name   = "ScalarCheck";
+    ScalarDesc.Shader = std::string(SceneUnlitShader);
+    ScalarDesc.Params = {
+        ParamDefault{ std::string("Count"), EParamType::UInt, {}, {} },
+    };
+    MaterialTemplateHandle const ScalarTemplate = Library.createTemplate(ScalarDesc);
+    MaterialInstanceHandle const ScalarInstance = Library.createInstance(ScalarTemplate);
+    REQUIRE(ScalarTemplate.isValid());
+    REQUIRE(ScalarInstance.isValid());
+    CHECK(!Library.setVec4(ScalarInstance, "Count", {1.0f, 2.0f, 3.0f, 4.0f}));
+    CHECK(!Library.setMat4(ScalarInstance, "Count", std::array<float, 16>{}));
 }
 
 TEST_CASE(SetMat4ColumnMajorAndRowMajorTranspose)

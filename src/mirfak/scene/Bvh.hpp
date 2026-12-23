@@ -34,16 +34,19 @@ struct BvhNode
 {
     infra::AABB Bounds;
     uint32_t Parent;
-    // 报告 §4.1 布局照抄: union 内的匿名结构是报告原文形态(MSVC C4201
-    // 非标准扩展), 局部压警告以保持逐字段可访问(.Left/.Right/.FirstLeaf)。
-#pragma warning(push)
-#pragma warning(disable : 4201)
+    // 报告 §4.1 布局照抄: 叶/内部节点共用 8B 区。评审修复(L2): 匿名
+    // union 内嵌匿名结构是 MSVC C4201 非标准扩展, 改为具名嵌套结构 ——
+    // 标准 C++ 匿名 union 包两个具名 struct, 布局不变(仍 8B 联合,
+    // .Internal.Left/.Right 与 .Leaf.FirstLeaf 逐字段可访问)。
     union
     {
-        struct { uint32_t Left, Right; };          // 内部节点: 两个孩子
-        struct { uint32_t FirstLeaf, LeafCount; }; // 叶节点: 槽位 + 恒 1
+        // 标准 C++: 匿名 union 的成员必须是数据成员。用"匿名 struct + 具名
+        // 数据成员"形式 —— 此前 `struct X {..};` 是类型声明(union 无数据
+        // 成员, 布局破坏), 已修正; 布局不变(仍 8B 联合, .Internal.Left/
+        // .Right 与 .Leaf.FirstLeaf 逐字段可访问)。
+        struct { uint32_t Left, Right; } Internal;          // 内部节点: 两个孩子
+        struct { uint32_t FirstLeaf; uint32_t _pad; } Leaf; // 叶节点: 槽位 + 保留位(报告布局)
     };
-#pragma warning(pop)
 };
 static_assert(sizeof(BvhNode) == 36, "BvhNode 布局按报告 §4.1 固定(24+4+8)");
 

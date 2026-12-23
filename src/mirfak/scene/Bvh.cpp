@@ -65,12 +65,11 @@ float Bvh::growthCost(infra::AABB const& Existing, infra::AABB const& Box) noexc
 
 uint32_t Bvh::insertLeaf(infra::AABB const& Box, uint32_t Slot)
 {
-    // 1) 建叶节点(叶: FirstLeaf = 槽位, LeafCount = 1)。
+    // 1) 建叶节点(叶: FirstLeaf = 槽位; 第二 4B 为报告布局保留位)。
     uint32_t const Leaf = allocNode(true);
     Nodes[Leaf].Bounds = Box;
     Nodes[Leaf].Parent = InvalidNode;
-    Nodes[Leaf].FirstLeaf = Slot;
-    Nodes[Leaf].LeafCount = 1;
+    Nodes[Leaf].Leaf.FirstLeaf = Slot;
 
     // 2) 空树: 该叶即根。
     if (Root == InvalidNode) {
@@ -81,8 +80,8 @@ uint32_t Bvh::insertLeaf(infra::AABB const& Box, uint32_t Slot)
     // 3) SAH 贪心下行选兄弟叶。
     uint32_t Sibling = Root;
     while (!isLeaf(Sibling)) {
-        uint32_t const Left = Nodes[Sibling].Left;
-        uint32_t const Right = Nodes[Sibling].Right;
+        uint32_t const Left = Nodes[Sibling].Internal.Left;
+        uint32_t const Right = Nodes[Sibling].Internal.Right;
         float const CostLeft = growthCost(Nodes[Left].Bounds, Box);
         float const CostRight = growthCost(Nodes[Right].Bounds, Box);
         if (CostLeft != CostRight) {
@@ -99,8 +98,8 @@ uint32_t Bvh::insertLeaf(infra::AABB const& Box, uint32_t Slot)
     uint32_t const Parent = Nodes[Sibling].Parent;
     uint32_t const Internal = allocNode(false);
     Nodes[Internal].Bounds = Nodes[Sibling].Bounds.united(Box);
-    Nodes[Internal].Left = Sibling;
-    Nodes[Internal].Right = Leaf;
+    Nodes[Internal].Internal.Left = Sibling;
+    Nodes[Internal].Internal.Right = Leaf;
     Nodes[Internal].Parent = Parent;
     Nodes[Sibling].Parent = Internal;
     Nodes[Leaf].Parent = Internal;
@@ -108,11 +107,11 @@ uint32_t Bvh::insertLeaf(infra::AABB const& Box, uint32_t Slot)
     if (Parent == InvalidNode) {
         Root = Internal;
     }
-    else if (Nodes[Parent].Left == Sibling) {
-        Nodes[Parent].Left = Internal;
+    else if (Nodes[Parent].Internal.Left == Sibling) {
+        Nodes[Parent].Internal.Left = Internal;
     }
     else {
-        Nodes[Parent].Right = Internal;
+        Nodes[Parent].Internal.Right = Internal;
     }
 
     // 5) 自新内部节点之父上浮 refit。
@@ -131,7 +130,9 @@ void Bvh::removeLeaf(uint32_t LeafNode) noexcept
     }
 
     uint32_t const Parent = Nodes[LeafNode].Parent;
-    uint32_t const Sibling = (Nodes[Parent].Left == LeafNode) ? Nodes[Parent].Right : Nodes[Parent].Left;
+    uint32_t const Sibling = (Nodes[Parent].Internal.Left == LeafNode)
+                                 ? Nodes[Parent].Internal.Right
+                                 : Nodes[Parent].Internal.Left;
     uint32_t const GrandParent = Nodes[Parent].Parent;
 
     // 兄弟上提顶替父节点; 祖父的子链接改指兄弟。
@@ -139,11 +140,11 @@ void Bvh::removeLeaf(uint32_t LeafNode) noexcept
     if (GrandParent == InvalidNode) {
         Root = Sibling;
     }
-    else if (Nodes[GrandParent].Left == Parent) {
-        Nodes[GrandParent].Left = Sibling;
+    else if (Nodes[GrandParent].Internal.Left == Parent) {
+        Nodes[GrandParent].Internal.Left = Sibling;
     }
     else {
-        Nodes[GrandParent].Right = Sibling;
+        Nodes[GrandParent].Internal.Right = Sibling;
     }
 
     freeNode(LeafNode);
@@ -169,7 +170,8 @@ void Bvh::refitFrom(uint32_t Node) noexcept
         }
         if (!IsLeafFlags[Node]) {
             // 内部节点: 重算 = 两孩子盒的并集(叶盒由命令/调用方保证最新)。
-            Nodes[Node].Bounds = Nodes[Nodes[Node].Left].Bounds.united(Nodes[Nodes[Node].Right].Bounds);
+            Nodes[Node].Bounds = Nodes[Nodes[Node].Internal.Left].Bounds
+                                     .united(Nodes[Nodes[Node].Internal.Right].Bounds);
         }
         Node = Nodes[Node].Parent;
     }

@@ -23,6 +23,15 @@
 #include "Matrix.hpp"
 #include "Vector.hpp"
 
+// std::abs(float) 的 constexpr 化是 C++23 特性(__cpp_lib_constexpr_cmath);
+// C++20 目标(如 PlatformOs)下使用它的函数不能标记 constexpr(MSVC C3615)。
+// 用特性测试宏按语言模式开关, C++23 目标保持原 constexpr 语义不变。
+#if defined(__cpp_lib_constexpr_cmath) && __cpp_lib_constexpr_cmath >= 202306L
+#define PICTR_GEOM_ABS_CONSTEXPR constexpr
+#else
+#define PICTR_GEOM_ABS_CONSTEXPR
+#endif
+
 namespace infra
 {
 
@@ -340,7 +349,7 @@ struct Plane
      * @brief 射线与平面求交(平面无正反面: 任何前进方向均可命中)
      * @return 交点参数 t; 平行或交点在射线起点后方时无交点
      */
-    [[nodiscard]] constexpr std::optional<float> raycast(Ray const& RayIn) const noexcept
+    [[nodiscard]] PICTR_GEOM_ABS_CONSTEXPR std::optional<float> raycast(Ray const& RayIn) const noexcept
     {
         float const Denominator = Normal.dot(RayIn.Direction);
         if (std::abs(Denominator) <= Epsilon) {
@@ -468,7 +477,7 @@ struct AABB
      * @brief 射线求交(slab 法)
      * @return 最近交点参数 t(射线起点在盒内时 t = 0 视为命中)
      */
-    [[nodiscard]] constexpr std::optional<float> raycast(Ray const& RayIn) const noexcept
+    [[nodiscard]] PICTR_GEOM_ABS_CONSTEXPR std::optional<float> raycast(Ray const& RayIn) const noexcept
     {
         float TMin = 0.0f;
         float TMax = Infinity<float>;
@@ -574,7 +583,7 @@ struct Triangle
     /**
      * @brief 重心坐标: P = (1-u-v)·A + u·B + v·C
      */
-    constexpr void barycentric(Vec3f const& Point, float& U, float& V) const noexcept
+    PICTR_GEOM_ABS_CONSTEXPR void barycentric(Vec3f const& Point, float& U, float& V) const noexcept
     {
         Vec3f const V0 = B - A;
         Vec3f const V1 = C - A;
@@ -715,3 +724,5 @@ struct Frustum
 };
 
 } // namespace infra
+
+#undef PICTR_GEOM_ABS_CONSTEXPR

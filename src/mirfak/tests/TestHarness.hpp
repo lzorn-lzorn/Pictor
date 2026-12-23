@@ -4,14 +4,18 @@
 // ============================================================================
 //
 // 用法:
-//   TEST_CASE(名字) { CHECK(条件); CHECK_EQ(左, 右); REQUIRE(条件); }
-// 失败抛 TestFailure(带文件:行号); main 逐个运行并汇总。注册经函数局部
+//   TEST_CASE(名字) { CHECK(条件); CHECK_EQ(左, 右); CHECK_NEAR(左, 右, 容差); REQUIRE(条件); }
+// 失败抛 TestFailure(带文件:行号与表达式/实际值); main 逐个运行并汇总。注册经函数局部
 // 静态 vector, 无静态初始化顺序问题。
+// 语义说明(评审修复): CHECK 与 REQUIRE 当前同为"首个失败即终止本用例"(无跨失败
+// 继续收集), 差异仅表达意图 —— 需要前置条件语义用 REQUIRE。
 
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace testkit {
@@ -36,6 +40,26 @@ struct TestFailure final : std::exception {
 struct TestRegistrar {
     TestRegistrar(std::string_view Name, void (*Run)()) { getRegistry().push_back({Name, Run}); }
 };
+
+// ---- 失败诊断值显示(评审修复: 打印左右实际值而非仅表达式文本) ----
+template <typename T>
+[[nodiscard]] std::string displayValue(T const& Value)
+{
+    if constexpr (std::is_arithmetic_v<T>) {
+        return std::to_string(Value);
+    } else if constexpr (std::is_enum_v<T>) {
+        return std::to_string(static_cast<std::underlying_type_t<T>>(Value));
+    } else if constexpr (std::is_convertible_v<T, std::string_view>) {
+        std::string_view const S = Value;
+        return std::string("\"") + std::string(S) + "\"";
+    } else if constexpr (std::is_pointer_v<T>) {
+        char Buf[32];
+        std::snprintf(Buf, sizeof(Buf), "%p", static_cast<void const*>(Value));
+        return Buf;
+    } else {
+        return "<无法显示>";
+    }
+}
 
 inline int runAllTests()
 {
@@ -82,7 +106,25 @@ inline int runAllTests()
         if (!(CheckLeftValue == CheckRightValue)) {                            \
             throw ::testkit::TestFailure(std::string("CHECK_EQ failed: ")      \
                 + #Left + " == " + #Right + " (" + __FILE__ + ":"              \
-                + std::to_string(__LINE__) + ")");                             \
+                + std::to_string(__LINE__) + ")\n"                             \
+                + "  left  = " + ::testkit::displayValue(CheckLeftValue) + "\n"\
+                + "  right = " + ::testkit::displayValue(CheckRightValue));    \
+        }                                                                      \
+    } while (false)
+
+#define CHECK_NEAR(Left, Right, Epsilon)                                       \
+    do {                                                                       \
+        auto const& NearLeftValue = (Left);                                    \
+        auto const& NearRightValue = (Right);                                  \
+        auto const& NearEpsValue = (Epsilon);                                  \
+        if (!(std::fabs(static_cast<double>(NearLeftValue)                     \
+                        - static_cast<double>(NearRightValue))                 \
+              <= static_cast<double>(NearEpsValue))) {                         \
+            throw ::testkit::TestFailure(std::string("CHECK_NEAR failed: ")    \
+                + #Left + " ~= " + #Right + " (+-" + #Epsilon + ") ("          \
+                + __FILE__ + ":" + std::to_string(__LINE__) + ")\n"            \
+                + "  left  = " + ::testkit::displayValue(NearLeftValue) + "\n" \
+                + "  right = " + ::testkit::displayValue(NearRightValue));     \
         }                                                                      \
     } while (false)
 

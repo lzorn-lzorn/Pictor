@@ -30,12 +30,17 @@
 //     不信任文件名(文件名仅用于注释与内容哈希标注)。
 //
 // 清单生成规则(与 ShaderManifest.cpp 手写契约一致, 见其文件头注释):
-//   * Params        —— 全部 UBO(StorageClass Uniform)结构成员; 可见阶段 =
-//                     成员被 OpAccessChain 使用的阶段(无任何使用的成员回退
-//                     为"被声明的阶段", 与手写 CameraPos=Vertex|Pixel 一致);
+//   * Params        —— 全部 UBO(StorageClass Uniform, 无 BufferBlock 装饰)结构
+//                     成员; 可见阶段 = 成员被 OpAccessChain 使用的阶段(无任何
+//                     使用的成员回退为"被声明的阶段", 与手写 CameraPos=Vertex|Pixel
+//                     一致)。整数分量向量(ivec*/uvec*)不支持 → 告警跳过;
 //   * LayoutEntries —— 仅登记 set0 绑定(rhi::BindGroupLayoutEntry 无 Set 字段,
 //                     set≠0 由所属 Pass 直接绑定, 生成文件仅注释记录);
-//   * PushConstant  —— 大小 = 结构末成员偏移 + 成员大小; 可见阶段 = 声明阶段。
+//                     BufferBlock 装饰的 Uniform 结构分类为 StorageBuffer(M1);
+//                     同 (set,binding) 的图像 + 采样器合并为 CombinedImageSampler(H10);
+//   * PushConstant  —— 大小 = 结构末成员偏移 + 成员大小; 可见阶段 = 声明阶段;
+//   * MaterialUboBinding —— set0 且变量名以 "Material" 开头的 UniformBuffer 的
+//                     binding(H9 契约), 无则保持哨兵 ~0u。
 
 #include <algorithm>
 #include <cctype>
@@ -95,10 +100,11 @@ enum StorageClass : uint32_t {
 };
 
 enum Decoration : uint32_t {
-    DecoArrayStride   = 6,
-    DecoMatrixStride  = 7,
+    DecoBufferBlock  = 3,     // SPIR-V 1.0 SSBO 标记(StorageClass Uniform + BufferBlock)
     DecoRowMajor      = 4,
     DecoColMajor      = 5,
+    DecoArrayStride   = 6,
+    DecoMatrixStride  = 7,
     DecoLocation      = 30,
     DecoBinding       = 33,
     DecoDescriptorSet = 34,
@@ -174,6 +180,9 @@ struct Module {
     std::unordered_map<uint32_t, uint32_t> Constants;                    // id → 整数值
     std::vector<Variable> Variables;
     std::unordered_map<uint32_t, std::vector<MemberDeco>> MemberDecos;   // key = 结构类型 id
+    // 修复 M1: 被 BufferBlock 装饰的结构类型 id(SPIR-V 1.0 SSBO 标记;
+    // StorageClass Uniform + BufferBlock → 分类 StorageBuffer)。
+    std::unordered_map<uint32_t, bool> SsboStructs;
     // 成员使用标记: key = (结构类型 id << 32) | 成员索引。
     std::unordered_map<uint64_t, bool> UsedMembers;
 };
@@ -245,10 +254,19 @@ uint32_t PointeeOf(Module const& M, uint32_t TypeId)
     return PointeeOf(M, It->second.ComponentType);
 }
 
-// 读取指令中的字符串操作数(从 word 指针起, 按 NUL 截断, 长度限制在指令内)。
+// 读取指令中的字符串操作数(从 word 指针起, NUL 截断; 查找限定在指令剩余
+// 字节内 —— 修复 M6: 无界 strlen 会越过指令末尾读内存)。
 std::string ReadString(uint32_t const* W, size_t MaxBytes)
 {
-    size_t const Len = (MaxBytes > 0) ? std::min<size_t>(MaxBytes, std::strlen(reinterpret_cast<char const*>(W))) : 0;
+    if (MaxBytes == 0) {
+        Fail("SPIR-V 字符串操作数无剩余字节");
+    }
+    void const* const Nul = std::memchr(W, 0, MaxBytes);
+    if (Nul == nullptr) {
+        Fail("SPIR-V 字符串操作数在指令内未以 NUL 结尾(词边界校验风格: 报错退出)");
+    }
+    size_t const Len = static_cast<size_t>(static_cast<char const*>(Nul)
+                                           - reinterpret_cast<char const*>(W));
     return std::string(reinterpret_cast<char const*>(W), Len);
 }
 
@@ -433,6 +451,10 @@ Module ParseModule(std::filesystem::path const& Path)
                 break;
             case DecoArrayStride:
                 if (WordCount >= 4 && M.Types.count(Target) != 0) M.Types[Target].ArrayStride = W[3];
+                break;
+            case DecoBufferBlock:
+                // 修复 M1: BufferBlock 装饰在结构类型上, 标记为 SSBO(见 SsboStructs)。
+                M.SsboStructs[Target] = true;
                 break;
             default:
                 break;   // 未知/无关装饰: 跳过
@@ -714,13 +736,25 @@ std::string ParamTypeName(Module const& M, uint32_t TypeId, std::string_view Fil
     case TypeInfo::Kind::Float: return (T.ComponentType == 32) ? "EParamType::Float" : "";
     case TypeInfo::Kind::Int:   return T.Signed ? "EParamType::Int" : "EParamType::UInt";
     case TypeInfo::Kind::Bool:  return "EParamType::Bool";
-    case TypeInfo::Kind::Vector:
+    case TypeInfo::Kind::Vector: {
+        // 修复 L1: 整数分量向量(ivec2/3/4、uvec*)没有 EParamType 对应枚举,
+        // 此前误映射为 Vec2/3/4(材质按浮点布局解释整数位模式)—— 告警并跳过,
+        // 不进入 Params。
+        auto const CompIt = M.Types.find(T.ComponentType);
+        if (CompIt != M.Types.end() && CompIt->second.Kind == TypeInfo::Kind::Int) {
+            std::fprintf(stderr,
+                         "[ShaderReflect] 警告: %.*s 存在整数分量向量成员, EParamType 不支持, "
+                         "该参数不进入 Params\n",
+                         static_cast<int>(FileName.size()), FileName.data());
+            return {};
+        }
         switch (T.Count) {
         case 2: return "EParamType::Vec2";
         case 3: return "EParamType::Vec3";
         case 4: return "EParamType::Vec4";
         default: return {};
         }
+    }
     case TypeInfo::Kind::Matrix:
         if (T.Count == 4) return "EParamType::Mat4";
         // mat2/mat3: EParamType 无对应枚举, 按 Mat4 兜底(与材质系统 v1 约定一致)。
@@ -772,14 +806,21 @@ std::vector<StageBinding> ReflectBindings(Module const& M)
         TypeInfo const* T = (TypeIt != M.Types.end()) ? &TypeIt->second : nullptr;
 
         if (V.StorageClass == StorageUniform || V.StorageClass == StorageStorageBuffer) {
-            B.RhiType = (V.StorageClass == StorageUniform) ? "rhi::EDescriptorType::UniformBuffer"
-                                                           : "rhi::EDescriptorType::StorageBuffer";
-            B.KindComment = (V.StorageClass == StorageUniform) ? "UniformBuffer" : "StorageBuffer";
             if (T && T->Kind == TypeInfo::Kind::Array) {
                 B.ArrayCount = T->Count;
                 Pointee = T->ComponentType;
                 T = (M.Types.count(Pointee) != 0) ? &M.Types.at(Pointee) : nullptr;
             }
+            // 修复 M1: SPIR-V 1.0 的 StructuredBuffer/RWStructuredBuffer 用
+            // StorageClass Uniform + BufferBlock 装饰表示 —— 按 BufferBlock
+            // 分类为 StorageBuffer, 不再一律标 UniformBuffer。(数组剥壳后判定,
+            // BufferBlock 装饰在最终结构类型上。)
+            bool const IsSsbo = (V.StorageClass == StorageStorageBuffer)
+                || (T && T->Kind == TypeInfo::Kind::Struct
+                    && M.SsboStructs.count(Pointee) != 0);
+            B.RhiType = IsSsbo ? "rhi::EDescriptorType::StorageBuffer"
+                               : "rhi::EDescriptorType::UniformBuffer";
+            B.KindComment = IsSsbo ? "StorageBuffer" : "UniformBuffer";
             if (!T || T->Kind != TypeInfo::Kind::Struct) {
                 std::fprintf(stderr, "[ShaderReflect] 警告: %s 的 UBO/SSBO 变量指向非结构类型, 按空处理\n",
                              M.FileName.c_str());
@@ -969,6 +1010,23 @@ GroupResult MergeGroup(std::string Key, std::vector<Module> Stages)
             GB.ArrayCount = std::max(GB.ArrayCount, B.ArrayCount);
             if (GB.TypeName.empty()) GB.TypeName = B.TypeName;
             if (GB.VarName.empty()) GB.VarName = B.VarName;
+            // 修复 H10: 同 (set,binding) 下 OpTypeImage(非存储图像)与
+            // OpTypeSampler 并存(HLSL Texture2D + SamplerComparisonState 同槽,
+            // 或跨阶段图像/采样器同槽)→ 运行时布局为 CombinedImageSampler。
+            // 此前取首现条目(图像)误分类为 SampledImage, 与 rhi 实际绑定
+            // (CombinedImageSampler) 不符。
+            {
+                auto const& IsImageLike = [](std::string const& Kind) {
+                    return Kind == "SampledImage" || Kind == "Sampler";
+                };
+                if (GB.KindComment != B.KindComment
+                    && ((IsImageLike(GB.KindComment) && IsImageLike(B.KindComment))
+                        || GB.KindComment == "CombinedImageSampler"
+                        || B.KindComment == "CombinedImageSampler")) {
+                    GB.KindComment = "CombinedImageSampler";
+                    GB.RhiType = "rhi::EDescriptorType::CombinedImageSampler";
+                }
+            }
             // 成员按名合并(保持首现顺序)。
             for (size_t K = 0; K < B.MemberNames.size(); ++K) {
                 auto It2 = std::find_if(GB.Params.begin(), GB.Params.end(),
@@ -1138,6 +1196,39 @@ void EmitGroup(std::string& Text, GroupResult const& G)
         Text += "    };\n";
     } else {
         Text += "    // M.LayoutEntries 为空(该着色器无 set0 绑定)。\n";
+    }
+    // 材质专用 UBO(H9/v2): 任意 set 中 UBO 变量名以 "Material" 开头的
+    // UniformBuffer 记入 MaterialSet/MaterialUboBinding(命名约定, 与
+    // MaterialBinder 契约一致); 无 → 保持默认哨兵 ~0u, bind() 据此中止
+    // 实例 UBO 绑定。材质集合(该 set)的全部布局条目记入 MaterialLayoutEntries,
+    // 供场景管线固定集合布局与 MaterialBinder 布局/绑定组构建共用。
+    uint32_t MaterialUboBinding = ~0u;
+    uint32_t MaterialSet = ~0u;
+    for (GroupBinding const& GB : G.Bindings) {
+        if (GB.RhiType == "rhi::EDescriptorType::UniformBuffer"
+            && GB.VarName.rfind("Material", 0) == 0) {
+            MaterialUboBinding = GB.Binding;
+            MaterialSet = GB.Set;
+            break;
+        }
+    }
+    if (MaterialSet != ~0u) {
+        Text += "    M.MaterialUboBinding = " + std::to_string(MaterialUboBinding) + ";\n";
+        Text += "    M.MaterialSet = " + std::to_string(MaterialSet) + ";\n";
+        std::vector<GroupBinding const*> MaterialEntries;
+        for (GroupBinding const& GB : G.Bindings) {
+            if (GB.Set == MaterialSet) MaterialEntries.push_back(&GB);
+        }
+        if (!MaterialEntries.empty()) {
+            Text += "    M.MaterialLayoutEntries = {\n";
+            for (GroupBinding const* GB : MaterialEntries) {
+                Text += "        { " + std::to_string(GB->Binding) + ", " + GB->RhiType + ", "
+                     + std::to_string(GB->ArrayCount) + ", " + StageMaskExpr(GB->StageMask) + " },\n";
+            }
+            Text += "    };\n";
+        }
+    } else {
+        Text += "    // M.MaterialUboBinding = ~0u(无材质专用 UBO)。\n";
     }
     if (G.Push.Size != 0) {
         Text += "    M.PushConstantSize   = " + std::to_string(G.Push.Size) + ";\n";

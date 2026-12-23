@@ -45,17 +45,25 @@ static_assert(sizeof(ScenePerFrameUniforms) == 256);
 /** @brief 最大灯光数(灯光数组 UBO 容量; 点光/聚光由 B2 前向+聚类消费)。 */
 inline constexpr uint32_t MaxSceneLights = 64;
 
-/** @brief 单盏灯(set0/binding1 数组元素): 112 字节, std140。 */
+// 灯光类型编码(DirOrPos.w): 0 = 方向光, 1 = 点光, 2 = 聚光, 3 = 矩形光。
+inline constexpr float SceneLightTypeDirectional = 0.0f;
+inline constexpr float SceneLightTypePoint       = 1.0f;
+inline constexpr float SceneLightTypeSpot        = 2.0f;
+inline constexpr float SceneLightTypeRect        = 3.0f;
+
+/** @brief 单盏灯(set0/binding1 数组元素): 144 字节, std140。 */
 struct SceneLightEntry
 {
     std::array<float, 4>  ColorIntensity{};   // rgb × 强度, w = Range
-    std::array<float, 4>  DirOrPos{};         // 方向光 = dir.xyz, 点光 = pos.xyz, w = Type(0 dir, 1 point)
+    std::array<float, 4>  DirOrPos{};         // 方向光 = dir.xyz, 点/聚/矩形 = pos.xyz, w = Type
+    std::array<float, 4>  DirOrPos2{};        // 聚光 = 方向 xyz; 矩形 = 边向量 Lx xyz(w = 半宽)
+    std::array<float, 4>  DirOrPos3{};        // 矩形 = 边向量 Ly xyz(w = 半高)
     std::array<float, 4>  ConeParams{};       // inner, outer, sourceRadius, bias
     std::array<float, 16> ShadowViewProj{};   // 阴影光 VP(完整列主序; 禁用/无阴影时全零)
 };
-static_assert(sizeof(SceneLightEntry) == 112);
+static_assert(sizeof(SceneLightEntry) == 144);
 
-/** @brief 灯光数组 UBO(set0/binding1): 16 + 64×112 = 7184 字节。 */
+/** @brief 灯光数组 UBO(set0/binding1): 16 + 64×144 = 9232 字节。 */
 struct SceneLightsUniforms
 {
     uint32_t Count{0};
@@ -63,7 +71,7 @@ struct SceneLightsUniforms
     uint32_t Pad0{0}, Pad1{0};
     std::array<SceneLightEntry, MaxSceneLights> Lights{};
 };
-static_assert(sizeof(SceneLightsUniforms) == 7184);
+static_assert(sizeof(SceneLightsUniforms) == 9232);
 
 /** @brief 每对象 push constant: 80 字节(不变)。 */
 struct SceneObjectPush
@@ -72,6 +80,24 @@ struct SceneObjectPush
     std::array<float, 4>  BaseColor{1.0f, 1.0f, 1.0f, 1.0f};
 };
 static_assert(sizeof(SceneObjectPush) == 80);
+
+// ============================================================================
+// #7 CSM 级联阴影: set0/binding3 = CSM UBO(4 级联 VP + 切片 + 图集参数)
+// ============================================================================
+inline constexpr uint32_t SceneCsmUboBinding    = 3;
+inline constexpr uint32_t MaxShadowCascades     = 4;
+// 阴影管线 push constant: SceneObjectPush(80B) + uint32 cascadeIndex(offset 80)。
+inline constexpr uint32_t ShadowPushCascadeOffset = sizeof(SceneObjectPush);
+
+/** @brief CSM 级联阴影 UBO(set0/binding3): 4×64 + 16 + 16 = 288 字节。 */
+struct SceneCsmUniforms
+{
+    std::array<std::array<float, 16>, MaxShadowCascades> ShadowViewProj{};  // 每级联列主序 VP
+    std::array<float, 4>  CascadeSplits{};   // xyz = 级联 1..3 的视深边界, w = near
+    // x = 级联数, y = 图集列数, z = 图集行数, w = 单元格纹素数。
+    std::array<float, 4>  AtlasParams{1.0f, 1.0f, 1.0f, 1024.0f};
+};
+static_assert(sizeof(SceneCsmUniforms) == 288);
 
 /** @brief 行主序 Mat4f → 列主序 16 分量存储。 */
 inline void storeMat4ColumnMajor(infra::Mat4f const& M, std::array<float, 16>& Out) noexcept
@@ -130,5 +156,33 @@ static_assert(sizeof(CullComputePush) == 16);
 inline constexpr uint32_t ClusterTileSize            = 16;   // 屏幕 tile 边长(px)
 inline constexpr uint32_t ClusterSliceCount          = 64;   // Z 对数切片数
 inline constexpr uint32_t ClusterMaxLightsPerCluster = 32;   // 每 cluster 光列表容量
+
+// ============================================================================
+// H9 材质接线: 场景材质模型(set2 固定集合, 与 scene_unlit/scene_pbr 的
+// Material UBO 契约一致)
+// ============================================================================
+// set2/binding0 = Material UBO(64B), binding1..3 = 组合图像采样器
+// (Albedo/Normal/ORM 约定槽位; 无纹理时绑 1×1 默认图: 白/法线(0.5,0.5,1)/
+// ORM(metallic=0, roughness=1))。材质参数名与 UBO 成员同名(模板按清单
+// 校验), 打包偏移取 SPIR-V 反射真值。
+inline constexpr uint32_t SceneMaterialSet          = 2;
+inline constexpr uint32_t SceneMaterialUboBinding   = 0;
+inline constexpr uint32_t SceneAlbedoBinding        = 1;
+inline constexpr uint32_t SceneNormalBinding        = 2;
+inline constexpr uint32_t SceneOrmBinding           = 3;
+// 纹理开关位掩码(材质 UBO Params.x)。
+inline constexpr uint32_t SceneTexFlagAlbedo        = 1u << 0;
+inline constexpr uint32_t SceneTexFlagNormal        = 1u << 1;
+inline constexpr uint32_t SceneTexFlagOrm           = 1u << 2;
+
+/** @brief 场景材质模型 UBO(set2/binding0): 64 字节。 */
+struct SceneMaterialUniforms
+{
+    std::array<float, 4> BaseColor{1.0f, 1.0f, 1.0f, 1.0f};      // rgb + a(线性能量)
+    std::array<float, 4> MetallicRoughness{0.0f, 1.0f, 0.0f, 0.0f}; // x=metallic, y=roughness
+    std::array<float, 4> Emissive{0.0f, 0.0f, 0.0f, 0.0f};       // rgb + 强度
+    std::array<float, 4> Params{0.0f, 0.0f, 0.0f, 0.0f};         // x = 纹理开关位掩码
+};
+static_assert(sizeof(SceneMaterialUniforms) == 64);
 
 } // namespace pictor::mirfak::render

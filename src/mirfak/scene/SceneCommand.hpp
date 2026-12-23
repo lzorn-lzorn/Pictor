@@ -103,7 +103,7 @@ struct RSceneInstance
     uint32_t Epoch{0};                     // 世代: 1 起步, 0 保留无效(销毁时 +1)
     EInstanceFlags Flags{EInstanceFlags::None};
     EInstanceKind Kind{EInstanceKind::StaticMesh};
-    uint8_t VisibilityMask{0xFF};          // 相机掩码(全 0 = 不可见)
+    uint8_t VisibilityMask{0xFF};          // 相机掩码(全 0 = 不可见; M2 帧视图掩码求交落地前仅支持该语义)
     uint16_t RenderGroup{0};
     uint8_t LodCount{1};
     MeshHandle Mesh{};
@@ -187,9 +187,12 @@ static_assert(std::is_trivially_copyable_v<UpdateBoundsPayload>);
 struct SetVisibilityPayload
 {
     uint32_t Epoch{0};
-    uint32_t VisibilityMask{0xFF};
+    // 与 RSceneInstance::VisibilityMask 同宽(评审修复 M3: 原 uint32_t 与
+    // 槽位 uint8_t 不一致, RenderScene 侧曾以 &0xFF 静默截断)。相机掩码
+    // 求交(M2 帧视图接入)落地前仅支持"全 0 = 不可见"语义。
+    uint8_t VisibilityMask{0xFF};
     uint8_t Visible{1};
-    uint8_t _pad[3]{};
+    uint8_t _pad[2]{};
 };
 static_assert(offsetof(SetVisibilityPayload, Epoch) == 0);
 static_assert(sizeof(SetVisibilityPayload) <= 96);
@@ -239,7 +242,11 @@ struct alignas(128) SceneCommand
     // 载荷区字节数: 命名常量(评审 2026-12-22 §4: 非静态成员 Payload 不能出现在
     // 模板成员函数的 constexpr 上下文中, clang 22 起拒绝 static_assert(sizeof(T) <= Payload.size())).
     static constexpr size_t PayloadSize = 96;
-    static_assert(PayloadSize % alignof(std::max_align_t) == 0, "载荷区保持 max_align 对齐");
+    // 断言仅表达"PayloadSize 可被 max_align 整除"(便于按对齐块估算)。注意它
+    // 不表示载荷区实际地址 max_align 对齐: Payload 的偏移为 12B(Op 1 + _pad 7
+    // + Slot 4)。访问一律经 as<T>()/store<T>() 的 memcpy, 不依赖对齐, 因此
+    // 无实际问题 —— 原注释"载荷区保持 max_align 对齐"与事实不符, 已修正。
+    static_assert(PayloadSize % alignof(std::max_align_t) == 0, "载荷区字节数须为 max_align 的整数倍");
     std::array<std::byte, PayloadSize> Payload{};   // 按 Op 解释, 经 as<T>()/store<T>() 访问
 
     /**
