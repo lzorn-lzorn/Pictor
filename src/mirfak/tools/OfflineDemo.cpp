@@ -21,6 +21,7 @@
 //   --tonemap  启用曝光 + ACES 色调映射(#10)
 //   --ssao     启用 SSAO(#10; 参数 PostProcess.SsaoParams 默认)
 //   --taa      启用 TAA(#10; 抖动 + 历史重投影)
+//   --fog      启用高度雾 + 体积雾(#11; 指数高度衰减 + 太阳方向散射)
 
 #include <mirfak/Mirfak.hpp>
 
@@ -39,7 +40,8 @@ using namespace pictor::mirfak;
 
 bool RunDemo(std::string const& OutputPath, bool EnableShadow, bool EnableBloom,
              int ExtraPointLights, bool EnableMaterial, bool EnableTransparent,
-             bool EnableSpotRect, bool EnableTonemap, bool EnableSsao, bool EnableTaa)
+             bool EnableSpotRect, bool EnableTonemap, bool EnableSsao, bool EnableTaa,
+             bool EnableFog)
 {
     offline::OfflineSettings Settings;
     Settings.Width = 640;
@@ -166,6 +168,17 @@ bool RunDemo(std::string const& OutputPath, bool EnableShadow, bool EnableBloom,
     Scene.Camera.Position = { 0.0f, 2.2f, 4.5f };
     Scene.Camera.LookAt = { 0.0f, 0.8f, 0.0f };
     Scene.Sky.FallbackColor = { 0.10f, 0.15f, 0.25f };
+
+    // ②f #11 雾: 高度雾 + 体积雾(指数高度衰减 + 太阳方向散射)。
+    if (EnableFog) {
+        Scene.Fog.Enabled = true;
+        Scene.Fog.Color = { 0.62f, 0.70f, 0.82f };
+        Scene.Fog.Density = 0.012f;
+        Scene.Fog.HeightFalloff = 0.25f;
+        Scene.Fog.HeightStart = 0.0f;
+        Scene.Fog.HeightEnd = 30.0f;
+        std::printf("[offline] 已启用高度雾 + 体积雾(#11)\n");
+    }
 
     // ②c H9 材质接线验证: --material 给立方体挂红色 PBR 材质(模板 → 实例 →
     //    Binder 打包 UBO → 几何 pass 按材质分组 set2 绑定)。
@@ -333,6 +346,7 @@ int main(int Argc, char** Argv)
     bool EnableTonemap = false;
     bool EnableSsao = false;
     bool EnableTaa = false;
+    bool EnableFog = false;
     int ExtraPointLights = 0;
     // 修复: --lights 解析改用 std::from_chars + 钳制 [0,1024]; 缺参/垃圾输入/
     // 未知参数报错退出(此前 atoi 垃圾输入静默为 0, 未知参数被当输出路径)。
@@ -354,6 +368,8 @@ int main(int Argc, char** Argv)
             EnableSsao = true;
         } else if (Arg == "--taa") {
             EnableTaa = true;
+        } else if (Arg == "--fog") {
+            EnableFog = true;
         } else if (Arg == "--lights") {
             if (I + 1 >= Argc) {
                 std::fprintf(stderr, "[offline] --lights 缺少数值参数\n");
@@ -376,11 +392,11 @@ int main(int Argc, char** Argv)
             OutputPath = Argv[I];
         }
     }
-    std::fprintf(stderr, "[offline] 参数: shadow=%d bloom=%d pointLights=%d material=%d transparent=%d spotrect=%d tonemap=%d ssao=%d taa=%d\n",
+    std::fprintf(stderr, "[offline] 参数: shadow=%d bloom=%d pointLights=%d material=%d transparent=%d spotrect=%d tonemap=%d ssao=%d taa=%d fog=%d\n",
                  EnableShadow ? 1 : 0, EnableBloom ? 1 : 0, ExtraPointLights,
                  EnableMaterial ? 1 : 0, EnableTransparent ? 1 : 0, EnableSpotRect ? 1 : 0,
-                 EnableTonemap ? 1 : 0, EnableSsao ? 1 : 0, EnableTaa ? 1 : 0);
+                 EnableTonemap ? 1 : 0, EnableSsao ? 1 : 0, EnableTaa ? 1 : 0, EnableFog ? 1 : 0);
     return RunDemo(OutputPath, EnableShadow, EnableBloom, ExtraPointLights,
                    EnableMaterial, EnableTransparent, EnableSpotRect,
-                   EnableTonemap, EnableSsao, EnableTaa) ? 0 : 1;
+                   EnableTonemap, EnableSsao, EnableTaa, EnableFog) ? 0 : 1;
 }

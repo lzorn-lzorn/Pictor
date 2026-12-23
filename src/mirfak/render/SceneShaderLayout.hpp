@@ -25,7 +25,7 @@
 
 namespace pictor::mirfak::render {
 
-/** @brief 帧级常量(set0/binding0): 352 字节(#10 起含 TAA 段)。 */
+/** @brief 帧级常量(set0/binding0): 384 字节(#11 起含雾段)。 */
 struct ScenePerFrameUniforms
 {
     std::array<float, 16> ViewProj{};     // 列主序(已含 TAA 抖动偏移)
@@ -41,8 +41,11 @@ struct ScenePerFrameUniforms
     std::array<float, 16> PrevViewProj{};
     std::array<float, 4>  JitterParams{};
     std::array<float, 4>  PadTail{};      // 对齐补齐(352B)
+    // ---- #11 雾: FogParams[0] = {color.rgb, density}; [1] = {heightFalloff,
+    //      heightStart, heightEnd, enabled} ----
+    std::array<std::array<float, 4>, 2> FogParams{};
 };
-static_assert(sizeof(ScenePerFrameUniforms) == 352);
+static_assert(sizeof(ScenePerFrameUniforms) == 384);
 
 /** @brief 最大灯光数(灯光数组 UBO 容量; 点光/聚光由 B2 前向+聚类消费)。 */
 inline constexpr uint32_t MaxSceneLights = 64;

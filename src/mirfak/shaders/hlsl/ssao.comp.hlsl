@@ -18,6 +18,7 @@ struct SceneFrame
     float4x4 PrevViewProj;
     float4   JitterParams;
     float4   PadTail;
+    float4   FogParams[2];  // #11 雾: [0]={color,density}, [1]={heightFalloff,start,end,enabled}
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<SceneFrame> Frame : register(b0);

@@ -19,6 +19,7 @@ struct SceneFrame
     float4x4 PrevViewProj;   // #10 TAA: 上一帧抖动后 VP
     float4   JitterParams;   // xy = 本帧 NDC 抖动, zw = 上帧
     float4   PadTail;
+    float4   FogParams[2];  // #11 雾: [0]={color,density}, [1]={heightFalloff,start,end,enabled}
 };
 
 struct SceneLightEntry

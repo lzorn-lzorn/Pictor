@@ -409,7 +409,8 @@ struct SceneRenderGraph::Impl
 
     // ---- Bloom 绑定组缓存(执行期视图每帧新建 → build 每帧清零, 无跨帧增长;
     //      键 = 两个视图指针; 绑定组持视图引用, 指针不可能被回收复用) ----
-    std::vector<std::pair<std::tuple<uintptr_t, uintptr_t, uintptr_t>, std::shared_ptr<rhi::RBindGroup>>> BloomBindGroups;
+    std::vector<std::pair<std::tuple<uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t>,
+                          std::shared_ptr<rhi::RBindGroup>>> BloomBindGroups;
 
     // ---- set1 绑定组跨帧缓存(2026-12-22 实机 1fps 修复收尾): RDG 瞬态缓冲
     //      现已跨帧复用(见 rdg/RDG.cpp 材质化缓存), 键(缓冲指针元组)跨帧稳定,
@@ -940,6 +941,21 @@ struct SceneRenderGraph::Impl
         BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
             2,
             rhi::EDescriptorType::CombinedImageSampler,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
+            {},
+        });
+        // #11: binding3 = 深度 CIS(雾), binding4 = 帧 UBO(雾参数)。
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            3,
+            rhi::EDescriptorType::CombinedImageSampler,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
+            {},
+        });
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            4,
+            rhi::EDescriptorType::UniformBuffer,
             1,
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
             {},
@@ -2715,16 +2731,22 @@ struct SceneRenderGraph::Impl
 
     std::shared_ptr<rhi::RBindGroup> ensureBloomBindGroup(std::shared_ptr<rhi::RImageView> const& V0,
                                                           std::shared_ptr<rhi::RImageView> const& V1,
-                                                          std::shared_ptr<rhi::RImageView> const& Ao)
+                                                          std::shared_ptr<rhi::RImageView> const& Ao,
+                                                          std::shared_ptr<rhi::RImageView> const& DepthV,
+                                                          std::shared_ptr<rhi::RBuffer> const& FrameBuf)
     {
-        if (!ensureBloomLayout() || !V0 || !Ao || !ensureBloomLinearSampler()) {
+        if (!ensureBloomLayout() || !V0 || !Ao || !DepthV || !FrameBuf || !ensureBloomLinearSampler()
+            || !ensureDepthSampler()) {
             return nullptr;
         }
         uintptr_t const K0 = reinterpret_cast<uintptr_t>(V0.get());
         uintptr_t const K1 = V1 ? reinterpret_cast<uintptr_t>(V1.get()) : K0;
         uintptr_t const KA = reinterpret_cast<uintptr_t>(Ao.get());
+        uintptr_t const KD = reinterpret_cast<uintptr_t>(DepthV.get());
+        uintptr_t const KF = reinterpret_cast<uintptr_t>(FrameBuf.get());
         for (auto const& [Key, Group] : BloomBindGroups) {
-            if (std::get<0>(Key) == K0 && std::get<1>(Key) == K1 && std::get<2>(Key) == KA) {
+            if (std::get<0>(Key) == K0 && std::get<1>(Key) == K1 && std::get<2>(Key) == KA
+                && std::get<3>(Key) == KD && std::get<4>(Key) == KF) {
                 return Group;
             }
         }
@@ -2737,13 +2759,17 @@ struct SceneRenderGraph::Impl
             1, 0, rhi::CombinedImageSamplerBinding{Second, BloomLinearSampler}});
         Desc.Entries.push_back(rhi::BindGroupEntry{
             2, 0, rhi::CombinedImageSamplerBinding{Ao, BloomLinearSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            3, 0, rhi::CombinedImageSamplerBinding{DepthV, DepthSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            4, 0, rhi::BufferBinding{FrameBuf, 0, FrameUboBytes}});
         Desc.DebugName = "bloom_bindgroup";
         auto Group = Backend->device().createBindGroup(Desc);
         if (!Group) {
             LOG_ERROR(LogSceneGraph, "Bloom bind group 创建失败");
             return nullptr;
         }
-        BloomBindGroups.emplace_back(std::make_tuple(K0, K1, KA), Group);
+        BloomBindGroups.emplace_back(std::make_tuple(K0, K1, KA, KD, KF), Group);
         return Group;
     }
 
@@ -2751,7 +2777,7 @@ struct SceneRenderGraph::Impl
     // 帧 UBO 内容
     // ========================================================================
 
-    void writePerFrameUniforms(FrameView const& View, uint8_t* Dst)
+    void writePerFrameUniforms(FrameView const& View, scene::RenderScene const& Scene, uint8_t* Dst)
     {
         ScenePerFrameUniforms U{};
         float const Aspect = View.Height > 0
@@ -2813,6 +2839,12 @@ struct SceneRenderGraph::Impl
         storeMat4ColumnMajor(ViewProj, PrevViewProj);
         PrevJitterX = Jx;
         PrevJitterY = Jy;
+
+        // ---- #11 雾(高度雾 + 体积雾; 场景 FogComponent → 帧 UBO) ----
+        U.FogParams[0] = {Scene.fog().Color.r(), Scene.fog().Color.g(),
+                          Scene.fog().Color.b(), Scene.fog().Density};
+        U.FogParams[1] = {Scene.fog().HeightFalloff, Scene.fog().HeightStart,
+                          Scene.fog().HeightEnd, Scene.fog().Enabled ? 1.0f : 0.0f};
 
         std::memcpy(Dst, &U, sizeof(U));
     }
@@ -3866,7 +3898,10 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RImageView> const SceneView = B.TaaOutputUsed
                                                                ? TaaOutputView
                                                                : Ctx.view(B.SceneColor);
-        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(SceneView, nullptr, SceneView);
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RImageView> const DepthView = Ctx.view(B.Depth);
+        std::shared_ptr<rhi::RBindGroup> const BindGroup =
+            ensureBloomBindGroup(SceneView, nullptr, SceneView, DepthView, Ubo.FrameBuffer);
         if (!Pipeline || !BindGroup) {
             return;
         }
@@ -3894,7 +3929,10 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RPipeline> const Pipeline = ensureBloomBlurPipeline();
         // H: 读 BloomA 写 BloomB; V: 读 BloomB 写 BloomA。
         std::shared_ptr<rhi::RImageView> const Src = Horizontal ? Ctx.view(B.BloomA) : Ctx.view(B.BloomB);
-        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(Src, nullptr, Src);
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RImageView> const DepthView = Ctx.view(B.Depth);
+        std::shared_ptr<rhi::RBindGroup> const BindGroup =
+            ensureBloomBindGroup(Src, nullptr, Src, DepthView, Ubo.FrameBuffer);
         if (!Pipeline || !BindGroup) {
             return;
         }
@@ -3933,7 +3971,10 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RImageView> const AoView = (B.SsaoEnabled && SsaoBlurView)
                                                            ? SsaoBlurView
                                                            : SceneView;
-        std::shared_ptr<rhi::RBindGroup> const BindGroup = ensureBloomBindGroup(SceneView, BloomView, AoView);
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        std::shared_ptr<rhi::RImageView> const DepthView = Ctx.view(B.Depth);
+        std::shared_ptr<rhi::RBindGroup> const BindGroup =
+            ensureBloomBindGroup(SceneView, BloomView, AoView, DepthView, Ubo.FrameBuffer);
         if (!Pipeline || !BindGroup) {
             return;
         }
@@ -4257,7 +4298,7 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     //      灯光/CSM 矩阵必须在执行前就位; 每帧槽位映射指针直接 CPU 写入。 ----
     auto& Ubo = Impl->ensureFrameUbo(View.FrameSlot);
     if (Ubo.FrameMapped) {
-        Impl->writePerFrameUniforms(View, Ubo.FrameMapped);
+        Impl->writePerFrameUniforms(View, Scene, Ubo.FrameMapped);
     }
     if (Ubo.LightsMapped) {
         Impl->writeLightsUniforms(Scene, Ubo.LightsMapped);
