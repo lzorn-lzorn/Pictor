@@ -171,6 +171,8 @@ struct SceneRenderGraph::Impl
         bool          TaaOutputUsed{false};          // HdrOutput = TAA 设备纹理(否则 SceneColor)
         std::shared_ptr<rhi::RImageView> TaaReadHistory;   // 本帧历史读取视图
         std::shared_ptr<rhi::RImageView> TaaWriteHistory;  // 本帧历史写入视图
+        rdg::ResourceId ProbeCaptureRT{rdg::InvalidId};    // #13 探头捕获 RT
+        rdg::ResourceId ProbeCaptureDepth{rdg::InvalidId}; // #13 探头捕获深度
         rdg::ResourceId          SceneColor{rdg::InvalidId};
         rdg::ResourceId          Depth{rdg::InvalidId};
         rdg::ResourceId          ShadowMap{rdg::InvalidId};
@@ -229,6 +231,11 @@ struct SceneRenderGraph::Impl
         uint8_t* LightsMapped{nullptr};
         std::shared_ptr<rhi::RBuffer> CsmBuffer;        // 288B(#7 CSM UBO)
         uint8_t* CsmMapped{nullptr};
+        std::shared_ptr<rhi::RBuffer> ProbeBuffer;       // 144B(#13 探头 UBO)
+        uint8_t* ProbeMapped{nullptr};
+        std::shared_ptr<rhi::RBuffer> CaptureBuffer;     // 帧 UBO 尺寸(#13 捕获面相机)
+        uint8_t* CaptureMapped{nullptr};
+        std::shared_ptr<rhi::RBindGroup> CaptureBindGroup;   // 捕获面 set0(b0 = 捕获 UBO)
         std::shared_ptr<rhi::RBindGroup> BindGroup;
         uintptr_t BindGroupShadowViewKey{~0ull};        // 缓存键 = ShadowView.get()
         std::shared_ptr<rhi::RBindGroup> ShadowBindGroup;   // 阴影 pass 专用(binding3 CSM UBO)
@@ -386,6 +393,11 @@ struct SceneRenderGraph::Impl
     std::shared_ptr<rhi::RImageView>       SsrView;
     uint32_t SsrWidth{0};
     uint32_t SsrHeight{0};
+    // #13 反射探头: 探头数组纹理(6×N 层 2D 数组, RGBA16F)+ 捕获 RT 尺寸。
+    std::shared_ptr<rhi::RImage>           ProbeArrayImage;
+    std::shared_ptr<rhi::RImageView>       ProbeArrayView;
+    uint32_t ProbeLayerCount{0};
+    uint32_t ProbeCaptureSize{128};
     std::array<std::shared_ptr<rhi::RImage>, 2>     TaaHistoryImages;
     std::array<std::shared_ptr<rhi::RImageView>, 2> TaaHistoryViews;
     std::array<bool, 2>                            TaaHistoryValid{false, false};
@@ -654,6 +666,21 @@ struct SceneRenderGraph::Impl
         });
         BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
             SceneBrdfLutBinding,
+            rhi::EDescriptorType::CombinedImageSampler,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
+            {},
+        });
+        // #13 反射探头: 探头数据 UBO + 探头数组 CIS。
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            SceneProbeUboBinding,
+            rhi::EDescriptorType::UniformBuffer,
+            1,
+            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex) | rhi::EShaderStage_t::Pixel,
+            {},
+        });
+        BglDesc.Entries.push_back(rhi::BindGroupLayoutEntry{
+            SceneProbeArrayBinding,
             rhi::EDescriptorType::CombinedImageSampler,
             1,
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Pixel),
@@ -1411,7 +1438,7 @@ struct SceneRenderGraph::Impl
             FrameUboRing.resize(Slot + 1);
         }
         FrameUboSlot& S = FrameUboRing[Slot];
-        if (S.FrameBuffer && S.LightsBuffer && S.CsmBuffer) {
+        if (S.FrameBuffer && S.LightsBuffer && S.CsmBuffer && S.ProbeBuffer && S.CaptureBuffer) {
             return S;
         }
         rhi::RDevice& Device = Backend->device();
@@ -1456,6 +1483,36 @@ struct SceneRenderGraph::Impl
                 S.CsmMapped = static_cast<uint8_t*>(S.CsmBuffer->map(0, sizeof(SceneCsmUniforms)));
             } else {
                 LOG_ERROR(LogSceneGraph, "CSM UBO(288B)创建失败(槽位 {})", Slot);
+            }
+        }
+        if (!S.ProbeBuffer) {
+            // #13 探头 UBO(144B, 每槽位)。
+            rhi::BufferDescriptor Desc;
+            Desc.Size = sizeof(SceneProbesUniforms);
+            Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Uniform);
+            Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName = "scene_probe_ubo";
+            S.ProbeBuffer = Device.createBuffer(Desc);
+            if (S.ProbeBuffer) {
+                S.ProbeMapped = static_cast<uint8_t*>(S.ProbeBuffer->map(0, sizeof(SceneProbesUniforms)));
+            } else {
+                LOG_ERROR(LogSceneGraph, "探头 UBO(144B)创建失败(槽位 {})", Slot);
+            }
+        }
+        if (!S.CaptureBuffer) {
+            // #13 捕获面 UBO(帧 UBO 尺寸, 每槽位; 捕获 pass 录制期写入)。
+            rhi::BufferDescriptor Desc;
+            Desc.Size = FrameUboBytes;
+            Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Uniform);
+            Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName = "scene_capture_ubo";
+            S.CaptureBuffer = Device.createBuffer(Desc);
+            if (S.CaptureBuffer) {
+                S.CaptureMapped = static_cast<uint8_t*>(S.CaptureBuffer->map(0, FrameUboBytes));
+            } else {
+                LOG_ERROR(LogSceneGraph, "捕获 UBO 创建失败(槽位 {})", Slot);
             }
         }
         return S;
@@ -1553,7 +1610,8 @@ struct SceneRenderGraph::Impl
     /** @brief 场景 set0 绑定组(键 = ShadowView.get(); 键变化才重建)。 */
     std::shared_ptr<rhi::RBindGroup> ensureFrameBindGroup(FrameUboSlot& S, rdg::PassContext& Ctx)
     {
-        if (!ensureSharedLayout() || !S.FrameBuffer || !S.LightsBuffer || !S.CsmBuffer) {
+        if (!ensureSharedLayout() || !S.FrameBuffer || !S.LightsBuffer || !S.CsmBuffer
+            || !S.ProbeBuffer) {
             return nullptr;
         }
         BuildContext const& B = Build;
@@ -1598,6 +1656,14 @@ struct SceneRenderGraph::Impl
             SceneEnvBinding, 0, rhi::CombinedImageSamplerBinding{EnvView, IblSampler}});
         Desc.Entries.push_back(rhi::BindGroupEntry{
             SceneBrdfLutBinding, 0, rhi::CombinedImageSamplerBinding{LutView, IblSampler}});
+        // #13 反射探头: 数据 UBO + 探头数组(无探头时绑环境数组兜底, Count=0
+        // 片元走程序化环境路径, 描述符仅需有效)。
+        std::shared_ptr<rhi::RImageView> const ProbeView = ProbeArrayView ? ProbeArrayView : EnvView;
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            SceneProbeUboBinding, 0,
+            rhi::BufferBinding{S.ProbeBuffer, 0, sizeof(SceneProbesUniforms)}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{
+            SceneProbeArrayBinding, 0, rhi::CombinedImageSamplerBinding{ProbeView, IblSampler}});
         Desc.DebugName = "scene_frame_bindgroup";
         S.BindGroup = Backend->device().createBindGroup(Desc);
         if (!S.BindGroup) {
@@ -3043,6 +3109,73 @@ struct SceneRenderGraph::Impl
         std::memcpy(Dst, &U, sizeof(U));
     }
 
+    /** @brief #13 探头 UBO 写入(构建期; 探头盒/数组层基址来自场景)。 */
+    void writeProbesUniforms(scene::RenderScene const& Scene, uint8_t* Dst)
+    {
+        SceneProbesUniforms U{};
+        uint32_t Count = 0;
+        for (scene::ReflectionProbeComponent const& P : Scene.probes()) {
+            if (Count >= MaxSceneProbes) {
+                break;
+            }
+            U.Probes[Count].Pos = {P.Position.x(), P.Position.y(), P.Position.z(), 0.0f};
+            U.Probes[Count].HalfExtentLayer = {P.HalfExtent[0], P.HalfExtent[1], P.HalfExtent[2],
+                                               static_cast<float>(Count * 6)};
+            ++Count;
+        }
+        U.Count = Count;
+        std::memcpy(Dst, &U, sizeof(U));
+    }
+
+    /** @brief #13 探头数组纹理(6×N 层 2D 数组; 探头数变化时重建)。 */
+    bool ensureProbeArrayResources(scene::RenderScene const& Scene)
+    {
+        uint32_t const Layers = static_cast<uint32_t>(std::min<size_t>(Scene.probes().size(), MaxSceneProbes)) * 6;
+        if (ProbeArrayView && ProbeLayerCount == Layers && Layers > 0) {
+            return true;
+        }
+        if (Layers == 0) {
+            ProbeArrayImage.reset();
+            ProbeArrayView.reset();
+            ProbeLayerCount = 0;
+            return false;
+        }
+        rhi::RDevice& Device = Backend->device();
+        ProbeArrayImage.reset();
+        ProbeArrayView.reset();
+        ProbeCaptureSize = std::max(Scene.probes().front().Resolution, 16u);
+        rhi::ImageDescriptor Desc;
+        Desc.Format = rhi::EFormat::RGBA16_Float;
+        Desc.Dimension = rhi::EImageDimension::Texture2DArray;
+        Desc.Width = ProbeCaptureSize;
+        Desc.Height = ProbeCaptureSize;
+        Desc.Depth = 1;
+        Desc.MipLevels = 1;
+        Desc.ArrayLayers = Layers;
+        Desc.Samples = rhi::ESampleCount::Count1;
+        Desc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Sampled)
+            | rhi::EImageUsage_t::TransferDst;
+        Desc.SharingMode = rhi::ESharingMode::Exclusive;
+        Desc.Tiling = rhi::EImageTiling::Optimal;
+        Desc.MemoryUsage = rhi::EMemoryUsage::GPUOnly;
+        Desc.DebugName = "probe_array";
+        ProbeArrayImage = Device.createImage(Desc);
+        ProbeArrayView = ProbeArrayImage
+                             ? Device.createImageView(rhi::ImageViewDescriptor{
+                                   ProbeArrayImage, rhi::EFormat::RGBA16_Float,
+                                   rhi::EImageDimension::Texture2DArray, rhi::EImageAspect::Color,
+                                   0, 1, 0, Layers})
+                             : nullptr;
+        if (!ProbeArrayImage || !ProbeArrayView) {
+            LOG_ERROR(LogSceneGraph, "探头数组纹理创建失败");
+            ProbeArrayImage.reset();
+            ProbeArrayView.reset();
+            return false;
+        }
+        ProbeLayerCount = Layers;
+        return true;
+    }
+
     // ========================================================================
     // 阴影光 VP(#7 CSM): 级联子视锥 8 角点 → 光空间 AABB → 正交包围(±5m)
     // ========================================================================
@@ -4013,6 +4146,183 @@ struct SceneRenderGraph::Impl
         TaaHistoryValid[TaaHistoryParity ^ 1] = true;
     }
 
+    // ========================================================================
+    // #13 反射探头捕获(每探头 6 面: 预 pass + 几何 + blit 到探头数组层)
+    // ========================================================================
+
+    static constexpr std::array<infra::Vec3f, 6> CaptureFaceDirs{{
+        {1.0f, 0.0f, 0.0f}, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f},
+        {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, -1.0f},
+    }};
+    static constexpr std::array<infra::Vec3f, 6> CaptureFaceUps{{
+        {0.0f, -1.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f},
+        {0.0f, 0.0f, -1.0f}, {0.0f, -1.0f, 0.0f}, {0.0f, -1.0f, 0.0f},
+    }};
+
+    /** @brief 捕获面 UBO 写入(面相机 VP; 录制期 CPU 直写持久映射)。 */
+    void writeCaptureUbo(FrameUboSlot& S, uint32_t ProbeIdx, uint32_t Face)
+    {
+        scene::ReflectionProbeComponent const& P = Build.Scene->probes()[ProbeIdx];
+        scene::CameraComponent Cam;
+        Cam.Position = P.Position;
+        Cam.LookAt = P.Position + CaptureFaceDirs[Face];
+        Cam.FovYRadians = 1.5707963f;   // 90°
+        Cam.Near = 0.05f;
+        Cam.Far = 100.0f;
+        infra::Mat4f const View = infra::Mat4f::lookAt(P.Position, Cam.LookAt, CaptureFaceUps[Face]);
+        infra::Mat4f const Proj = Cam.proj(1.0f);
+        infra::Mat4f const VP = Proj * View;
+
+        ScenePerFrameUniforms U{};
+        storeMat4ColumnMajor(VP, U.ViewProj);
+        storeMat4ColumnMajor(VP.inverse(), U.InvViewProj);
+        U.CameraPos = {P.Position.x(), P.Position.y(), P.Position.z(), 1.0f};
+        U.ViewParams = {0.05f, 100.0f, static_cast<float>(ProbeCaptureSize),
+                        static_cast<float>(ProbeCaptureSize)};
+        U.FrameParams = {static_cast<float>(Build.View.FrameIndex), 0.0f, 0.0f,
+                         static_cast<float>(Build.ShadowMapSize)};
+        U.Ambient = {0.15f, 0.15f, 0.18f, 0.0f};
+        std::memcpy(S.CaptureMapped, &U, sizeof(U));
+    }
+
+    /** @brief 捕获面 set0 绑定组(b0 = 捕获 UBO; 其余与主帧组一致; 每槽位缓存)。 */
+    std::shared_ptr<rhi::RBindGroup> ensureCaptureBindGroup(FrameUboSlot& S)
+    {
+        if (S.CaptureBindGroup) {
+            return S.CaptureBindGroup;
+        }
+        if (!ensureSharedLayout() || !S.CaptureBuffer || !S.LightsBuffer || !S.CsmBuffer
+            || !S.ProbeBuffer || !ensureIblSampler() || !ensureShadowWhite()
+            || !ensureDepthSampler()) {
+            return nullptr;
+        }
+        std::shared_ptr<rhi::RImageView> const EnvView = EnvSampleView ? EnvSampleView : DefaultEnvCubeView;
+        std::shared_ptr<rhi::RImageView> const LutView = BrdfLutView ? BrdfLutView : DefaultLutView;
+        std::shared_ptr<rhi::RImageView> const ProbeView = ProbeArrayView ? ProbeArrayView : EnvView;
+        if (!EnvView || !LutView || !ProbeView) {
+            return nullptr;
+        }
+        rhi::BindGroupDescriptor Desc;
+        Desc.Layout = Set0Layout;
+        Desc.Entries.push_back(rhi::BindGroupEntry{0, 0, rhi::BufferBinding{S.CaptureBuffer, 0, FrameUboBytes}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{1, 0, rhi::BufferBinding{S.LightsBuffer, 0, LightsUboBytes}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{2, 0, rhi::CombinedImageSamplerBinding{ShadowWhiteView, ShadowCompareSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{SceneCsmUboBinding, 0, rhi::BufferBinding{S.CsmBuffer, 0, sizeof(SceneCsmUniforms)}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{SceneEnvBinding, 0, rhi::CombinedImageSamplerBinding{EnvView, IblSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{SceneBrdfLutBinding, 0, rhi::CombinedImageSamplerBinding{LutView, IblSampler}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{SceneProbeUboBinding, 0, rhi::BufferBinding{S.ProbeBuffer, 0, sizeof(SceneProbesUniforms)}});
+        Desc.Entries.push_back(rhi::BindGroupEntry{SceneProbeArrayBinding, 0, rhi::CombinedImageSamplerBinding{ProbeView, IblSampler}});
+        Desc.DebugName = "probe_capture_bindgroup";
+        S.CaptureBindGroup = Backend->device().createBindGroup(Desc);
+        if (!S.CaptureBindGroup) {
+            LOG_ERROR(LogSceneGraph, "捕获面 bind group 创建失败");
+        }
+        return S.CaptureBindGroup;
+    }
+
+    /** @brief 捕获绘制(共用; 不剔除, 全量不透明实例 CPU 直绘)。 */
+    void recordCaptureDraws(rhi::RCommandList& CommandList)
+    {
+        BuildContext const& B = Build;
+        std::shared_ptr<rhi::RBuffer> const SharedVb = Backend->meshes().sharedVertexBuffer();
+        std::shared_ptr<rhi::RBuffer> const SharedIb = Backend->meshes().sharedIndexBuffer();
+        if (!SharedVb) {
+            return;
+        }
+        std::array<rhi::VertexBufferBinding, 1> const VertexBuffers{
+            rhi::VertexBufferBinding{SharedVb, 0}};
+        CommandList.bindVertexBuffers(0, VertexBuffers);
+        for (BuildContext::CpuInstance const& Inst : B.Instances) {
+            if (Inst.Transparent) {
+                continue;
+            }
+            if (Inst.Indexed) {
+                if (!SharedIb) {
+                    continue;
+                }
+                CommandList.bindIndexBuffer(SharedIb, 0, rhi::EIndexFormat::UInt32);
+                CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
+                                        static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
+            } else {
+                CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
+            }
+        }
+    }
+
+    void recordProbeCapturePrepass(rdg::PassContext& Ctx, uint32_t ProbeIdx, uint32_t Face)
+    {
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureDepthPrepassPipeline();
+        FrameUboSlot& Ubo = ensureFrameUbo(Build.View.FrameSlot);
+        std::shared_ptr<rhi::RBindGroup> const Set0 = ensureCaptureBindGroup(Ubo);
+        std::shared_ptr<rhi::RBindGroup> const Set1 = ensureGeometrySet1Group(Ctx);
+        if (!Pipeline || !Set0 || !Set1 || !Ubo.CaptureMapped) {
+            return;
+        }
+        writeCaptureUbo(Ubo, ProbeIdx, Face);
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 2> const Groups{Set0, Set1};
+        CommandList.bindBindGroups(GeometryPipelineLayout, 0, Groups);
+        recordCaptureDraws(CommandList);
+    }
+    void recordProbeCaptureGeometry(rdg::PassContext& Ctx, uint32_t ProbeIdx, uint32_t Face)
+    {
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureScenePipeline();
+        FrameUboSlot& Ubo = ensureFrameUbo(Build.View.FrameSlot);
+        std::shared_ptr<rhi::RBindGroup> const Set0 = ensureCaptureBindGroup(Ubo);
+        std::shared_ptr<rhi::RBindGroup> const Set1 = ensureGeometrySet1Group(Ctx);
+        if (!Pipeline || !Set0 || !Set1 || !Ubo.CaptureMapped) {
+            return;
+        }
+        writeCaptureUbo(Ubo, ProbeIdx, Face);
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 2> const Groups{Set0, Set1};
+        CommandList.bindBindGroups(GeometryPipelineLayout, 0, Groups);
+        // 默认材质组(set2; 着色器静态使用 Material UBO)。
+        if (MaterialSet2Layout) {
+            std::shared_ptr<rhi::RBindGroup> DefaultGroup = ensureDefaultMaterialGroup();
+            if (DefaultGroup) {
+                std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Set2{DefaultGroup};
+                CommandList.bindBindGroups(GeometryPipelineLayout, 2, Set2);
+            }
+        }
+        recordCaptureDraws(CommandList);
+    }
+
+    void recordProbeCaptureCopy(rdg::PassContext& Ctx, uint32_t ProbeIdx, uint32_t Face)
+    {
+        std::shared_ptr<rhi::RImage> const Src = Ctx.image(Build.ProbeCaptureRT);
+        if (!Src || !ProbeArrayImage) {
+            return;
+        }
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        // 探头数组层: ShaderReadOnly → TransferDst(blit 目标; 首帧 Undefined)。
+        rhi::ImageBarrier ToDst{ProbeArrayImage, rhi::EResourceState::ShaderReadOnly,
+                                rhi::EResourceState::CopyDst,
+                                {rhi::EImageAspect::Color, 0, 1, 0, ProbeLayerCount},
+                                std::nullopt, std::nullopt};
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToDst, 1));
+        uint32_t const Layer = ProbeIdx * 6 + Face;
+        rhi::ImageBlitRegion Region;
+        Region.Source = {rhi::EImageAspect::Color, 0, 1, 0, 1};
+        Region.Destination = {rhi::EImageAspect::Color, 0, 1, Layer, 1};
+        uint32_t const S = ProbeCaptureSize;
+        Region.SourceOffsets = {rhi::ImageOffset3D{0, 0, 0},
+                                rhi::ImageOffset3D{static_cast<int32_t>(S), static_cast<int32_t>(S), 1}};
+        Region.DestinationOffsets = {rhi::ImageOffset3D{0, 0, 0},
+                                     rhi::ImageOffset3D{static_cast<int32_t>(S), static_cast<int32_t>(S), 1}};
+        // 捕获 RT → 探头数组层(blit 源为 RDG 瞬态, 状态已由 RDG 转 CopySrc)。
+        CommandList.blitImage(Src, ProbeArrayImage,
+                              std::span<rhi::ImageBlitRegion const>(&Region, 1),
+                              rhi::EFilterMode::Linear);
+        rhi::ImageBarrier ToRead{ProbeArrayImage, rhi::EResourceState::CopyDst,
+                                 rhi::EResourceState::ShaderReadOnly,
+                                 {rhi::EImageAspect::Color, 0, 1, 0, ProbeLayerCount},
+                                 std::nullopt, std::nullopt};
+        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+    }
+
     void recordDebugLines(rdg::PassContext& Ctx)
     {
         BuildContext const& B = Build;
@@ -4266,6 +4576,7 @@ struct SceneRenderGraph::Impl
             Slot.ShadowBindGroup.reset();
             Slot.CullSet0Group.reset();
             Slot.ClusterSet0Group.reset();
+            Slot.CaptureBindGroup.reset();   // #13 捕获面组引用旧布局
         }
     }
 };
@@ -4323,6 +4634,8 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     B.TaaOutputUsed = false;
     B.TaaReadHistory = nullptr;
     B.TaaWriteHistory = nullptr;
+    B.ProbeCaptureRT = rdg::ResourceId{rdg::InvalidId};
+    B.ProbeCaptureDepth = rdg::ResourceId{rdg::InvalidId};
     B.ShadowMapSize = std::max(1u, Impl->Settings.ShadowMapSize);
     B.SceneColor = rdg::ResourceId{rdg::InvalidId};
     B.Depth = rdg::ResourceId{rdg::InvalidId};
@@ -4686,6 +4999,69 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     }
     B.TaaOutputUsed = B.TaaEnabled && Impl->TaaOutputView != nullptr;
 
+    // #13 探头 UBO 写入(帧 UBO 写入段之后、pass 声明之前)。
+    if (Ubo.ProbeMapped) {
+        Impl->writeProbesUniforms(Scene, Ubo.ProbeMapped);
+    }
+
+    // ---- #13 反射探头捕获子图(每探头 6 面; 声明在主 pass 注册表之前 → 拓扑
+    //      序在前, 主帧几何采样探头数组时内容已就绪) ----
+    if (!Scene.probes().empty() && Impl->ensureProbeArrayResources(Scene)) {
+        rdg::TextureDesc CapDesc;
+        CapDesc.Format = rhi::EFormat::RGBA16_Float;
+        CapDesc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::Target)
+            | rhi::EImageUsage_t::TransferSrc;
+        CapDesc.Width = Impl->ProbeCaptureSize;
+        CapDesc.Height = Impl->ProbeCaptureSize;
+        CapDesc.Transient = true;
+        CapDesc.Name = "probe_capture_rt";
+        B.ProbeCaptureRT = Graph.createTexture(CapDesc);
+
+        rdg::TextureDesc CapDepthDesc;
+        CapDepthDesc.Format = rhi::EFormat::D32_Float;
+        CapDepthDesc.Usage = infra::Flags<rhi::EImageUsage_t>(rhi::EImageUsage_t::DepthStencil);
+        CapDepthDesc.Width = Impl->ProbeCaptureSize;
+        CapDepthDesc.Height = Impl->ProbeCaptureSize;
+        CapDepthDesc.Transient = true;
+        CapDepthDesc.Name = "probe_capture_depth";
+        B.ProbeCaptureDepth = Graph.createTexture(CapDepthDesc);
+
+        uint32_t const ProbeCount =
+            static_cast<uint32_t>(std::min<size_t>(Scene.probes().size(), MaxSceneProbes));
+        for (uint32_t P = 0; P < ProbeCount; ++P) {
+            for (uint32_t F = 0; F < 6; ++F) {
+                rdg::DepthTargetDesc CapDepth;
+                CapDepth.Resource = B.ProbeCaptureDepth;
+                CapDepth.ReadOnly = false;
+                CapDepth.Load = rhi::ELoadOp::Clear;
+                CapDepth.Store = rhi::EStoreOp::Store;
+                CapDepth.Clear = rhi::ClearDepthStencilValue{1.0f, 0};
+                std::array<rdg::RenderTargetDesc, 0> const NoColors{};
+                [[maybe_unused]] rdg::PassId const PrepassId = Graph.addRenderPass(
+                    "probe_cap_prepass", NoColors, CapDepth,
+                    [this, P, F](rdg::PassContext& Ctx) { Impl->recordProbeCapturePrepass(Ctx, P, F); });
+
+                std::array<rdg::RenderTargetDesc, 1> const CapColors{
+                    rdg::RenderTargetDesc{B.ProbeCaptureRT, rhi::ELoadOp::Clear,
+                                          rhi::EStoreOp::Store,
+                                          rhi::ClearColorValue{0.02f, 0.02f, 0.03f, 1.0f}},
+                };
+                rdg::DepthTargetDesc CapDepthLoad;
+                CapDepthLoad.Resource = B.ProbeCaptureDepth;
+                CapDepthLoad.ReadOnly = false;
+                CapDepthLoad.Load = rhi::ELoadOp::Load;
+                CapDepthLoad.Store = rhi::EStoreOp::DontCare;
+                [[maybe_unused]] rdg::PassId const GeomId = Graph.addRenderPass(
+                    "probe_cap_geometry", CapColors, CapDepthLoad,
+                    [this, P, F](rdg::PassContext& Ctx) { Impl->recordProbeCaptureGeometry(Ctx, P, F); });
+
+                Graph.read(B.ProbeCaptureRT, rdg::ERdgState::CopySrc);
+                [[maybe_unused]] rdg::PassId const CopyId = Graph.addCopyPass(
+                    "probe_cap_copy", [this, P, F](rdg::PassContext& Ctx) { Impl->recordProbeCaptureCopy(Ctx, P, F); });
+            }
+        }
+    }
+
     // ---- UI 上传(在 build 内、执行器之外完成; 与录制同线程) ----
     // 多列表: prepare(span) 合并进同一 VB/IB; ReuseUIBuffers = 所有列表 !Changed。
     if (UISubmission != nullptr && !UISubmission->DrawLists.empty()) {
@@ -4770,6 +5146,10 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     Impl->SsrView.reset();
     Impl->SsrWidth = 0;
     Impl->SsrHeight = 0;
+    // #13 探头数组随设备失效清空(懒重建)。
+    Impl->ProbeArrayImage.reset();
+    Impl->ProbeArrayView.reset();
+    Impl->ProbeLayerCount = 0;
     Impl->FrameUboRing.clear();
     Impl->DebugVbRing.clear();
     Impl->InstanceSsbRing.clear();

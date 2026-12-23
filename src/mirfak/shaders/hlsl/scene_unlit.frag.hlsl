@@ -63,6 +63,23 @@ struct SceneCsm
 [[vk::binding(4, 0)]] SamplerState EnvSampler : register(s4);
 [[vk::binding(5, 0)]] Texture2D BrdfLut : register(t5);
 [[vk::binding(5, 0)]] SamplerState BrdfSampler : register(s5);
+// #13 反射探头: 数据 UBO(binding6)+ 探头数组(binding7, 每探头 6 层)。
+struct SceneProbeEntry
+{
+    float4 Pos;               // xyz = 盒中心
+    float4 HalfExtentLayer;   // xyz = 半边长, w = 数组层基址
+};
+struct SceneProbes
+{
+    uint   Count;
+    uint   Pad0;
+    uint   Pad1;
+    uint   Pad2;
+    SceneProbeEntry Probes[4];
+};
+[[vk::binding(6, 0)]] ConstantBuffer<SceneProbes> Probes : register(b6);
+[[vk::binding(7, 0)]] Texture2DArray ProbeArray : register(t7);
+[[vk::binding(7, 0)]] SamplerState ProbeSmp : register(s7);
 
 [[vk::binding(4, 1)]] StructuredBuffer<uint> ClusterOffsets : register(t4);
 [[vk::binding(5, 1)]] StructuredBuffer<uint> LightIndexList : register(t5);
@@ -133,6 +150,27 @@ float3 SampleEnvArray(float3 Dir, float Mip)
     float2 Uv;
     uint Face = DirToFaceUv(normalize(Dir), Uv);
     return EnvArray.SampleLevel(EnvSampler, float3(Uv, float(Face)), Mip).rgb;
+}
+
+// #13 视差校正: 射线与探头盒的首出口(沿 Dir 从 SurfacePos 出发)。
+float3 BoxProject(float3 Dir, float3 SurfacePos, float3 BoxPos, float3 Half)
+{
+    float3 FirstPlane = (BoxPos - Half - SurfacePos) / max(abs(Dir), 1e-5);
+    float3 SecondPlane = (BoxPos + Half - SurfacePos) / max(abs(Dir), 1e-5);
+    float3 Furthest = max(FirstPlane, SecondPlane);
+    float T = min(min(Furthest.x, Furthest.y), Furthest.z);
+    return SurfacePos + Dir * max(T, 0.0);
+}
+
+// 探头立方图采样(视差校正方向 → 面/UV → 数组层)。
+float3 SampleProbeArray(uint ProbeIdx, float3 Dir, float3 SurfacePos)
+{
+    SceneProbeEntry P = Probes.Probes[ProbeIdx];
+    float3 Corrected = normalize(BoxProject(Dir, SurfacePos, P.Pos.xyz, P.HalfExtentLayer.xyz)
+                                 - P.Pos.xyz);
+    float2 Uv;
+    uint Face = DirToFaceUv(Corrected, Uv);
+    return ProbeArray.SampleLevel(ProbeSmp, float3(Uv, P.HalfExtentLayer.w + float(Face)), 0).rgb;
 }
 
 // PCF 3×3 深度比较阴影因子(#7 CSM): 1.0 = 全亮, 0.0 = 全暗。
@@ -412,10 +450,20 @@ float4 main(PSInput Input) : SV_Target
     }
 
     // ---- #9 IBL(分裂和): 漫反射(粗糙 mip 卷积)+ 镜面(预滤波 mip × BRDF LUT) ----
-    // 环境强度与太阳强度在 env_cubemap 生成时已烘焙; Ambient 仅作兜底基底。
+    // #13 反射探头优先(视差校正); 无探头/盒外回落程序化环境。
     float3 Rdir = reflect(-V, N);
-    float3 Irradiance = SampleEnvArray(N, 3.0);
-    float3 Prefiltered = SampleEnvArray(Rdir, Roughness * 3.0);
+    float3 Irradiance;
+    float3 Prefiltered;
+    if (Probes.Count > 0u)
+    {
+        Irradiance = SampleProbeArray(0u, N, Input.WorldPos);
+        Prefiltered = SampleProbeArray(0u, Rdir, Input.WorldPos);
+    }
+    else
+    {
+        Irradiance = SampleEnvArray(N, 3.0);
+        Prefiltered = SampleEnvArray(Rdir, Roughness * 3.0);
+    }
     float2 Lut = BrdfLut.SampleLevel(BrdfSampler, float2(NoV, Roughness), 0).rg;
     float3 KdIbl = (1.0 - F0) * (1.0 - Metallic);
     float3 IblDiffuse = BaseColor * Irradiance * KdIbl * AoTerm;

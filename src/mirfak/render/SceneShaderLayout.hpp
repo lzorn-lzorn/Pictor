@@ -96,6 +96,10 @@ inline constexpr uint32_t MaxShadowCascades     = 4;
 // #9 IBL: set0/binding4 = 环境立方图 CIS, binding5 = BRDF LUT CIS。
 inline constexpr uint32_t SceneEnvBinding       = 4;
 inline constexpr uint32_t SceneBrdfLutBinding   = 5;
+// #13 反射探头: set0/binding6 = 探头数据 UBO, binding7 = 探头数组 CIS。
+inline constexpr uint32_t SceneProbeUboBinding  = 6;
+inline constexpr uint32_t SceneProbeArrayBinding = 7;
+inline constexpr uint32_t MaxSceneProbes        = 4;
 // 阴影管线 push constant: SceneObjectPush(80B) + uint32 cascadeIndex(offset 80)。
 inline constexpr uint32_t ShadowPushCascadeOffset = sizeof(SceneObjectPush);
 
@@ -194,5 +198,21 @@ struct SceneMaterialUniforms
     std::array<float, 4> Params{0.0f, 0.0f, 0.0f, 0.0f};         // x = 纹理开关位掩码
 };
 static_assert(sizeof(SceneMaterialUniforms) == 64);
+
+/** @brief 反射探头数组 UBO(set0/binding6): 4 + 4×32 = 144 字节。 */
+struct SceneProbeEntry
+{
+    std::array<float, 4> Pos{};               // xyz = 盒中心, w = 预留
+    std::array<float, 4> HalfExtentLayer{};   // xyz = 半边长, w = 数组层基址(probeIndex×6)
+};
+static_assert(sizeof(SceneProbeEntry) == 32);
+
+struct SceneProbesUniforms
+{
+    uint32_t Count{0};
+    uint32_t Pad0{0}, Pad1{0}, Pad2{0};
+    std::array<SceneProbeEntry, MaxSceneProbes> Probes{};
+};
+static_assert(sizeof(SceneProbesUniforms) == 144);
 
 } // namespace pictor::mirfak::render
