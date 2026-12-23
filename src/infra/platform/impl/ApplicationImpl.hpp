@@ -15,23 +15,31 @@
 #pragma once
 
 #include <infra/platform/GenericApplication.hpp>
+#include <infra/platform/IGenericWindow.hpp>
 #include <infra/platform/font/IFontManager.hpp>
 #include <infra/platform/impl/EventQueue.hpp>
 #include <infra/platform/impl/HandleTable.hpp>
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace infra::platform {
 
 /**
- * @brief 窗口管理器实现(前端): 句柄表 + 后端转发 + 生命周期事件.
+ * @brief 窗口管理器实现(前端): 窗口对象注册表 + 后端转发 + 生命周期事件.
+ *
+ * A 方案升级: 句柄表升级为窗口对象注册表 —— 每个窗口一个 GenericWindowImpl
+ * (实现 IGenericWindow), 承载状态机/层级/Z 序/关系/焦点/激活/Surface 封装/
+ * 跨线程命令队列/窗口间消息。Z 序三元组排序缓存与焦点缓存按事件维护(稳态
+ * O(1)/零分配)。
  */
 class WindowManagerImpl final : public IWindowManager {
 public:
     explicit WindowManagerImpl(ApplicationImpl &Owner) noexcept;
+    ~WindowManagerImpl() override;
 
     [[nodiscard]] WindowRef createWindow(WindowDescriptor const& Desc) noexcept override;
     bool destroyWindow(WindowRef Window) noexcept override;
@@ -59,6 +67,17 @@ public:
     [[nodiscard]] KeyboardInsets getKeyboardInsets(WindowRef Window) const noexcept override;
     [[nodiscard]] NativeWindowHandle getNativeHandle(WindowRef Window) const noexcept override;
 
+    // ---- 窗口对象与多窗口机制(A 方案) ----
+    [[nodiscard]] IGenericWindow* findWindow(WindowRef Window) noexcept override;
+    [[nodiscard]] std::span<IGenericWindow* const> orderedWindows() const noexcept override;
+    bool setLayer(WindowRef Window, EWindowLayer Layer) noexcept override;
+    bool setZOrder(WindowRef Window, int32_t ZOrder) noexcept override;
+    bool requestActivation(WindowRef Window, bool UserGesture) noexcept override;
+    [[nodiscard]] WindowRef windowFromPoint(int32_t X, int32_t Y) const noexcept override;
+    void executeCommands() noexcept override;
+    void flushDestroyedWindows() noexcept override;
+    void setWindowKey(WindowRef Window, std::string_view Key) noexcept override;
+
     [[nodiscard]] PlatformError const& lastError() const noexcept override;
 
     // ---- 前端内部接口 ----
@@ -69,17 +88,50 @@ public:
     /// @brief 由句柄反查后端 token(供兄弟管理器使用); 无效返回 0.
     [[nodiscard]] uint64_t findTokenByRef(WindowRef Window) const noexcept;
 
+    /// @brief 事件观察(主线程 pump 路径): 焦点/显示状态缓存维护.
+    void observeEvent(PlatformEvent const& Event) noexcept;
+
     /// @brief 关闭阶段销毁全部窗口(不发出事件).
     void destroyAllForShutdown() noexcept;
 
 private:
+    friend class GenericWindowImpl;
+
     /// @brief 解析句柄为后端 token; 失败设置错误并返回 0.
     [[nodiscard]] uint64_t resolveToken(WindowRef Window) const noexcept;
     void                   setError(EStatus Code, std::string Message) const noexcept;
+    /// @brief 重排 Z 序缓存(冷路径).
+    void rebuildOrder() noexcept;
+    /// @brief 级联销毁(owned 先于 child; 递归).
+    void destroyCascade(WindowRef Window) noexcept;
+    /// @brief owned 窗口 zorder 强制 = 宿主 + 1.
+    void enforceOwnedZOrder(WindowRef Owner) noexcept;
+    /// @brief 窗口对象状态更新(对象内调用).
+    void updateWindowState(WindowRef Window, EGenericWindowState State) noexcept;
+    /// @brief 激活仲裁(帧末语义简化为立即; 排名: 模态层 > 弹层 > Layer > zorder).
+    bool tryActivate(WindowRef Window, bool UserGesture) noexcept;
+    /// @brief 命令入队(任意线程; GenericWindowImpl::postCommand 调用).
+    bool enqueueCommand(WindowCommand Command) noexcept;
+    /// @brief 主题广播(GenericWindowImpl::publish 调用).
+    void publishTopic(std::string_view Topic, std::string Payload, WindowRef Sender) noexcept;
+    /// @brief 定向消息(GenericWindowImpl::send 调用).
+    void deliverMessage(WindowRef Target, WindowMessage Message) noexcept;
 
     ApplicationImpl                 &Owner;
     HandleTable<uint64_t>            Windows;       // WindowRef → 后端 token
     std::unordered_map<uint64_t, WindowRef> TokenToRef;  // 后端 token → WindowRef
+    // 窗口对象(注册表持有; 状态机/层级/关系等)
+    std::unordered_map<WindowRef, std::unique_ptr<IGenericWindow>> WindowObjects;
+    mutable std::vector<IGenericWindow*> OrderCache;   // Z 序视图(冷路径重建)
+    mutable std::vector<IGenericWindow*> OrderScratch;
+    WindowRef FocusedWindow{InvalidWindow};           // 事件维护缓存(O(1) 查询)
+    WindowRef ActiveWindow{InvalidWindow};
+    // 跨线程命令队列(双缓冲; 主线程 executeCommands 消费).
+    std::mutex CommandMutex;
+    std::vector<WindowCommand> CommandBack;
+    std::vector<WindowCommand> CommandFront;
+    std::vector<WindowRef> PendingDestroy;
+    std::unordered_map<std::string, WindowRef> WindowKeys;   // key → ref(Send 定向投递)
     mutable PlatformError            LastError;
 };
 

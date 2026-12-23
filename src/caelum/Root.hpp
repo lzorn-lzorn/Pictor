@@ -41,8 +41,8 @@ public:
     void ProcessTextEvent(UITextEvent Event);
     void notifyWindowFocus(bool HasFocus) { Dispatcher.notifyWindowFocus(HasFocus); }
 
-    // 动画/悬停计时推进(§9.4 预留).
-    void tick(float Dt) { (void)Dt; }
+    // 动画/悬停计时推进(§9.4; 遍历注册的动画控件, 稳态零分配).
+    void tick(float Dt);
 
     // 失效消费 + 重建绘制列表(§4.4/§6.1 frame).
     // @return true = 列表重建(需重新提交); false = 稳态零重建(复用上一帧).
@@ -62,12 +62,22 @@ public:
     [[nodiscard]] uint64_t frameId() const noexcept { return FrameId; }
 
 protected:
-    // 结构变更到达根(§5.2): 转发路由层置 TreeDirty.
-    void onTreeStructureChanged() override { Dispatcher.notifyTreeStructureChanged(); }
+    // 结构变更到达根(§5.2): 转发路由层置 TreeDirty + 重建动画控件列表.
+    void onTreeStructureChanged() override {
+        Dispatcher.notifyTreeStructureChanged();
+        TickablesDirty = true;
+    }
     // 子控件销毁/脱离到达根(§5.2): 路由层即刻清缓存.
-    void onChildDetached(Widget const* Child) override { Dispatcher.notifyWidgetDetached(Child); }
+    void onChildDetached(Widget const* Child) override {
+        Dispatcher.notifyWidgetDetached(Child);
+        TickablesDirty = true;
+    }
 
 private:
+    // 重建动画控件列表(wantsTick() 为真的子树节点; 人速操作).
+    void rebuildTickables() noexcept;
+    void collectTickables(Widget& Node, std::vector<Widget*>& Out);
+
     // 声明顺序即析构顺序的逆序: Dispatcher 最先声明 → 最后析构,
     // 保证 UIRoot 析构清空子树(基类成员后析构)时路由层仍存活(§5.2).
     Dispatcher Dispatcher;
@@ -76,6 +86,8 @@ private:
     // vector —— MSVC Debug STL 的 vector 构造即分配 16B 迭代器代理,
     // 每指针事件一分配会打破"稳态零分配"硬指标.
     std::vector<std::unique_ptr<Widget>> DestroyBatch;
+    std::vector<Widget*> Tickables;    // 动画控件(wantsTick; 结构变更后重建)
+    bool TickablesDirty{true};
     IUIRenderer* Renderer{nullptr};
     float DpiScale{1.0f};
     uint64_t FrameId{0};

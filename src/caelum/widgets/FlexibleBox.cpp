@@ -51,6 +51,16 @@ void FlexibleBox::setOverflow(EFlexOverflow Value) noexcept
     invalidate(EInvalidationReason::IVisual);
 }
 
+void FlexibleBox::setWrap(bool Value) noexcept
+{
+    if (Wrap == Value)
+    {
+        return;
+    }
+    Wrap = Value;
+    invalidate(EInvalidationReason::IVisual);
+}
+
 FlexibleSlot& FlexibleBox::addChild(std::unique_ptr<Widget> Child)
 {
     return static_cast<FlexibleSlot&>(PanelWidget::addSlot(std::move(Child)));

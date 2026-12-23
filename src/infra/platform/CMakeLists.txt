@@ -54,11 +54,12 @@ add_library(PlatformFont STATIC
 #   Apple     — CoreText(纯 C API, 无窗口依赖, headless 可用)
 #   Windows   — 注册表枚举(无 DirectWrite 依赖; %WINDIR%\Fonts 路径解析)
 #   其余      — Null 占位(能力 false; fontconfig 提供者待补)
+# A 方案 §3: 平台提供者实现收进 backends/<os>/font/.
 if(APPLE)
-    target_sources(PlatformFont PRIVATE font/CoreTextFontProvider.cpp)
+    target_sources(PlatformFont PRIVATE backends/apple/font/CoreTextFontProvider.cpp)
     target_link_libraries(PlatformFont PUBLIC "-framework CoreText" "-framework CoreFoundation")
 elseif(WIN32)
-    target_sources(PlatformFont PRIVATE font/WindowsFontProvider.cpp)
+    target_sources(PlatformFont PRIVATE backends/win32/font/WindowsFontProvider.cpp)
 endif()
 
 target_include_directories(PlatformFont PUBLIC . ../..)
@@ -75,30 +76,29 @@ endif()
 # PlatformOs — 操作系统原语叶子目标: 时间 / 文件映射 / 命名事件 / 进程句柄 /
 # 系统信息. 不链接 Infra / SDL / 字体 —— watchdog 独立进程与引擎共用同一
 # 实现(文件相关的跨平台操作统一在此封装, 上层一律复用, 不私造平台分支).
-# 时间原语(原 PlatformCore 成员)一并归入: 与其余原语同属"无引擎依赖的
-# OS 底座", 且让 watchdog 进程只链接本目标即可获得完整原语集.
+# A 方案 §3: 跨 OS 实现全部收进 backends/<os>/os/(公共头留在原目录).
 # ---------------------------------------------------------------------------
 set(PLATFORM_OS_SRC
-    time/TimeGeneric.cpp
-    time/TimeWin32.cpp
-    time/TimeApple.cpp
-    time/TimeLinux.cpp
+    backends/posix/os/TimeGeneric.cpp
+    backends/win32/os/TimeWin32.cpp
+    backends/apple/os/TimeApple.cpp
+    backends/linux/os/TimeLinux.cpp
 )
 
 if(WIN32)
     list(APPEND PLATFORM_OS_SRC
-        impl/Win32Utils.cpp
-        ipc/SharedFileMappingWin32.cpp
-        ipc/NamedEventWin32.cpp
-        process/ProcessHandleWin32.cpp
-        system/SystemInfoWin32.cpp
+        backends/win32/Win32Utils.cpp
+        backends/win32/os/SharedFileMappingWin32.cpp
+        backends/win32/os/NamedEventWin32.cpp
+        backends/win32/os/ProcessHandleWin32.cpp
+        backends/win32/os/SystemInfoWin32.cpp
     )
 else()
     list(APPEND PLATFORM_OS_SRC
-        ipc/SharedFileMappingPosix.cpp
-        ipc/NamedEventPosix.cpp
-        process/ProcessHandlePosix.cpp
-        system/SystemInfoPosix.cpp
+        backends/posix/os/SharedFileMappingPosix.cpp
+        backends/posix/os/NamedEventPosix.cpp
+        backends/posix/os/ProcessHandlePosix.cpp
+        backends/posix/os/SystemInfoPosix.cpp
     )
 endif()
 

@@ -144,6 +144,13 @@ enum class EAlignment : uint8_t
     Fill,
 };
 
+// ---- 方向(滑块/进度条等; 规格 Orientation) ----
+enum class EOrientation : uint8_t
+{
+    Horizontal,
+    Vertical,
+};
+
 // ---- Flex 布局枚举(§3.2b) ----
 // 主轴方向: Row 主轴沿 X, Column 主轴沿 Y; Reverse 反转.
 enum class EFlexDirection : uint8_t

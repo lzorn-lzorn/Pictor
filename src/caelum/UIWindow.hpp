@@ -12,6 +12,8 @@
 #pragma once
 #include <infra/common/Export.hpp>
 
+#include <infra/platform/PlatformTypes.hpp>
+
 #include <caelum/Delegate.hpp>
 #include <caelum/StringId.hpp>
 #include <caelum/UIBusMessage.hpp>
@@ -67,38 +69,13 @@ enum class EWindowAnimation : uint8_t
     Scale,   // "Scale"
 };
 
-// ---- 焦点获取策略(FocusPolicy, 窗口内控件级) ----
-enum class EFocusPolicy : uint8_t
-{
-    Click,   // "Click": 按下即聚焦(桌面惯例)
-    Hover,   // "Hover": 悬停即聚焦
-    None,    // "None": 不获取键盘焦点
-};
-
-// ---- 激活策略(ActivationPolicy, 全局活跃窗口级) ----
-enum class EActivationPolicy : uint8_t
-{
-    Always,  // "Always": 打开/显示即激活(可抢占)
-    Auto,    // "Auto": 无活跃窗口时才激活; 用户点击总是激活
-    Never,   // "Never": 不主动激活; 用户手势优先
-};
-
-// ---- Z 序层级(排序键 (Layer, ZOrder, CreateSeq) 的第一元) ----
-enum class EWindowLayer : uint8_t
-{
-    Normal = 0,   // 普通窗口
-    Top = 1,      // always_on_top
-    Modal = 2,    // modal 激活期间
-    Overlay = 3,  // 引擎内部弹层(下拉/菜单/Tooltip)
-};
-
-// ---- 窗口关系 ----
-enum class EWindowRelationship : uint8_t
-{
-    Top,     // "Top": 顶层窗口
-    Child,   // "Child": 子窗口(被父裁剪)
-    Owned,   // "Owned": 持有窗口(生命周期绑定, zorder 强制 owner+1)
-};
+// ---- 焦点获取策略 / 激活策略 / Z 序层级 / 窗口关系(A 方案 §5 拆分) ----
+// 通用窗口机制的唯一事实在 infra(infra::EWindowLayer 等); caelum 以别名
+// 复用 —— schema 语义(EWindowType/生命周期/打开模式等)留在 UI 层.
+using EFocusPolicy        = infra::EFocusPolicy;
+using EActivationPolicy   = infra::EActivationPolicy;
+using EWindowLayer        = infra::EWindowLayer;
+using EWindowRelationship = infra::EWindowRelationship;
 
 // ---- 子窗口默认布局(ChildrenLayout) ----
 enum class EChildrenLayout : uint8_t

@@ -703,6 +703,50 @@ private:
             case SDL_EVENT_WINDOW_RESTORED:
                 postWindow(Event.window, EEventType::WindowRestored);
                 return;
+            case SDL_EVENT_WINDOW_SHOWN:
+                postWindow(Event.window, EEventType::WindowShown);
+                return;
+            case SDL_EVENT_WINDOW_HIDDEN:
+                postWindow(Event.window, EEventType::WindowHidden);
+                return;
+            case SDL_EVENT_DROP_BEGIN: {
+                PlatformEvent Out;
+                if (!beginWindow(Event.drop.windowID, EEventType::DropBegin, Out)) {
+                    return;
+                }
+                Out.Payload = DropPayload{{}, {}, Event.drop.x, Event.drop.y};
+                postEvent(std::move(Out));
+                return;
+            }
+            case SDL_EVENT_DROP_FILE: {
+                PlatformEvent Out;
+                if (!beginWindow(Event.drop.windowID, EEventType::DropFile, Out)) {
+                    return;
+                }
+                Out.Payload = DropPayload{{Event.drop.data ? Event.drop.data : ""}, {},
+                                          Event.drop.x, Event.drop.y};
+                postEvent(std::move(Out));
+                return;
+            }
+            case SDL_EVENT_DROP_TEXT: {
+                PlatformEvent Out;
+                if (!beginWindow(Event.drop.windowID, EEventType::DropText, Out)) {
+                    return;
+                }
+                Out.Payload = DropPayload{{}, Event.drop.data ? Event.drop.data : "",
+                                          Event.drop.x, Event.drop.y};
+                postEvent(std::move(Out));
+                return;
+            }
+            case SDL_EVENT_DROP_COMPLETE: {
+                PlatformEvent Out;
+                if (!beginWindow(Event.drop.windowID, EEventType::DropEnd, Out)) {
+                    return;
+                }
+                Out.Payload = DropPayload{{}, {}, Event.drop.x, Event.drop.y};
+                postEvent(std::move(Out));
+                return;
+            }
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
                 postWindow(Event.window, EEventType::WindowFocusGained);
                 return;

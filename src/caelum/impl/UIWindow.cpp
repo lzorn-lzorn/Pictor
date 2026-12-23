@@ -18,7 +18,25 @@ struct WindowEventNameEntry
 };
 
 // JSON "events" 键 ↔ 窗口事件; 名字串与代码必须一致(反射调用).
+// 规范名 kebab-case("on-drop-file"); 旧 snake_case 键保留兼容.
 inline constexpr WindowEventNameEntry WindowEventNames[] = {
+    {"on-open", EWindowEvent::Open},
+    {"on-close", EWindowEvent::Close},
+    {"on-show", EWindowEvent::Show},
+    {"on-hide", EWindowEvent::Hide},
+    {"on-minimize", EWindowEvent::Minimize},
+    {"on-maximize", EWindowEvent::Maximize},
+    {"on-restore", EWindowEvent::Restore},
+    {"on-focus", EWindowEvent::Focus},
+    {"on-blur", EWindowEvent::Blur},
+    {"on-resize", EWindowEvent::Resize},
+    {"on-move", EWindowEvent::Move},
+    {"on-drop-file", EWindowEvent::DropFile},
+    {"on-fullscreen-change", EWindowEvent::FullscreenChange},
+    {"on-audio-focus-gain", EWindowEvent::AudioFocusGain},
+    {"on-audio-focus-loss", EWindowEvent::AudioFocusLoss},
+    {"on-destroy", EWindowEvent::Destroy},
+    // 旧名(兼容)
     {"on_open", EWindowEvent::Open},
     {"on_close", EWindowEvent::Close},
     {"on_show", EWindowEvent::Show},

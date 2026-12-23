@@ -11,7 +11,7 @@
 
 namespace caelum::ui {
 
-class FlexibleBox : public PanelWidget
+class PICTOR_CORE_API FlexibleBox : public PanelWidget
 {
 public:
     FlexibleBox() = default;
@@ -32,6 +32,10 @@ public:
     void setOverflow(EFlexOverflow Value) noexcept;
     EFlexOverflow overflow() const noexcept { return Layout.Overflow; }
 
+    // 是否允许换行(json "wrap"; 布局引擎支持接入前的字段存储).
+    void setWrap(bool Value) noexcept;
+    bool wrap() const noexcept { return Wrap; }
+
     // 添加子控件并返回其插槽, 便于配置 grow/basis/shrink/alignSelf/margin.
     FlexibleSlot& addChild(std::unique_ptr<Widget> Child);
     FlexibleSlot& childSlot(size_t Index);
@@ -46,18 +50,19 @@ protected:
 
 private:
     FlexibleLayout Layout;
+    bool Wrap{false};
     // 插槽指针集合复用缓冲(评审 P2-10: 布局路径零分配).
     mutable std::vector<FlexibleSlot const*> measureSlots;
     std::vector<FlexibleSlot*> arrangeSlots;
 };
 
-class HorizontalBox : public FlexibleBox
+class PICTOR_CORE_API HorizontalBox : public FlexibleBox
 {
 public:
     HorizontalBox() : FlexibleBox(EFlexDirection::Row) {}
 };
 
-class VerticalBox : public FlexibleBox
+class PICTOR_CORE_API VerticalBox : public FlexibleBox
 {
 public:
     VerticalBox() : FlexibleBox(EFlexDirection::Column) {}

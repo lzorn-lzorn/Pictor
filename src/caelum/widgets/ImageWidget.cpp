@@ -1,7 +1,9 @@
 #include <caelum/widgets/ImageWidget.hpp>
 
 #include <caelum/PaintContext.hpp>
+#include <caelum/widgets/ImageAsset.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace caelum::ui {
@@ -10,6 +12,34 @@ namespace {
 // Repeat 填充单帧平铺上限(评审 P1-3): 1×1 纹理 + 大控件不再产生百万级
 // 顶点尖峰; 超限部分静默截断(降级不崩溃, 与加载器语义一致).
 constexpr size_t MaxRepeatTilesPerFrame = 4096;
+
+// 白像素透明阈值(0..255 通道).
+constexpr uint8_t WhiteThreshold = 250;
+
+// 九宫格区块索引(源矩形 UV, 目标矩形按同构切分).
+constexpr float SliceEpsilon = 1e-4f;
+
+// 白像素透明化(幂等; 共享图片先复制再改 —— 不污染其他使用者的像素).
+void applyWhiteTransparent(std::shared_ptr<Image>& Source)
+{
+    if (!Source)
+    {
+        return;
+    }
+    if (Source.use_count() > 1)
+    {
+        Source = std::make_shared<Image>(*Source);   // copy-on-write
+    }
+    std::span<uint8_t> Pixels = Source->pixels();
+    for (size_t I = 0; I + 3 < Pixels.size(); I += 4)
+    {
+        if (Pixels[I] >= WhiteThreshold && Pixels[I + 1] >= WhiteThreshold &&
+            Pixels[I + 2] >= WhiteThreshold)
+        {
+            Pixels[I + 3] = 0;
+        }
+    }
+}
 } // namespace
 
 ImageWidget::ImageWidget(std::shared_ptr<Image> Source) : Source(std::move(Source)) {}
@@ -40,6 +70,22 @@ void ImageWidget::setImage(std::shared_ptr<Image> Source)
     UploadedRenderer = nullptr;
     UploadedVersion = 0;
     this->Source = std::move(Source);
+    SourceLoadTried = true;
+    if (WhiteTransparent)
+    {
+        applyWhiteTransparent(this->Source);   // copy-on-write, 幂等
+    }
+    invalidateImage();
+}
+
+void ImageWidget::setSource(std::string Value)
+{
+    if (SourcePath == Value)
+    {
+        return;
+    }
+    SourcePath = std::move(Value);
+    SourceLoadTried = false;
     invalidateImage();
 }
 
@@ -85,13 +131,64 @@ void ImageWidget::setPosition(Vec2f Value)
     invalidate(EInvalidationReason::Paint);
 }
 
-void ImageWidget::setFillMode(EImageFillMode Mode)
+void ImageWidget::setFitMode(EImageFitMode Mode)
 {
-    if (FillMode == Mode)
+    if (FitMode == Mode)
     {
         return;
     }
-    FillMode = Mode;
+    FitMode = Mode;
+    invalidate(EInvalidationReason::Paint);
+}
+
+void ImageWidget::setFitAnchor(Vec2f Value)
+{
+    Vec2f Clamped{std::clamp(Value.x(), 0.0f, 1.0f), std::clamp(Value.y(), 0.0f, 1.0f)};
+    if (FitAnchor == Clamped)
+    {
+        return;
+    }
+    FitAnchor = Clamped;
+    invalidate(EInvalidationReason::Paint);
+}
+
+void ImageWidget::setTint(Color Value) noexcept
+{
+    if (Tint == Value)
+    {
+        return;
+    }
+    Tint = Value;
+    invalidate(EInvalidationReason::Paint);
+}
+
+void ImageWidget::setWhiteTransparent(bool Value)
+{
+    if (WhiteTransparent == Value)
+    {
+        return;
+    }
+    WhiteTransparent = Value;
+    if (Source && Value)
+    {
+        applyWhiteTransparent(Source);   // copy-on-write, 幂等
+    }
+    // 关闭时无法还原原 alpha(源未保留): 重新加载或由调用方重设图片.
+    if (!Value && !SourcePath.empty())
+    {
+        SourceLoadTried = false;
+    }
+    invalidateImage();
+}
+
+void ImageWidget::setNineSlice(NineSliceInsets Value)
+{
+    if (NineSlice.Left == Value.Left && NineSlice.Top == Value.Top &&
+        NineSlice.Right == Value.Right && NineSlice.Bottom == Value.Bottom)
+    {
+        return;
+    }
+    NineSlice = Value;
     invalidate(EInvalidationReason::Paint);
 }
 
@@ -124,12 +221,32 @@ void ImageWidget::invalidateImage()
     invalidate(EInvalidationReason::IVisual | EInvalidationReason::Paint);
 }
 
+void ImageWidget::ensureLoaded() const
+{
+    if (SourceLoadTried || SourcePath.empty())
+    {
+        return;
+    }
+    SourceLoadTried = true;
+    auto Loaded = loadImageAsset(SourcePath);
+    if (!Loaded)
+    {
+        return;
+    }
+    if (WhiteTransparent)
+    {
+        applyWhiteTransparent(Loaded);
+    }
+    Source = std::move(Loaded);
+}
+
 Vec2f ImageWidget::onMeasure(MeasureConstraints) const
 {
     if (ExplicitSize.x() > 0 && ExplicitSize.y() > 0)
     {
         return ExplicitSize;
     }
+    ensureLoaded();
     if (!Source || Source->isEmpty())
     {
         return {};
@@ -140,8 +257,92 @@ Vec2f ImageWidget::onMeasure(MeasureConstraints) const
             static_cast<float>(Source->height()) / Dpi};
 }
 
+Rect ImageWidget::computeContentRect(Vec2f BoundsSize, Vec2f ImageSize) const
+{
+    Rect Out{0, 0, ImageSize.x(), ImageSize.y()};
+    switch (FitMode)
+    {
+        case EImageFitMode::Stretch:
+            Out = {0, 0, BoundsSize.x(), BoundsSize.y()};
+            break;
+        case EImageFitMode::None:
+            break;
+        case EImageFitMode::Contain: {
+            if (ImageSize.x() <= 0 || ImageSize.y() <= 0)
+            {
+                break;
+            }
+            float const Scale = std::min(BoundsSize.x() / ImageSize.x(), BoundsSize.y() / ImageSize.y());
+            Out = {0, 0, ImageSize.x() * Scale, ImageSize.y() * Scale};
+            break;
+        }
+        case EImageFitMode::Cover: {
+            if (ImageSize.x() <= 0 || ImageSize.y() <= 0)
+            {
+                break;
+            }
+            float const Scale = std::max(BoundsSize.x() / ImageSize.x(), BoundsSize.y() / ImageSize.y());
+            Out = {0, 0, ImageSize.x() * Scale, ImageSize.y() * Scale};
+            break;
+        }
+        case EImageFitMode::Repeat:
+            Out = {0, 0, ImageSize.x(), ImageSize.y()};
+            break;
+    }
+    // 按锚点对齐(缩放后尺寸与控件尺寸的差值 × 锚点).
+    Out.X = (BoundsSize.x() - Out.W) * FitAnchor.x();
+    Out.Y = (BoundsSize.y() - Out.H) * FitAnchor.y();
+    return Out;
+}
+
+void ImageWidget::paintNineSlice(PaintContext& Context, TextureHandle Texture, Vec2f BoundsSize,
+                                 Vec2f ImageSize) const
+{
+    float const L = std::min(NineSlice.Left, ImageSize.x());
+    float const T = std::min(NineSlice.Top, ImageSize.y());
+    float const R = std::min(NineSlice.Right, ImageSize.x() - L);
+    float const B = std::min(NineSlice.Bottom, ImageSize.y() - T);
+    float const DstL = std::min(NineSlice.Left, BoundsSize.x());
+    float const DstT = std::min(NineSlice.Top, BoundsSize.y());
+    float const DstR = std::min(NineSlice.Right, BoundsSize.x() - DstL);
+    float const DstB = std::min(NineSlice.Bottom, BoundsSize.y() - DstT);
+    if (L <= SliceEpsilon && T <= SliceEpsilon && R <= SliceEpsilon && B <= SliceEpsilon)
+    {
+        // 全 0 = 不启用, 走普通绘制.
+        Context.drawImage(Texture, {0, 0, BoundsSize.x(), BoundsSize.y()}, SourceUV, Tint);
+        return;
+    }
+    // 源区块(sx0,sy0)-(sx1,sy1) 与目标区块(dx0,dy0)-(dx1,dy1) 的 9 宫格映射.
+    struct Slice {
+        float Sx0, Sy0, Sx1, Sy1;
+        float Dx0, Dy0, Dx1, Dy1;
+    };
+    float const SX[4] = {0.0f, L, ImageSize.x() - R, ImageSize.x()};
+    float const SY[4] = {0.0f, T, ImageSize.y() - B, ImageSize.y()};
+    float const DX[4] = {0.0f, DstL, BoundsSize.x() - DstR, BoundsSize.x()};
+    float const DY[4] = {0.0f, DstT, BoundsSize.y() - DstB, BoundsSize.y()};
+    for (int Row = 0; Row < 3; ++Row)
+    {
+        for (int Col = 0; Col < 3; ++Col)
+        {
+            float const Sx0 = SX[Col], Sy0 = SY[Row], Sx1 = SX[Col + 1], Sy1 = SY[Row + 1];
+            float const Dx0 = DX[Col], Dy0 = DY[Row], Dx1 = DX[Col + 1], Dy1 = DY[Row + 1];
+            if (Sx1 <= Sx0 || Sy1 <= Sy0 || Dx1 <= Dx0 || Dy1 <= Dy0)
+            {
+                continue;
+            }
+            const float W = static_cast<float>(Source->width());
+            const float H = static_cast<float>(Source->height());
+            Rect UV{SourceUV.X + SourceUV.W * Sx0 / W, SourceUV.Y + SourceUV.H * Sy0 / H,
+                    SourceUV.W * (Sx1 - Sx0) / W, SourceUV.H * (Sy1 - Sy0) / H};
+            Context.drawImage(Texture, {Dx0, Dy0, Dx1 - Dx0, Dy1 - Dy0}, UV, Tint);
+        }
+    }
+}
+
 void ImageWidget::onPaint(PaintContext& Context) const
 {
+    ensureLoaded();
     if (!Source || Source->isEmpty())
     {
         return;
@@ -191,18 +392,33 @@ void ImageWidget::onPaint(PaintContext& Context) const
     const float Dpi = effectiveDpiScale() > 0.0f ? effectiveDpiScale() : 1.0f;
     const Vec2f ImgSize{static_cast<float>(Source->width()) / Dpi,
                         static_cast<float>(Source->height()) / Dpi};
-    switch (FillMode) {
-    case EImageFillMode::Stretch:
-        Context.drawImage(UploadedTexture, {ContentOffset.x(), ContentOffset.y(), Bounds.x(), Bounds.y()}, SourceUV);
+    if (NineSlice.Left > 0 || NineSlice.Top > 0 || NineSlice.Right > 0 || NineSlice.Bottom > 0)
+    {
+        paintNineSlice(Context, UploadedTexture, Bounds, ImgSize);
+        return;
+    }
+    switch (FitMode) {
+    case EImageFitMode::Stretch:
+        Context.drawImage(UploadedTexture, {ContentOffset.x(), ContentOffset.y(), Bounds.x(), Bounds.y()},
+                          SourceUV, Tint);
         break;
-    case EImageFillMode::Center: {
-        const Rect Target{ContentOffset.x() + (Bounds.x() - ImgSize.x()) * 0.5f,
-                          ContentOffset.y() + (Bounds.y() - ImgSize.y()) * 0.5f,
+    case EImageFitMode::None: {
+        const Rect Target{ContentOffset.x() + (Bounds.x() - ImgSize.x()) * FitAnchor.x(),
+                          ContentOffset.y() + (Bounds.y() - ImgSize.y()) * FitAnchor.y(),
                           ImgSize.x(), ImgSize.y()};
-        Context.drawImage(UploadedTexture, Target, SourceUV);
+        Context.drawImage(UploadedTexture, Target, SourceUV, Tint);
         break;
     }
-    case EImageFillMode::Repeat: {
+    case EImageFitMode::Contain:
+    case EImageFitMode::Cover: {
+        Rect const Target = computeContentRect(Bounds, ImgSize);
+        Context.drawImage(UploadedTexture,
+                          {Target.X + ContentOffset.x(), Target.Y + ContentOffset.y(),
+                           Target.W, Target.H},
+                          SourceUV, Tint);
+        break;
+    }
+    case EImageFitMode::Repeat: {
         const float StepX = ImgSize.x(), StepY = ImgSize.y();
         if (StepX <= 0 || StepY <= 0)
         {
@@ -233,7 +449,7 @@ void ImageWidget::onPaint(PaintContext& Context) const
                     Truncated = true;
                     break;
                 }
-                Context.drawImage(UploadedTexture, {X, Y, StepX, StepY}, SourceUV);
+                Context.drawImage(UploadedTexture, {X, Y, StepX, StepY}, SourceUV, Tint);
             }
             if (Truncated)
             {

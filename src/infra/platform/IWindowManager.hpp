@@ -4,9 +4,12 @@
 #include <infra/platform/PlatformEvent.hpp>
 #include <infra/platform/PlatformTypes.hpp>
 
+#include <span>
 #include <string_view>
 
 namespace infra {
+
+class IGenericWindow;   // 完整定义见 IGenericWindow.hpp
 
 // ============================ 描述与状态 ===================================
 
@@ -37,6 +40,13 @@ struct WindowDescriptor {
     bool        InitiallyHidden{false};
     bool        HighDpi{true};
     bool        UseDefaultPosition{true};  ///< true=由系统决定位置, 忽略 Bounds.X/Y
+    // ---- 多窗口关系与层级(A 方案 §4) ----
+    WindowRef   Parent{InvalidWindow};     ///< Child/Owned 的宿主
+    EWindowRelationship Relationship{EWindowRelationship::Top};
+    EWindowLayer Layer{EWindowLayer::Normal};
+    int32_t      ZOrder{0};
+    EActivationPolicy ActivationPolicy{EActivationPolicy::Auto};
+    bool         HitTestable{true};
 };
 
 /**
@@ -148,6 +158,35 @@ public:
      * @note 窗口生命周期内句柄保持有效; RHI 按 Backend 标签解释 Handle.
      */
     [[nodiscard]] virtual NativeWindowHandle getNativeHandle(WindowRef Window) const noexcept = 0;
+
+    // ---- 窗口对象与多窗口机制(A 方案 §4) ----
+
+    /// @brief 窗口对象(注册表持有; 句柄无效返回 nullptr).
+    [[nodiscard]] virtual IGenericWindow* findWindow(WindowRef Window) noexcept = 0;
+
+    /// @brief Z 序三元组排序视图(顶层 → 底层; 帧内有效).
+    [[nodiscard]] virtual std::span<IGenericWindow* const> orderedWindows() const noexcept = 0;
+
+    /// @brief 设置层级(Normal/Top/Modal/Overlay).
+    virtual bool setLayer(WindowRef Window, EWindowLayer Layer) noexcept = 0;
+
+    /// @brief 设置层内 Z 序(owned 窗口强制 = 宿主 + 1).
+    virtual bool setZOrder(WindowRef Window, int32_t ZOrder) noexcept = 0;
+
+    /// @brief 请求激活(按策略仲裁; 帧末生效).
+    virtual bool requestActivation(WindowRef Window, bool UserGesture) noexcept = 0;
+
+    /// @brief 虚拟桌面坐标 → 顶层命中窗口(模态层截断 + HitTestable 过滤).
+    [[nodiscard]] virtual WindowRef windowFromPoint(int32_t X, int32_t Y) const noexcept = 0;
+
+    /// @brief 帧首执行跨线程命令队列(postCommand 投递; 主线程).
+    virtual void executeCommands() noexcept = 0;
+
+    /// @brief 帧末统一析构延迟销毁窗口(事件回调栈内不析构).
+    virtual void flushDestroyedWindows() noexcept = 0;
+
+    /// @brief 注册窗口 key(WindowCommand::Send 的定向投递目标; 自由字符串).
+    virtual void setWindowKey(WindowRef Window, std::string_view Key) noexcept = 0;
 
     // ---- 错误 ----
 

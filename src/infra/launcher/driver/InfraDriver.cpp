@@ -9,7 +9,7 @@
 #include <infra/memory/MemoryAllocator.hpp>
 #include <infra/platform/IEventSource.hpp>
 #include <infra/platform/PlatformEvent.hpp>
-#include <infra/platform/backends/SDL3Backend.hpp>
+#include <infra/platform/backends/Backends.hpp>
 #include <infra/rhi/RhiSystem.hpp>
 
 #include <cstdio>
@@ -92,7 +92,7 @@ std::expected<void, TaskError> InfraDriver::bootPlatform(DriverConfig const& Con
 
     AppInitDescriptor Desc;
     Desc.AppName = Config.Title;
-    Desc.Backend = platform::createSdl3Backend();
+    Desc.Backend = platform::createDefaultBackend();   // Backends.hpp 统一入口(编译期切后端)
     if (!Application->initialize(std::move(Desc))) {
         auto const& Error = Application->lastError();
         return std::unexpected(makeScopeFailedError(
@@ -156,9 +156,14 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
         return FrameInput;
     }
 
+    auto& WindowManager = Application->getWindowManager();
+    // 帧首: 执行跨线程窗口命令队列(A 方案 §2.6; 命令在事件派发前生效).
+    WindowManager.executeCommands();
+
     auto& EventSource = Application->getEventSource();
     EventSource.pump(EPumpPolicy::Poll);
-    for (PlatformEvent const& Event : EventSource.drain()) {
+    FrameEvents = EventSource.drain();   // 本帧事件视图(下次 drain 前有效)
+    for (PlatformEvent const& Event : FrameEvents) {
         switch (Event.Type) {
             case EEventType::QuitRequested:
             case EEventType::WindowCloseRequested:
@@ -208,6 +213,8 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
                 break;
         }
     }
+    // 帧末: 统一析构延迟销毁窗口(事件回调栈内不析构, A 方案 §4).
+    WindowManager.flushDestroyedWindows();
     return FrameInput;
 }
 

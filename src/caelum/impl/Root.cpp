@@ -86,6 +86,40 @@ void UIRoot::flushPendingDestroy()
     }
 }
 
+void UIRoot::rebuildTickables() noexcept
+{
+    Tickables.clear();
+    collectTickables(*this, Tickables);
+    TickablesDirty = false;
+}
+
+void UIRoot::collectTickables(Widget& Node, std::vector<Widget*>& Out)
+{
+    if (Node.wantsTick())
+    {
+        Out.push_back(&Node);
+    }
+    for (size_t I = 0; I < Node.getChildCount(); ++I)
+    {
+        if (Widget* Child = Node.getChildAt(I))
+        {
+            collectTickables(*Child, Out);
+        }
+    }
+}
+
+void UIRoot::tick(float DeltaSeconds)
+{
+    if (TickablesDirty)
+    {
+        rebuildTickables();
+    }
+    for (Widget* Animating : Tickables)
+    {
+        Animating->onTick(DeltaSeconds);
+    }
+}
+
 bool UIRoot::isDispatching() const noexcept
 {
     auto const& Queue = destroyQueue();

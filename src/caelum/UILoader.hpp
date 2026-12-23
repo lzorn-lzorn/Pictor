@@ -28,6 +28,7 @@ struct UILoadOptions {
 struct UILoadResult {
     std::unique_ptr<Widget> Root;
     std::vector<std::string> Warnings;  // 未知键/未知类型/降级记录
+    std::vector<std::string> Errors;    // 加载错误(丢弃节点: slot 类型不匹配等)
 };
 
 class PICTOR_CORE_API UILoader {

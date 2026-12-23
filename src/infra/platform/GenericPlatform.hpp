@@ -25,6 +25,8 @@
 
 // ---- 六子模块接口 ----
 #include <infra/platform/IWindowManager.hpp>
+#include <infra/platform/IGenericWindow.hpp>
+#include <infra/platform/IExternalViewEmbedder.hpp>
 #include <infra/platform/IMonitorManager.hpp>
 #include <infra/platform/IEventSource.hpp>
 #include <infra/platform/ISurfaceManager.hpp>
@@ -35,6 +37,7 @@
 #include <infra/platform/IApplicationBackend.hpp>
 #include <infra/platform/IGenericApplication.hpp>
 #include <infra/platform/GenericApplication.hpp>
+#include <infra/platform/backends/Backends.hpp>
 
 // ---- 时间原语 ----
 #include <infra/platform/time/Time.hpp>

@@ -92,7 +92,7 @@ std::string applyAudioConfig(void* Base, infra::SerdeADT const& Value) {
             if (!V) return V.error();
             Config.Policy = *V;
         }
-        else if (Key == "duck_volume")
+        else if (Key == "duck-volume" || Key == "duck_volume")
         {
             auto V = infra::fromAdt<double>(Item);
             if (!V) return V.error();
@@ -140,25 +140,25 @@ std::string applyStringList(void* Base, infra::SerdeADT const& Value) {
 }
 
 // ============================ schema 字段表 =================================
-// 字段名与补充方案 §1.2 的 json 键完全一致(反射按名字串匹配).
+// 规范键 kebab-case("always-on-top"); 旧 snake_case 键保留兼容(别名直达).
 
 inline constexpr std::array UIWindowSchemaFields = {
     // 身份与注册
     fieldValue<UIWindowSchema, &UIWindowSchema::setKey>("key"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setTitle>("title"),
-    field<UIWindowSchema, &UIWindowSchema::setWindowType>("window_type"),
+    field<UIWindowSchema, &UIWindowSchema::setWindowType>("window-type"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setSingleton>("singleton"),
-    field<UIWindowSchema, &UIWindowSchema::setOpenModeDefault>("open_mode_default"),
+    field<UIWindowSchema, &UIWindowSchema::setOpenModeDefault>("open-mode-default"),
     field<UIWindowSchema, &UIWindowSchema::setLifetime>("lifetime"),
     // 几何
     field<UIWindowSchema, &UIWindowSchema::setSize>("size"),
     field<UIWindowSchema, &UIWindowSchema::setPosition>("position"),
-    field<UIWindowSchema, &UIWindowSchema::setMinSize>("min_size"),
-    field<UIWindowSchema, &UIWindowSchema::setMaxSize>("max_size"),
+    field<UIWindowSchema, &UIWindowSchema::setMinSize>("min-size"),
+    field<UIWindowSchema, &UIWindowSchema::setMaxSize>("max-size"),
     field<UIWindowSchema, &UIWindowSchema::setZorder>("zorder"),
     field<UIWindowSchema, &UIWindowSchema::setMonitor>("monitor"),
-    fieldValue<UIWindowSchema, &UIWindowSchema::setRestoreGeometry>("restore_geometry"),
-    fieldValue<UIWindowSchema, &UIWindowSchema::setLayoutProfile>("layout_profile"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setRestoreGeometry>("restore-geometry"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setLayoutProfile>("layout-profile"),
     // 外观与状态
     fieldValue<UIWindowSchema, &UIWindowSchema::setMinimizable>("minimizable"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setMaximizable>("maximizable"),
@@ -169,37 +169,64 @@ inline constexpr std::array UIWindowSchemaFields = {
     fieldValue<UIWindowSchema, &UIWindowSchema::setClosable>("closable"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setFocusable>("focusable"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setActive>("active"),
-    fieldValue<UIWindowSchema, &UIWindowSchema::setAlwaysOnTop>("always_on_top"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setAlwaysOnTop>("always-on-top"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setTransparent>("transparent"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setVisible>("visible"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setDecorated>("decorated"),
+    field<UIWindowSchema, &UIWindowSchema::setShowAnimation>("show-animation"),
+    field<UIWindowSchema, &UIWindowSchema::setHideAnimation>("hide-animation"),
+    field<UIWindowSchema, &UIWindowSchema::setAnimationDuration>("animation-duration"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setActivateOnShow>("activate-on-show"),
+    // 层级与互斥
+    fieldValue<UIWindowSchema, &UIWindowSchema::setGroup>("group"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setExclusive>("exclusive"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setWorkspaceLock>("workspace-lock"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setHitTestable>("hit-testable"),
+    // 焦点
+    field<UIWindowSchema, &UIWindowSchema::setFocusPolicy>("focus-policy"),
+    field<UIWindowSchema, &UIWindowSchema::setActivationPolicy>("activation-policy"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setRestoreFocus>("restore-focus"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setTabCycle>("tab-cycle"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setCloseOnEscape>("close-on-escape"),
+    // 媒体
+    fieldValue<UIWindowSchema, &UIWindowSchema::setFullscreenGroup>("fullscreen-group"),
+    field<UIWindowSchema, &UIWindowSchema::setMediaKeysScope>("media-keys-scope"),
+    // 子窗口
+    fieldValue<UIWindowSchema, &UIWindowSchema::setWorkspace>("workspace"),
+    field<UIWindowSchema, &UIWindowSchema::setChildDefaultPosition>("child-default-position"),
+    field<UIWindowSchema, &UIWindowSchema::setOwnedDefaultPosition>("owned-default-position"),
+    field<UIWindowSchema, &UIWindowSchema::setChildrenLayout>("children-layout"),
+    // 复合字段
+    FieldSpec{"audio", &applyAudioConfig},
+    FieldSpec{"events", &applyWindowEvents},
+    FieldSpec{"tags", &applyStringList<&UIWindowSchema::setTags>},
+    FieldSpec{"accepts-drop", &applyStringList<&UIWindowSchema::setAcceptsDrop>},
+    FieldSpec{"child-windows", &applyStringList<&UIWindowSchema::setChildWindows>},
+    FieldSpec{"owned-windows", &applyStringList<&UIWindowSchema::setOwnedWindows>},
+    // ---- 旧 snake_case 键(兼容别名) ----
+    field<UIWindowSchema, &UIWindowSchema::setWindowType>("window_type"),
+    field<UIWindowSchema, &UIWindowSchema::setOpenModeDefault>("open_mode_default"),
+    field<UIWindowSchema, &UIWindowSchema::setMinSize>("min_size"),
+    field<UIWindowSchema, &UIWindowSchema::setMaxSize>("max_size"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setRestoreGeometry>("restore_geometry"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setLayoutProfile>("layout_profile"),
+    fieldValue<UIWindowSchema, &UIWindowSchema::setAlwaysOnTop>("always_on_top"),
     field<UIWindowSchema, &UIWindowSchema::setShowAnimation>("show_animation"),
     field<UIWindowSchema, &UIWindowSchema::setHideAnimation>("hide_animation"),
     field<UIWindowSchema, &UIWindowSchema::setAnimationDuration>("animation_duration"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setActivateOnShow>("activate_on_show"),
-    // 层级与互斥
-    fieldValue<UIWindowSchema, &UIWindowSchema::setGroup>("group"),
-    fieldValue<UIWindowSchema, &UIWindowSchema::setExclusive>("exclusive"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setWorkspaceLock>("workspace_lock"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setHitTestable>("hit_testable"),
-    // 焦点
     field<UIWindowSchema, &UIWindowSchema::setFocusPolicy>("focus_policy"),
     field<UIWindowSchema, &UIWindowSchema::setActivationPolicy>("activation_policy"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setRestoreFocus>("restore_focus"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setTabCycle>("tab_cycle"),
     fieldValue<UIWindowSchema, &UIWindowSchema::setCloseOnEscape>("close_on_escape"),
-    // 媒体
     fieldValue<UIWindowSchema, &UIWindowSchema::setFullscreenGroup>("fullscreen_group"),
     field<UIWindowSchema, &UIWindowSchema::setMediaKeysScope>("media_keys_scope"),
-    // 子窗口
-    fieldValue<UIWindowSchema, &UIWindowSchema::setWorkspace>("workspace"),
     field<UIWindowSchema, &UIWindowSchema::setChildDefaultPosition>("child_default_position"),
     field<UIWindowSchema, &UIWindowSchema::setOwnedDefaultPosition>("owned_default_position"),
     field<UIWindowSchema, &UIWindowSchema::setChildrenLayout>("children_layout"),
-    // 复合字段
-    FieldSpec{"audio", &applyAudioConfig},
-    FieldSpec{"events", &applyWindowEvents},
-    FieldSpec{"tags", &applyStringList<&UIWindowSchema::setTags>},
     FieldSpec{"accepts_drop", &applyStringList<&UIWindowSchema::setAcceptsDrop>},
     FieldSpec{"child_windows", &applyStringList<&UIWindowSchema::setChildWindows>},
     FieldSpec{"owned_windows", &applyStringList<&UIWindowSchema::setOwnedWindows>},

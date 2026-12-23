@@ -18,8 +18,10 @@
 #include <caelum/Events.hpp>
 #include <caelum/FontService.hpp>
 #include <caelum/Root.hpp>
+#include <caelum/UIHandlerRegistry.hpp>
 
 #include <infra/logger/Logger.hpp>
+#include <infra/platform/IWindowManager.hpp>
 
 #include <algorithm>
 #include <memory>
@@ -154,6 +156,160 @@ mirfak::ui::UIDrawList& UISubsystem::retainedDrawList() noexcept {
     return Pimpl->Backend->mirfakList();
 }
 
+void UISubsystem::bindMainWindow(infra::WindowRef Window, infra::IWindowManager& Manager) {
+    MainWindow = Window;
+    WindowManager = &Manager;
+}
+
+void UISubsystem::applyWindowSchema(caelum::ui::UIWindowSchema const& Schema) {
+    if (!WindowManager || MainWindow == infra::InvalidWindow) {
+        return;
+    }
+    auto& WM = *WindowManager;
+    // 标题(可被代码运行时覆盖).
+    if (!Schema.Title.empty()) {
+        WM.setTitle(MainWindow, Schema.Title);
+    }
+    // 尺寸: 字段缺省时由引擎决定(保持现状); 显式给出则应用(位置保持).
+    infra::WindowState const State = WM.getState(MainWindow);
+    if (Schema.Size.x() > 0 && Schema.Size.y() > 0 &&
+        (Schema.Size.x() != State.Bounds.Width || Schema.Size.y() != State.Bounds.Height)) {
+        WM.setBounds(MainWindow, infra::Rectangle{
+            State.Bounds.X, State.Bounds.Y,
+            static_cast<int32_t>(Schema.Size.x()), static_cast<int32_t>(Schema.Size.y())});
+    }
+    // 最小/最大尺寸.
+    WM.setMinimumSize(MainWindow, static_cast<uint32_t>(Schema.MinSize.x()),
+                      static_cast<uint32_t>(Schema.MinSize.y()));
+    WM.setMaximumSize(MainWindow, static_cast<uint32_t>(Schema.MaxSize.x()),
+                      static_cast<uint32_t>(Schema.MaxSize.y()));
+    WM.setResizable(MainWindow, Schema.Resizable);
+    // 层级与 Z 序(schema 机制 → GenericWindow 承载).
+    WM.setAlwaysOnTop(MainWindow, Schema.AlwaysOnTop);
+    if (Schema.AlwaysOnTop) {
+        WM.setLayer(MainWindow, infra::EWindowLayer::Top);
+    } else if (Schema.Modal) {
+        WM.setLayer(MainWindow, infra::EWindowLayer::Modal);
+    }
+    WM.setZOrder(MainWindow, Schema.Zorder);
+    // 全屏.
+    if (Schema.Fullscreen) {
+        WM.setFullscreen(MainWindow, infra::EFullscreenMode::Borderless, infra::InvalidMonitor);
+    }
+    // 可见性.
+    if (!Schema.Visible) {
+        WM.hideWindow(MainWindow);
+    }
+    // 其余 schema 机制(minimizable/maximizable/closable/decorated/moveable/
+    // focusable/active/transparent)待后端窗口原语补齐后直译; 语义先经
+    // GenericWindow 层级/命令通道承载.
+    LOG_INFO(LogUI, "窗口 schema 已应用到平台窗口(title=\"{}\", {}x{}, zorder={})",
+             Schema.Title, Schema.Size.x(), Schema.Size.y(), Schema.Zorder);
+}
+
+namespace {
+
+// SDL3 扫描码 → caelum EKey(物理键位; 数值为 SDL_SCANCODE_* 稳定定义).
+caelum::ui::EKey keyFromScanCode(uint32_t ScanCode) noexcept {
+    using caelum::ui::EKey;
+    if (ScanCode >= 4 && ScanCode <= 29) {   // A..Z
+        return static_cast<EKey>(static_cast<uint32_t>(EKey::A) + (ScanCode - 4));
+    }
+    if (ScanCode >= 30 && ScanCode <= 38) {  // 1..9
+        return static_cast<EKey>(static_cast<uint32_t>(EKey::D1) + (ScanCode - 30));
+    }
+    switch (ScanCode) {
+        case 39: return EKey::D0;        // SDL_SCANCODE_0
+        case 40: return EKey::Return;    // SDL_SCANCODE_RETURN
+        case 41: return EKey::Escape;    // SDL_SCANCODE_ESCAPE
+        case 42: return EKey::Backspace; // SDL_SCANCODE_BACKSPACE
+        case 43: return EKey::Tab;       // SDL_SCANCODE_TAB
+        case 44: return EKey::Space;     // SDL_SCANCODE_SPACE
+        case 73: return EKey::Insert;    // SDL_SCANCODE_INSERT
+        case 74: return EKey::Home;      // SDL_SCANCODE_HOME
+        case 75: return EKey::PageUp;    // SDL_SCANCODE_PAGEUP
+        case 76: return EKey::Delete;    // SDL_SCANCODE_DELETE
+        case 77: return EKey::End;       // SDL_SCANCODE_END
+        case 78: return EKey::PageDown;  // SDL_SCANCODE_PAGEDOWN
+        case 79: return EKey::Right;     // SDL_SCANCODE_RIGHT
+        case 80: return EKey::Left;      // SDL_SCANCODE_LEFT
+        case 81: return EKey::Down;      // SDL_SCANCODE_DOWN
+        case 82: return EKey::Up;        // SDL_SCANCODE_UP
+        default: break;
+    }
+    if (ScanCode >= 58 && ScanCode <= 69) {   // F1..F12
+        return static_cast<EKey>(static_cast<uint32_t>(EKey::F1) + (ScanCode - 58));
+    }
+    return EKey::None;
+}
+
+// SDL_Keymod 位 → caelum EKeyModifier.
+caelum::ui::EKeyModifier modifiersFromPlatform(uint16_t Mods) noexcept {
+    using caelum::ui::EKeyModifier;
+    EKeyModifier Out = EKeyModifier::None;
+    if (Mods & 0x0003) Out = Out | EKeyModifier::Shift;     // LSHIFT|RSHIFT
+    if (Mods & 0x00C0) Out = Out | EKeyModifier::Control;   // LCTRL|RCTRL
+    if (Mods & 0x0300) Out = Out | EKeyModifier::Alt;       // LALT|RALT
+    if (Mods & 0x0C00) Out = Out | EKeyModifier::Super;     // LGUI|RGUI
+    return Out;
+}
+
+} // namespace
+
+void UISubsystem::routePlatformEvent(infra::PlatformEvent const& Event) {
+    if (!Root) {
+        return;
+    }
+    switch (Event.Type) {
+        case infra::EEventType::KeyDown:
+        case infra::EEventType::KeyUp: {
+            auto const& Key = Event.key();
+            caelum::ui::UIKeyEvent Out;
+            Out.Down      = Event.Type == infra::EEventType::KeyDown;
+            Out.Key       = keyFromScanCode(Key.ScanCode);
+            Out.Modifiers = modifiersFromPlatform(Key.Modifiers);
+            Out.Repeat    = Key.Repeat;
+            Out.Sequence  = Event.Seq;
+            if (Out.Key != caelum::ui::EKey::None) {
+                Root->ProcessKeyEvent(Out);
+            }
+            break;
+        }
+        case infra::EEventType::TextInput:
+        case infra::EEventType::TextEditing: {
+            auto const& Text = Event.text();
+            caelum::ui::UITextEvent Out;
+            Out.Editing     = Event.Type == infra::EEventType::TextEditing;
+            Out.Text        = Text.Text;
+            Out.CursorStart = Text.CursorStart;
+            Out.CursorLength = Text.CursorLength;
+            Root->ProcessTextEvent(Out);
+            break;
+        }
+        case infra::EEventType::DropFile: {
+            if (!OnDropFiles.isEmpty()) {
+                OnDropFiles(Event.drop().Files);
+            }
+            break;
+        }
+        case infra::EEventType::DropText: {
+            if (!OnDropFiles.isEmpty()) {
+                std::vector<std::string> Files{Event.drop().Text};
+                OnDropFiles(Files);
+            }
+            break;
+        }
+        case infra::EEventType::WindowFocusGained:
+            Root->notifyWindowFocus(true);
+            break;
+        case infra::EEventType::WindowFocusLost:
+            Root->notifyWindowFocus(false);
+            break;
+        default:
+            break;
+    }
+}
+
 void UISubsystem::declare(DependencyBuilder& Deps) {
     Deps.inStage(EStage::Presentation);
     // 逻辑尺寸来自交换链(RHI 由 renderer 子系统启动)
@@ -223,6 +379,8 @@ std::expected<void, infra::TaskError> UIModule::onPostInitialize(ISubsystemRegis
     if (!RendererSub) {
         return std::unexpected(infra::makeScopeFailedError("ui 依赖的 renderer 子系统缺失"));
     }
+    // 上层绑定平台主窗口(GenericWindow; 底座窗口管理器为底层所有者).
+    Ui->bindMainWindow(RendererSub->mainWindow(), RendererSub->windowManager());
     return {};
 }
 
@@ -264,6 +422,11 @@ std::expected<void, infra::TaskError> UIModule::tick(float DeltaSeconds) {
         Root.processPointerEvent({ .Action = caelum::ui::EPointerAction::Move,
                                    .X = Mouse.X, .Y = Mouse.Y,
                                    .Sequence = ++EventSequence });
+
+        // ②.5 平台事件 → UI 层(键盘/文本/拖放/焦点; A 方案上层路由).
+        for (infra::PlatformEvent const& Event : RendererSub->frameEvents()) {
+            Ui->routePlatformEvent(Event);
+        }
 
         // ③ 计时推进 → 失效消费 + 绘制列表重建 → 清空延迟销毁队列
         Root.tick(DeltaSeconds);

@@ -16,10 +16,20 @@ namespace {
 
 [[nodiscard]] std::string makeTempDir(char const* Name)
 {
-    std::filesystem::path const Path =
+    // 系统临时目录不可写(受限沙箱/ACL)时回退到工作目录相对路径.
+    std::filesystem::path Path =
         std::filesystem::temp_directory_path() / "pictor_asset_tests" / Name;
-    std::filesystem::remove_all(Path);
-    std::filesystem::create_directories(Path);
+    try
+    {
+        std::filesystem::remove_all(Path);
+        std::filesystem::create_directories(Path);
+    }
+    catch (std::filesystem::filesystem_error const&)
+    {
+        Path = std::filesystem::current_path() / "asset_tests_tmp" / Name;
+        std::filesystem::remove_all(Path);
+        std::filesystem::create_directories(Path);
+    }
     return Path.string();
 }
 

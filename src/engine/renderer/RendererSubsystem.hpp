@@ -16,8 +16,10 @@
 
 #include <cstdint>
 #include <expected>
+#include <span>
 
 #include <infra/launcher/driver/InfraDriver.hpp>
+#include <infra/platform/IWindowManager.hpp>
 #include <infra/task/TaskError.hpp>
 
 #include <engine/initializer/EngineSubsystem.hpp>
@@ -73,6 +75,22 @@ public:
      * @brief 本帧输入快照(同帧只读; 见文件头约定)
      */
     [[nodiscard]] render::MouseState const& frameMouse() const noexcept { return FrameMouse; }
+
+    /**
+     * @brief 本帧平台事件视图(InfraDriver::pollFrameInput 已泵取; 供 UI 层
+     *        翻译键盘/文本/拖放等未进快照的事件; 下次 poll 前有效).
+     */
+    [[nodiscard]] std::span<infra::PlatformEvent const> frameEvents() const noexcept;
+
+    /**
+     * @brief 平台窗口管理器(GenericWindow 对象注册表; 上层绑定主窗口用).
+     */
+    [[nodiscard]] infra::IWindowManager& windowManager() noexcept;
+
+    /**
+     * @brief 主窗口句柄.
+     */
+    [[nodiscard]] infra::WindowRef mainWindow() const noexcept { return Driver.getMainWindow(); }
 
     /**
      * @brief 当前窗口度量(逻辑尺寸/像素尺寸/缩放; 每帧实时查询平台状态).

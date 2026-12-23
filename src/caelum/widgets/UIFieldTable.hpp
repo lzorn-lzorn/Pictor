@@ -7,7 +7,17 @@
 
 #pragma once
 
+#include <caelum/widgets/Button.hpp>
+#include <caelum/widgets/ComboBox.hpp>
+#include <caelum/widgets/EditorView.hpp>
+#include <caelum/widgets/Grid.hpp>
 #include <caelum/widgets/ImageWidget.hpp>
+#include <caelum/widgets/ScaleBox.hpp>
+#include <caelum/widgets/ScrollBox.hpp>
+#include <caelum/widgets/TextInput.hpp>
+#include <caelum/widgets/TextView.hpp>
+#include <caelum/widgets/TextWidget.hpp>
+#include <caelum/widgets/TreeView.hpp>
 #include <caelum/widgets/Widget.hpp>
 
 #include <infra/serde/SerdeADT.hpp>
@@ -97,6 +107,27 @@ template<> std::expected<caelum::ui::EMainAxisAlignment, std::string> fromAdt<ca
 template<> std::expected<caelum::ui::ECrossAxisAlignment, std::string> fromAdt<caelum::ui::ECrossAxisAlignment>(SerdeADT const& Value);
 template<> std::expected<caelum::ui::EFlexOverflow, std::string> fromAdt<caelum::ui::EFlexOverflow>(SerdeADT const& Value);
 template<> std::expected<caelum::ui::EAlignment, std::string> fromAdt<caelum::ui::EAlignment>(SerdeADT const& Value);
-template<> std::expected<caelum::ui::EImageFillMode, std::string> fromAdt<caelum::ui::EImageFillMode>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EImageFitMode, std::string> fromAdt<caelum::ui::EImageFitMode>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EImageLoading, std::string> fromAdt<caelum::ui::EImageLoading>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EIconPosition, std::string> fromAdt<caelum::ui::EIconPosition>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EButtonType, std::string> fromAdt<caelum::ui::EButtonType>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::NineSliceInsets, std::string> fromAdt<caelum::ui::NineSliceInsets>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EInputType, std::string> fromAdt<caelum::ui::EInputType>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ETextOverflow, std::string> fromAdt<caelum::ui::ETextOverflow>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EOrientation, std::string> fromAdt<caelum::ui::EOrientation>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EScrollMode, std::string> fromAdt<caelum::ui::EScrollMode>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EScrollbarPosition, std::string> fromAdt<caelum::ui::EScrollbarPosition>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EScaleStretch, std::string> fromAdt<caelum::ui::EScaleStretch>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EStretchDirection, std::string> fromAdt<caelum::ui::EStretchDirection>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::GridTrack, std::string> fromAdt<caelum::ui::GridTrack>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ESelectionMode, std::string> fromAdt<caelum::ui::ESelectionMode>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ComboOption, std::string> fromAdt<caelum::ui::ComboOption>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::TreeItemNode, std::string> fromAdt<caelum::ui::TreeItemNode>(SerdeADT const& Value);
 template<> std::expected<caelum::ui::LayoutPreset, std::string> fromAdt<caelum::ui::LayoutPreset>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ETextDirection, std::string> fromAdt<caelum::ui::ETextDirection>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EOverflowMode, std::string> fromAdt<caelum::ui::EOverflowMode>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ETextHAlign, std::string> fromAdt<caelum::ui::ETextHAlign>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ETextVAlign, std::string> fromAdt<caelum::ui::ETextVAlign>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::ELineEnding, std::string> fromAdt<caelum::ui::ELineEnding>(SerdeADT const& Value);
+template<> std::expected<caelum::ui::EditorFoldedRange, std::string> fromAdt<caelum::ui::EditorFoldedRange>(SerdeADT const& Value);
 } // namespace infra

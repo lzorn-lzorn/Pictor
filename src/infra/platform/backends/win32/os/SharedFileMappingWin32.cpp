@@ -8,7 +8,7 @@
 
 #if defined(_WIN32)
 
-#    include <infra/platform/impl/Win32Utils.hpp>
+#    include <infra/platform/backends/win32/Win32Utils.hpp>
 
 namespace infra {
 

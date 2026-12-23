@@ -39,9 +39,21 @@ public:
     void setZOrder(int32_t Value) noexcept;
     int zOrder() const noexcept override;
 
+    // ---- 显式字段追踪(规格: 显式给出的 anchors/position/size/pivot 覆盖
+    //      layout 预设; 未显式给出的方向按预设填充, 与 json 键序无关) ----
+    void applyPreset(LayoutPreset Preset);
+    bool isAnchorExplicit() const noexcept { return AnchorExplicit; }
+    bool isPositionExplicit() const noexcept { return PositionExplicit; }
+    bool isSizeExplicit() const noexcept { return SizeExplicit; }
+    bool isPivotExplicit() const noexcept { return PivotExplicit; }
+
 private:
     Layout currentLayout() const noexcept;
     int ZOrder{};
+    bool AnchorExplicit{false};
+    bool PositionExplicit{false};
+    bool SizeExplicit{false};
+    bool PivotExplicit{false};
 };
 
 class PICTOR_CORE_API CanvasPanel : public PanelWidget
@@ -49,6 +61,17 @@ class PICTOR_CORE_API CanvasPanel : public PanelWidget
 public:
     // 把子控件加入画布并返回其专用 CanvasSlot, 便于随后配置锚点/偏移/尺寸/Z 序.
     CanvasSlot& addChildToCanvas(std::unique_ptr<Widget> Child);
+
+    // ---- 背景: 纯色或垂直渐变(json "background" / "background-top" +
+    //    "background-bottom"); 渐变两端相同时退化为纯色 ----
+    void setBackground(Color Value);
+    [[nodiscard]] Color backgroundTop() const noexcept { return BackgroundTop; }
+    void setBackgroundTop(Color Value);
+    void setBackgroundBottom(Color Value);
+
+    // 是否裁切超出面板的子控件(json "clip-children"; 默认 true).
+    void setClipChildren(bool Value) noexcept;
+    [[nodiscard]] bool isClipChildren() const noexcept { return ClipChildren; }
 
 #ifndef NDEBUG
     // debug 调试边框(实线/虚线).
@@ -65,8 +88,13 @@ public:
 protected:
     std::unique_ptr<PanelSlot> createSlot(std::unique_ptr<Widget> Child) override;
     void onPaint(PaintContext& Context) const override;
+    // 裁切子控件语义: clip-children=false 时允许子控件越界绘制.
+    bool shouldClipSelf() const noexcept override { return ClipChildren; }
 
 private:
+    Color BackgroundTop{0, 0, 0, 0};
+    Color BackgroundBottom{0, 0, 0, 0};
+    bool ClipChildren{true};
 #ifndef NDEBUG
     bool EnablePaintBorder{false};
     bool EnablePaintDashedBorder{false};

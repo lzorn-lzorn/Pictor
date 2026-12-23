@@ -29,18 +29,43 @@ add_library(Caelum STATIC
     # 控件实现(含注册表/字段表)
     widgets/Image.cpp
     widgets/ImageWidget.cpp
+    widgets/ImageAsset.cpp
     widgets/TextWidget.cpp
     widgets/Widget.cpp
     widgets/CanvasPanel.cpp
     widgets/FlexibleBox.cpp
     widgets/Button.cpp
     widgets/Panel.cpp
+    widgets/Hyperlink.cpp
+    widgets/RingLoader.cpp
+    widgets/LoadingIndicator.cpp
+    widgets/ProgressBar.cpp
+    widgets/Checkbox.cpp
+    widgets/RadioButton.cpp
+    widgets/Slider.cpp
+    widgets/TextInput.cpp
+    widgets/TextView.cpp
+    widgets/EditorView.cpp
+    widgets/Grid.cpp
+    widgets/StackPanel.cpp
+    widgets/SizeBox.cpp
+    widgets/ScaleBox.cpp
+    widgets/SafeZone.cpp
+    widgets/Border.cpp
+    widgets/ScrollBox.cpp
+    widgets/ListView.cpp
+    widgets/TileView.cpp
+    widgets/TreeView.cpp
+    widgets/ComboBox.cpp
     widgets/UIWidgetRegistry.cpp
+    # 模板引擎
+    impl/UITemplateEngine.cpp
     # 布局
     layout/WidgetGeometry.cpp
     layout/Layout.cpp
     layout/Slot.cpp
     layout/FlexibleLayout.cpp
+    layout/GridSlot.cpp
     # 多窗口 / 焦点 / 路由(补充方案)
     impl/UIWindow.cpp
     impl/UIWindowLoader.cpp
@@ -58,7 +83,8 @@ add_library(Caelum STATIC
 target_include_directories(Caelum PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # 资产集成(UIDesc codec/翻译器)经 InfraAssetApi(头文件接口); JSON 解析经
 # InfraSerde. 资产对象文件仍由 Infra 伞形库聚合(见 infra/asset/CMakeLists).
-target_link_libraries(Caelum PUBLIC InfraMath InfraString PlatformFont InfraAssetApi InfraSerde)
+target_link_libraries(Caelum PUBLIC InfraMath InfraString PlatformFont InfraAssetApi InfraSerde
+    InfraTexture)
 target_compile_features(Caelum PUBLIC cxx_std_23)
 
 add_library(caelum::Caelum ALIAS Caelum)

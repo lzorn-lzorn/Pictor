@@ -57,6 +57,14 @@ void RendererSubsystem::captureFrameInput(infra::FrameInputState const& Input) n
     FrameMouse.Held     = Input.LeftHeld;
 }
 
+std::span<infra::PlatformEvent const> RendererSubsystem::frameEvents() const noexcept {
+    return Driver.frameEvents();
+}
+
+infra::IWindowManager& RendererSubsystem::windowManager() noexcept {
+    return Driver.getApplication().getWindowManager();
+}
+
 std::expected<void, infra::TaskError> RendererSubsystem::onInitialize(infra::JobContext& /*Ctx*/) {
     // 窗口/交换链/RhiThread 已由 InfraDriver 就绪; 本节点只启动渲染服务.
     // 设备侧缓存(着色器/材质/网格/UI)+ 帧编排(RDG)由 mirfak 渲染服务提供.

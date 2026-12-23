@@ -17,9 +17,11 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <span>
 #include <string>
 
 #include <infra/platform/GenericApplication.hpp>
+#include <infra/platform/PlatformEvent.hpp>
 #include <infra/platform/PlatformTypes.hpp>
 #include <infra/task/TaskError.hpp>
 #include <infra/task/WorkerPool.hpp>
@@ -86,6 +88,12 @@ public:
     [[nodiscard]] FrameInputState const& pollFrameInput() noexcept;
 
     /**
+     * @brief 本帧平台事件视图(pollFrameInput 已泵取; 下次 poll 前有效).
+     * @note 引擎上层(UI/输入)经此翻译键盘/文本/拖放等未进快照的事件.
+     */
+    [[nodiscard]] std::span<PlatformEvent const> frameEvents() const noexcept { return FrameEvents; }
+
+    /**
      * @brief 底座是否已完整就绪.
      */
     [[nodiscard]] bool isBooted() const noexcept { return IsBooted; }
@@ -124,6 +132,7 @@ private:
     std::unique_ptr<GenericApplication> Application;
     WindowRef                           MainWindow{InvalidWindow};
     FrameInputState                     FrameInput;
+    std::span<PlatformEvent const>      FrameEvents;   // 本帧事件视图(poll 后有效)
     bool                                RhiBooted{false};
     bool                                LoggerStarted{false};
     bool                                IsBooted{false};

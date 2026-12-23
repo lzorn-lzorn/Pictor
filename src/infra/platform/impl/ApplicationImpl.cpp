@@ -113,6 +113,10 @@ bool ApplicationImpl::post(PlatformEvent Event) noexcept {
         default:
             break;
     }
+    // 窗口级事件 → 窗口管理器状态缓存(焦点/显示; 事件来自主线程 pump 路径).
+    if (Event.Window != InvalidWindow) {
+        WindowManager->observeEvent(Event);
+    }
     return Queue.post(std::move(Event));
 }
 

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace infra {
 
@@ -51,10 +52,16 @@ enum class EEventType : uint16_t {
     WindowMinimized,          ///< 最小化
     WindowMaximized,          ///< 最大化
     WindowRestored,           ///< 从最小化/最大化恢复
+    WindowShown,              ///< 显示(show/hide 事件, A 方案 §2.4)
+    WindowHidden,             ///< 隐藏
     WindowEntered,            ///< 鼠标进入窗口
     WindowLeft,               ///< 鼠标离开窗口
     SafeAreaChanged,          ///< 安全区变化(Payload: SafeAreaPayload)
     KeyboardInsetsChanged,    ///< 软键盘遮挡变化(Payload: KeyboardInsetsPayload)
+    DropBegin,                ///< 文件拖放开始(Payload: DropPayload)
+    DropFile,                 ///< 文件拖放投递(Payload: DropPayload)
+    DropText,                 ///< 文本拖放投递(Payload: DropPayload)
+    DropEnd,                  ///< 文件拖放结束(Payload: DropPayload)
 
     // ---- 显示器级(优先级带 3) ----
     MonitorConnected,          ///< 显示器接入(Payload: MonitorPayload)
@@ -114,10 +121,16 @@ static_assert(static_cast<uint16_t>(EEventType::Count) < 64,
         case EEventType::WindowMinimized:
         case EEventType::WindowMaximized:
         case EEventType::WindowRestored:
+        case EEventType::WindowShown:
+        case EEventType::WindowHidden:
         case EEventType::WindowEntered:
         case EEventType::WindowLeft:
         case EEventType::SafeAreaChanged:
         case EEventType::KeyboardInsetsChanged:
+        case EEventType::DropBegin:
+        case EEventType::DropFile:
+        case EEventType::DropText:
+        case EEventType::DropEnd:
             return 1;
         // 带 2: 输入
         case EEventType::KeyDown:
@@ -262,6 +275,14 @@ struct KeyboardInsetsPayload {
     KeyboardInsets Insets;
 };
 
+/// 文件拖放负载(DropBegin / DropFile / DropText / DropEnd).
+struct DropPayload {
+    std::vector<std::string> Files;   ///< DropFile: 文件路径列表
+    std::string Text;                 ///< DropText: 文本内容
+    float X{0};                       ///< 落点(窗口本地逻辑点)
+    float Y{0};
+};
+
 /// 显示器负载(MonitorConnected / MonitorDisconnected / MonitorPropertiesChanged).
 struct MonitorPayload {
     MonitorRef Monitor{InvalidMonitor};
@@ -294,6 +315,7 @@ struct PlatformEvent {
         WindowDpiPayload,       // WindowDpiChanged
         SafeAreaPayload,        // SafeAreaChanged
         KeyboardInsetsPayload,  // KeyboardInsetsChanged
+        DropPayload,            // DropBegin / DropFile / DropText / DropEnd
         MonitorPayload,         // MonitorConnected / MonitorDisconnected / MonitorPropertiesChanged
         DevicePayload           // DeviceConnected / DeviceDisconnected
     >;
@@ -394,6 +416,13 @@ struct PlatformEvent {
     [[nodiscard]] KeyboardInsetsPayload const& keyboardInsets() const noexcept {
         assert(Type == EEventType::KeyboardInsetsChanged);
         return std::get<KeyboardInsetsPayload>(Payload);
+    }
+
+    /// @brief 文件拖放负载(Drop*).
+    [[nodiscard]] DropPayload const& drop() const noexcept {
+        assert(Type == EEventType::DropBegin || Type == EEventType::DropFile ||
+               Type == EEventType::DropText || Type == EEventType::DropEnd);
+        return std::get<DropPayload>(Payload);
     }
 
     /// @brief 显示器负载(MonitorConnected / MonitorDisconnected / MonitorPropertiesChanged).

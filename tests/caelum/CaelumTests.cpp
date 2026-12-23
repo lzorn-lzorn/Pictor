@@ -62,7 +62,7 @@ std::string windowJson(std::string_view Key, std::string_view ExtraSchema = {},
 {
     return std::string(R"({ "version": 1, "schema": { "title": "Win", "key": ")") +
            std::string(Key) + R"(" )" + std::string(ExtraSchema) + R"( },
-      "root": { "type": "Canvas", "id": "root" )" + std::string(ExtraRoot) + R"( } })";
+      "root": { "type": "CanvasPanel", "id": "root" )" + std::string(ExtraRoot) + R"( } })";
 }
 
 } // namespace
@@ -72,9 +72,9 @@ std::string windowJson(std::string_view Key, std::string_view ExtraSchema = {},
 TEST_CASE(WindowEventNamesMatchJson)
 {
     constexpr std::string_view Names[] = {
-        "on_open", "on_close", "on_show", "on_hide", "on_minimize", "on_maximize",
-        "on_restore", "on_focus", "on_blur", "on_resize", "on_move", "on_drop_file",
-        "on_fullscreen_change", "on_audio_focus_gain", "on_audio_focus_loss", "on_destroy"};
+        "on-open", "on-close", "on-show", "on-hide", "on-minimize", "on-maximize",
+        "on-restore", "on-focus", "on-blur", "on-resize", "on-move", "on-drop-file",
+        "on-fullscreen-change", "on-audio-focus-gain", "on-audio-focus-loss", "on-destroy"};
     for (std::string_view Name : Names)
     {
         auto Event = windowEventFromName(Name);
@@ -82,14 +82,16 @@ TEST_CASE(WindowEventNamesMatchJson)
         CHECK_EQ(windowEventName(*Event), Name);
     }
     CHECK(!windowEventFromName("on_nothing").has_value());
-    CHECK(windowEventName(EWindowEvent::Close) == "on_close");
+    CHECK(windowEventName(EWindowEvent::Close) == "on-close");
+    // 旧 snake_case 键保留兼容(别名).
+    CHECK(windowEventFromName("on_close").has_value());
 }
 
 TEST_CASE(WidgetEventNamesMatchJson)
 {
     constexpr std::string_view Names[] = {
-        "on_click", "on_double_click", "on_pressed", "on_up",
-        "on_hover_enter", "on_hover_leave", "on_focus", "on_blur"};
+        "on-click", "on-double-click", "on-pressed", "on-up",
+        "on-hover-enter", "on-hover-leave", "on-focus", "on-blur"};
     for (std::string_view Name : Names)
     {
         auto Event = widgetEventFromName(Name);
@@ -97,6 +99,8 @@ TEST_CASE(WidgetEventNamesMatchJson)
         CHECK_EQ(widgetEventName(*Event), Name);
     }
     CHECK(!widgetEventFromName("on_tap").has_value());
+    // 旧 snake_case 键保留兼容(别名).
+    CHECK(widgetEventFromName("on_click").has_value());
 }
 
 // ============================ 窗口文件加载 ===================================
@@ -771,11 +775,11 @@ TEST_CASE(ManifestRejectsWrongKind)
 TEST_CASE(WidgetJsonHandlersFireThroughDispatcher)
 {
     auto Adt = parseJson(R"({
-      "root": { "type": "Canvas", "id": "panel", "children": [
-        { "type": "Canvas", "id": "btn", "acceptEvents": true, "focusable": true,
-          "events": { "on_click": "btn_click", "on_pressed": "btn_pressed",
-                      "on_focus": "btn_focus", "on_blur": "btn_blur" },
-          "slot": { "position": [10, 10], "size": [120, 40] } }
+      "root": { "type": "CanvasPanel", "id": "panel", "children": [
+        { "type": "CanvasPanel", "id": "btn", "accept-events": true, "focusable": true,
+          "events": { "on-click": "btn_click", "on-pressed": "btn_pressed",
+                      "on-focus": "btn_focus", "on-blur": "btn_blur" },
+          "slot": { "type": "CanvasSlot", "position": [10, 10], "size": [120, 40] } }
       ]}
     })");
     auto Loaded = UILoader::load(Adt);
@@ -1064,4 +1068,73 @@ TEST_CASE(P0SegmentCacheReplayPreservesWidgetSpaceAfterMove)
     CHECK(hasVertexAt(Root.drawList(), {500, 140}));
     CHECK(!hasVertexAt(Root.drawList(), {400, 150}));
     CHECK(hasClipNear(batchClips(Root.drawList()), {300, 100, 200, 40}));
+}
+
+// ============================ test_ui1.json 结构诊断 =========================
+
+TEST_CASE(TestUi1LoadsAndArranges)
+{
+    static constexpr char const* Candidates[] = {
+        "assets/ui/test_ui1.json", "../assets/ui/test_ui1.json",
+        "../../assets/ui/test_ui1.json", "../../../assets/ui/test_ui1.json",
+    };
+    std::expected<UILoadResult, std::string> Loaded;
+    for (char const* Path : Candidates)
+    {
+        Loaded = UILoader::loadFile(Path);
+        if (Loaded)
+        {
+            std::printf("[test_ui1] loaded from %s\n", Path);
+            break;
+        }
+    }
+    if (!Loaded)
+    {
+        std::printf("[test_ui1] 加载失败(首个候选错误): %s\n", Loaded.error().c_str());
+        return;
+    }
+    for (std::string const& W : Loaded->Warnings)
+    {
+        std::printf("[test_ui1] warn: %s\n", W.c_str());
+    }
+    for (std::string const& E : Loaded->Errors)
+    {
+        std::printf("[test_ui1] error: %s\n", E.c_str());
+    }
+    UIRoot Root;
+    Root.setLogicalSize({1920, 1080});
+    // 与 Game::loadUI 相同: 根画布 StretchAll 铺满(0,0 → 1,1, 无偏移).
+    CanvasSlot& RootSlot = Root.addChildToCanvas(std::move(Loaded->Root));
+    RootSlot.setAnchors({0.0f, 0.0f}, {1.0f, 1.0f});
+    RootSlot.setOffsets({0.0f, 0.0f}, {0.0f, 0.0f});
+    Root.frame();
+
+    std::function<void(Widget const*, int)> Dump = [&](Widget const* W, int Depth) {
+        std::string const Indent(static_cast<size_t>(Depth) * 2, ' ');
+        Rect const B = W->bounds();
+        std::printf("[test_ui1] %s%s vis=%d bounds=(%.1f,%.1f %.1fx%.1f) children=%zu\n",
+                    Indent.c_str(), W->id().isValid() ? std::string(resolve(W->id())).c_str() : "?",
+                    static_cast<int>(W->visibility()), B.X, B.Y, B.W, B.H, W->getChildCount());
+        for (size_t I = 0; I < W->getChildCount(); ++I)
+        {
+            Dump(W->getChildAt(I), Depth + 1);
+        }
+    };
+    if (Widget* Tree = Root.getChildAt(0))
+    {
+        Dump(Tree, 0);
+    }
+    std::printf("[test_ui1] drawlist: %zu verts / %zu batches\n",
+                Root.drawList().Vertices.size(), Root.drawList().Batches.size());
+
+    // 真实窗口 1280x720(InfraDriver 主窗口尺寸)下的排布.
+    Root.setLogicalSize({1280, 720});
+    Root.frame();
+    if (Widget* Tree = Root.getChildAt(0))
+    {
+        std::printf("[test_ui1] --- 1280x720 ---\n");
+        Dump(Tree, 0);
+    }
+    std::printf("[test_ui1] drawlist@720: %zu verts / %zu batches\n",
+                Root.drawList().Vertices.size(), Root.drawList().Batches.size());
 }

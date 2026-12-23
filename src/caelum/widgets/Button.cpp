@@ -3,6 +3,10 @@
 #include <caelum/widgets/Button.hpp>
 
 #include <caelum/PaintContext.hpp>
+#include <caelum/UIHandlerRegistry.hpp>
+#include <caelum/widgets/FlexibleBox.hpp>
+#include <caelum/widgets/ImageWidget.hpp>
+#include <caelum/widgets/TextWidget.hpp>
 
 #include <caelum/Error.hpp>
 
@@ -50,6 +54,213 @@ Button::Button()
 Button::Button(std::unique_ptr<Widget> Content) : Button()
 {
     setChild(std::move(Content));
+    HasExplicitChild = true;
+}
+
+void Button::setText(std::string Value)
+{
+    if (Text == Value)
+    {
+        return;
+    }
+    Text = std::move(Value);
+    rebuildContent();
+}
+
+void Button::setTextColor(Color Value)
+{
+    if (TextColor == Value)
+    {
+        return;
+    }
+    TextColor = Value;
+    rebuildContent();
+}
+
+void Button::setFontSize(float Value)
+{
+    validateNonNegative(Value, "FontSize");
+    if (FontSize == Value)
+    {
+        return;
+    }
+    FontSize = Value;
+    rebuildContent();
+}
+
+void Button::setFontWeight(float Value)
+{
+    if (FontWeight == Value)
+    {
+        return;
+    }
+    FontWeight = Value;
+    rebuildContent();
+}
+
+void Button::setIcon(std::string Name)
+{
+    if (IconName == Name)
+    {
+        return;
+    }
+    IconName = std::move(Name);
+    rebuildContent();
+}
+
+void Button::setIconSize(float Value)
+{
+    validateNonNegative(Value, "IconSize");
+    if (IconSize == Value)
+    {
+        return;
+    }
+    IconSize = Value;
+    rebuildContent();
+}
+
+void Button::setIconPosition(EIconPosition Value)
+{
+    if (IconPosition == Value)
+    {
+        return;
+    }
+    IconPosition = Value;
+    rebuildContent();
+}
+
+void Button::setIconTextSpacing(float Value)
+{
+    validateNonNegative(Value, "IconTextSpacing");
+    if (ContentSpacing == Value)
+    {
+        return;
+    }
+    ContentSpacing = Value;
+    rebuildContent();
+}
+
+void Button::setMinSize(Vec2f Value)
+{
+    if (MinSize == Value)
+    {
+        return;
+    }
+    MinSize = Value;
+    invalidate(EInvalidationReason::IVisual);
+}
+
+void Button::setMinWidth(float Value)
+{
+    validateNonNegative(Value, "MinWidth");
+    if (MinSize.x() == Value)
+    {
+        return;
+    }
+    MinSize = {Value, MinSize.y()};
+    invalidate(EInvalidationReason::IVisual);
+}
+
+void Button::setMinHeight(float Value)
+{
+    validateNonNegative(Value, "MinHeight");
+    if (MinSize.y() == Value)
+    {
+        return;
+    }
+    MinSize = {MinSize.x(), Value};
+    invalidate(EInvalidationReason::IVisual);
+}
+
+void Button::setButtonType(EButtonType Value)
+{
+    if (ButtonType == Value)
+    {
+        return;
+    }
+    ButtonType = Value;
+    invalidateVisual();
+}
+
+// 图标 + 文字 → 内部容器(未显式挂接子控件时); 内容字段变化即重建(冷路径).
+void Button::rebuildContent()
+{
+    if (HasExplicitChild)
+    {
+        invalidateVisual();
+        return;
+    }
+    bool const HasIcon = !IconName.empty();
+    if (Text.empty() && !HasIcon)
+    {
+        return;   // 内容为空: 保持无子控件(纯色块按钮)
+    }
+    // 排布容器: 横向/纵向按 IconPosition; 垂直模式图标在上(文字在下), Top 与 Bottom 语义由顺序决定.
+    auto MakeImage = [&]() -> std::unique_ptr<Widget> {
+        auto ImageWidgetPtr = std::make_unique<ImageWidget>();
+        ImageWidgetPtr->setSource(IconName);
+        ImageWidgetPtr->setSize({IconSize, IconSize});
+        return ImageWidgetPtr;
+    };
+    auto MakeText = [&]() -> std::unique_ptr<Widget> {
+        auto TextWidgetPtr = std::make_unique<TextWidget>(Text);
+        TextWidgetPtr->setColor(TextColor);
+        TextWidgetPtr->setFontSize(FontSize);
+        return TextWidgetPtr;
+    };
+    std::unique_ptr<Widget> Content;
+    if (HasIcon && !Text.empty())
+    {
+        bool const Horizontal = IconPosition == EIconPosition::Left || IconPosition == EIconPosition::Right;
+        std::unique_ptr<FlexibleBox> Box;
+        if (Horizontal)
+        {
+            Box = std::make_unique<HorizontalBox>();
+        }
+        else
+        {
+            Box = std::make_unique<VerticalBox>();
+        }
+        Box->setSpacing(ContentSpacing);
+        Box->setCrossAxisAlignment(ECrossAxisAlignment::Center);
+        Box->setMainAxisAlignment(EMainAxisAlignment::Center);
+        std::unique_ptr<Widget> First;
+        std::unique_ptr<Widget> Second;
+        if (IconPosition == EIconPosition::Left || IconPosition == EIconPosition::Top)
+        {
+            First = MakeImage();
+            Second = MakeText();
+        }
+        else
+        {
+            First = MakeText();
+            Second = MakeImage();
+        }
+        Box->addChild(std::move(First));
+        Box->addChild(std::move(Second));
+        Content = std::move(Box);
+    }
+    else if (HasIcon)
+    {
+        Content = MakeImage();
+    }
+    else
+    {
+        Content = MakeText();
+    }
+    setChild(std::move(Content));
+    if (auto* Slot = childSlot())
+    {
+        Slot->setPadding(PaddingValue);
+        Slot->setLayoutEnabled(true);
+    }
+    invalidate(EInvalidationReason::IVisual | EInvalidationReason::Paint);
+}
+
+bool Button::attachChild(std::unique_ptr<Widget> Child)
+{
+    HasExplicitChild = true;
+    return ContentWidget::attachChild(std::move(Child));
 }
 
 void Button::setBackgroundColor(Color Value)
@@ -123,7 +334,10 @@ Vec2f Button::onMeasure(MeasureConstraints Constraints) const
     {
         Desired = Child->measure({0, Inner.x(), 0, Inner.y()});
     }
-    return Desired + paddingSize(PaddingValue);
+    Desired = Desired + paddingSize(PaddingValue);
+    // 最小尺寸钳制(json "min-size" / "min-width" / "min-height").
+    Desired = {std::max(Desired.x(), MinSize.x()), std::max(Desired.y(), MinSize.y())};
+    return Desired;
 }
 
 void Button::onArrange(Rect)
@@ -165,6 +379,7 @@ EventReply Button::onPointerDown(UIPointerEvent const& Event, Point)
         return EventReplyUnhandled;
     }
     setPressed(true);
+    RepeatElapsed = 0.0f;   // 连发计时从按下起算
     if (!Down.isEmpty())
     {
         Down();
@@ -277,6 +492,19 @@ void Button::fireClick()
     if (!Click.isEmpty())
     {
         Click();
+    }
+}
+
+void Button::onTick(float DeltaSeconds)
+{
+    // 按住连发(repeat): 间隔累计, 到点触发 Click 一次.
+    RepeatElapsed += DeltaSeconds;
+    float const Interval = std::max(0.03f, RepeatInterval);
+    while (RepeatElapsed >= Interval)
+    {
+        RepeatElapsed -= Interval;
+        fireClick();
+        invokeWidgetHandler(*this, EWidgetEvent::Click, Point{});
     }
 }
 

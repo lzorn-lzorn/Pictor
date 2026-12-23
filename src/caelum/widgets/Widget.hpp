@@ -135,6 +135,24 @@ public:
         return Focusable;
     }
 
+    // ---- 设计期可拖动(运行时仅存储, 编辑器消费; json "moveable") ----
+    void setMoveable(bool Value) noexcept {
+        Moveable = Value;
+    }
+
+    bool isMoveable() const noexcept {
+        return Moveable;
+    }
+
+    // ---- Tab 焦点遍历序(json "tab-order"): 0 = 按树序自动(默认) ----
+    void setTabOrder(int32_t Value) noexcept {
+        TabOrder = Value;
+    }
+
+    int32_t tabOrder() const noexcept {
+        return TabOrder;
+    }
+
     // ---- JSON 事件处理器(补充方案 §2.3; 经 UIHandlerRegistry 反射调用) ----
     // 绑定 "events" 对象声明的处理器 id; 路由层虚拟钩子未消费后调用.
     void setWidgetHandler(EWidgetEvent Event, StringId HandlerId) noexcept {
@@ -287,6 +305,21 @@ public:
     // 子控件销毁/脱离前由 Slot 通知; 沿父链到最顶后回调 onChildDetached.
     void notifyChildDetached(Widget const* Child) noexcept;
 
+    // ---- 加载后结构校验(容器覆写; 错误计入加载错误列表, §1.6) ----
+    virtual std::vector<std::string> validateStructure() {
+        return {};
+    }
+
+    // ---- 帧推进(动画控件; UIRoot::tick 驱动, §1.7) ----
+    // wantsTick() 为 true 时根收集本控件并在每帧调用 onTick(Dt).
+    [[nodiscard]] virtual bool wantsTick() const noexcept {
+        return false;
+    }
+
+    virtual void onTick(float DeltaSeconds) {
+        (void)DeltaSeconds;
+    }
+
     // ---- 按 id 深度优先查找(热重载/序列化用, 冷路径; 通用遍历, 评审 P2-7) ----
     Widget *findById(StringId WidgetId) noexcept;
 
@@ -426,7 +459,9 @@ private:
     bool                                   Enabled{true};
     bool                                   AcceptEvents{false};
     bool                                   Focusable{false};
+    bool                                   Moveable{false};
     bool                                   EnableOuterRender{false};
+    int32_t                                TabOrder{0};
     float                                  Opacity{1.0f};
     RenderTransform                        RenderTransform{};
     StringId                               Id{};

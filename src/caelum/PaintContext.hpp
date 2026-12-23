@@ -73,10 +73,15 @@ public:
     void drawRect(Rect Bounds, Color Tint, float Thickness = 1);
     void strokeRect(Rect Bounds, Color Tint, float Thickness = 1);
     void fillRect(Rect Bounds, Color Tint);
+    // 垂直渐变矩形(顶部颜色 → 底部颜色线性插值; 顶点色通道, 无需纹理).
+    void fillVerticalGradient(Rect Bounds, Color Top, Color Bottom);
     void fillRoundedRect(Rect Bounds, float Radius, Color Tint);
     void strokeRoundedRect(Rect Bounds, float Radius, Color Tint, float Thickness = 1);
     void fillCircle(Point Center, float Radius, Color Tint);
     void strokeCircle(Point Center, float Radius, Color Tint, float Thickness = 1);
+    // 圆弧(环形开口扇): StartAngle/SweepAngle 为弧度, 逆时针为正; Thickness 为线宽.
+    void drawArc(Point Center, float Radius, float StartAngle, float SweepAngle,
+                 Color Tint, float Thickness = 1);
     // 实心圆点(Thickness 为直径).
     void drawPoint(Point Position, Color Tint, float Thickness = 1);
     // 任意路径填充(凸多边形三角扇, 需至少 3 点)与描边(线段折线).

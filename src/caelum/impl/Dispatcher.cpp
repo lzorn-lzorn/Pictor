@@ -90,6 +90,23 @@ void FocusManager::rebuildChain(Widget* Scope)
             }
         }
     }
+    // tab-order(规格公共属性): 显式值按升序优先, 0 = 按树序自动(稳定排序
+    // 保持 preorder 相对序; 人速冷路径).
+    std::stable_sort(Chain.begin(), Chain.end(), [](Widget const* L, Widget const* R) {
+        int32_t const LTab = L->tabOrder();
+        int32_t const RTab = R->tabOrder();
+        bool const LExplicit = LTab != 0;
+        bool const RExplicit = RTab != 0;
+        if (LExplicit && RExplicit)
+        {
+            return LTab < RTab;
+        }
+        if (LExplicit != RExplicit)
+        {
+            return LExplicit;   // 显式者排在自动(0)之前
+        }
+        return false;   // 均为 0: 保持树序
+    });
 }
 
 bool FocusManager::advance(Widget* Scope, bool Backward)
@@ -511,12 +528,11 @@ void Dispatcher::processPointerEvent(UIPointerEvent Event)
             }
             Primary = {Target, Target, {Event.X, Event.Y}, false, Event.Button, Event.Sequence};
             updateHover(Target, Event);   // 悬停钉在 Target
-            if (!dispatchPointer(Target, /*Bubble*/ true, Event, &Widget::onPointerDown).Handled)
-            {
-                // JSON 处理器(补充方案 §2.3): 虚拟钩子未消费后调用.
-                invokeWidgetHandler(*Target, EWidgetEvent::Pressed,
-                                    Target->localizePoint({Event.X, Event.Y}));
-            }
+            dispatchPointer(Target, /*Bubble*/ true, Event, &Widget::onPointerDown);
+            // JSON 处理器(补充方案 §2.3): 与虚拟钩子正交 —— 即使控件消费事件
+            // (如 Button), 已绑定的处理器仍触发; 未绑定则零副作用.
+            invokeWidgetHandler(*Target, EWidgetEvent::Pressed,
+                                Target->localizePoint({Event.X, Event.Y}));
             break;
         }
     case EPointerAction::Up:
@@ -527,23 +543,17 @@ void Dispatcher::processPointerEvent(UIPointerEvent Event)
             }
             Widget* Current = hitTest({Event.X, Event.Y});
             // 捕获者优先: 拖出控件也能复位按压态(§5.3).
-            if (!dispatchPointer(Primary.Capture, /*Bubble*/ false, Event,
-                                 &Widget::onPointerUp).Handled)
-            {
-                invokeWidgetHandler(*Primary.Capture, EWidgetEvent::Up,
-                                    Primary.Capture->localizePoint({Event.X, Event.Y}));
-            }
+            dispatchPointer(Primary.Capture, /*Bubble*/ false, Event, &Widget::onPointerUp);
+            invokeWidgetHandler(*Primary.Capture, EWidgetEvent::Up,
+                                Primary.Capture->localizePoint({Event.X, Event.Y}));
             if (Current && Current == Primary.Source)
             {
                 // 按下释放同目标 → Clicked(参考语义).
-                if (!dispatchPointer(Current, /*Bubble*/ true, Event,
-                                     &Widget::onPointerClicked).Handled)
-                {
-                    EWidgetEvent const ClickEvent =
-                        Event.Clicks >= 2 ? EWidgetEvent::DoubleClick : EWidgetEvent::Click;
-                    invokeWidgetHandler(*Current, ClickEvent,
-                                        Current->localizePoint({Event.X, Event.Y}));
-                }
+                dispatchPointer(Current, /*Bubble*/ true, Event, &Widget::onPointerClicked);
+                EWidgetEvent const ClickEvent =
+                    Event.Clicks >= 2 ? EWidgetEvent::DoubleClick : EWidgetEvent::Click;
+                invokeWidgetHandler(*Current, ClickEvent,
+                                    Current->localizePoint({Event.X, Event.Y}));
             }
             clearPress();
             // 回调可能重建/移除控件(点击关闭对话框): 重新命中后再重建悬停,

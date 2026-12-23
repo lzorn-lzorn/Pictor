@@ -24,6 +24,7 @@ void CanvasSlot::setAnchors(Anchors const& Value)
     Layout L = currentLayout();
     L.Anchor = Value;
     setLayout(L);
+    AnchorExplicit = true;
 }
 
 Anchors CanvasSlot::anchors() const noexcept
@@ -36,6 +37,7 @@ void CanvasSlot::setPosition(Vec2f Value)
     Layout L = currentLayout();
     L.Position = Value;
     setLayout(L);
+    PositionExplicit = true;
 }
 
 Vec2f CanvasSlot::position() const noexcept
@@ -48,6 +50,7 @@ void CanvasSlot::setSize(Vec2f Value)
     Layout L = currentLayout();
     L.Size = Value;
     setLayout(L);
+    SizeExplicit = true;
 }
 
 Vec2f CanvasSlot::size() const noexcept
@@ -60,11 +63,40 @@ void CanvasSlot::setAlignment(Vec2f Value)
     Layout L = currentLayout();
     L.Pivot = Value;
     setLayout(L);
+    PivotExplicit = true;
 }
 
 Vec2f CanvasSlot::alignment() const noexcept
 {
     return currentLayout().Pivot;
+}
+
+void CanvasSlot::applyPreset(LayoutPreset Preset)
+{
+    // 规格: 预设只填充未显式给出的部分(anchors/position/size/pivot);
+    // 显式字段覆盖预设, 与 json 键序无关.
+    Layout L = currentLayout();
+    Layout PresetLayout;
+    PresetLayout.setPreset(Preset);
+    if (!AnchorExplicit)
+    {
+        L.Anchor = PresetLayout.Anchor;
+    }
+    if (!PivotExplicit)
+    {
+        L.Pivot = PresetLayout.Pivot;
+    }
+    if (!PositionExplicit)
+    {
+        L.Position = PresetLayout.Position;
+    }
+    if (!SizeExplicit)
+    {
+        L.Size = PresetLayout.Size;
+    }
+    L.StartMargin = PresetLayout.StartMargin;
+    L.EndMargin = PresetLayout.EndMargin;
+    setLayout(L);
 }
 
 void CanvasSlot::setOffsets(Vec2f StartMargin, Vec2f EndMargin)
@@ -112,6 +144,42 @@ CanvasSlot& CanvasPanel::addChildToCanvas(std::unique_ptr<Widget> Child)
 {
     // addSlot 经由 createSlot 创建 CanvasSlot, 这里安全下转.
     return static_cast<CanvasSlot&>(addSlot(std::move(Child)));
+}
+
+void CanvasPanel::setBackground(Color Value)
+{
+    setBackgroundTop(Value);
+    setBackgroundBottom(Value);
+}
+
+void CanvasPanel::setBackgroundTop(Color Value)
+{
+    if (BackgroundTop == Value)
+    {
+        return;
+    }
+    BackgroundTop = Value;
+    invalidate(EInvalidationReason::Paint);
+}
+
+void CanvasPanel::setBackgroundBottom(Color Value)
+{
+    if (BackgroundBottom == Value)
+    {
+        return;
+    }
+    BackgroundBottom = Value;
+    invalidate(EInvalidationReason::Paint);
+}
+
+void CanvasPanel::setClipChildren(bool Value) noexcept
+{
+    if (ClipChildren == Value)
+    {
+        return;
+    }
+    ClipChildren = Value;
+    invalidate(EInvalidationReason::Clipping);
 }
 
 #ifndef NDEBUG
@@ -181,8 +249,19 @@ void paintDashedBorder(PaintContext& Context, Rect Bounds, Color Tint, float Thi
 
 void CanvasPanel::onPaint(PaintContext& Context) const
 {
-#ifndef NDEBUG
     Rect const Bounds = bounds();
+    if (BackgroundTop.a() > 0 || BackgroundBottom.a() > 0)
+    {
+        if (BackgroundTop == BackgroundBottom)
+        {
+            Context.fillRect({0, 0, Bounds.W, Bounds.H}, BackgroundTop);
+        }
+        else
+        {
+            Context.fillVerticalGradient({0, 0, Bounds.W, Bounds.H}, BackgroundTop, BackgroundBottom);
+        }
+    }
+#ifndef NDEBUG
     if (EnablePaintBorder)
     {
         Context.strokeRect({0, 0, Bounds.W, Bounds.H}, BorderColor, BorderThickness);
@@ -191,8 +270,6 @@ void CanvasPanel::onPaint(PaintContext& Context) const
     {
         paintDashedBorder(Context, {0, 0, Bounds.W, Bounds.H}, BorderColor, BorderThickness);
     }
-#else
-    (void)Context;
 #endif
 }
 

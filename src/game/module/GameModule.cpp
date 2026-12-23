@@ -72,7 +72,7 @@ std::expected<void, infra::TaskError> GameModule::onPostInitialize(ISubsystemReg
     if (!UISub) {
         return std::unexpected(infra::makeScopeFailedError("game 依赖的 ui 子系统缺失"));
     }
-    Gameplay->game().setUIRoot(&UISub->root(), &UISub->retainedDrawList());
+    Gameplay->game().setUIRoot(&UISub->root(), &UISub->retainedDrawList(), UISub);
     return {};
 }
 

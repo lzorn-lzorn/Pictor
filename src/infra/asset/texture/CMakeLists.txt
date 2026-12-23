@@ -1,8 +1,8 @@
 # InfraTexture — 纹理资产模块(源图 + 容器):
-#   * 源图解码(png/jpg/webp/avif… → RGBA8, vendored stb_image 单头库);
+#   * 源图解码(png/jpg/bmp 经 stb_image, webp 经 libwebp, svg 经 lunasvg
+#     → RGBA8; 全部为 PRIVATE 依赖, 平台头不出公共头);
 #   * 容器纹理(KTX1/KTX2/DDS): 头校验/元数据/透传/basis 转码,
-#     依赖 vendored KTX-Software(全源码构建, ktx 为 PRIVATE 依赖:
-#     平台头 ktx.h 不出公共头, 与 PlatformFont 的 freetype 同模式)。
+#     依赖 vendored KTX-Software(全源码构建, ktx 为 PRIVATE 依赖).
 #   单一目标单一命名空间(infra::texture): 2026-12-20 由 image/texture
 #   两目录合并而来(Image 类别并入 Texture 后目录随之一致)。
 
@@ -35,6 +35,27 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/external/KTX-Software
                  ${CMAKE_BINARY_DIR}/external/KTX-Software
                  EXCLUDE_FROM_ALL)
 
+# ---- libwebp: 只构建解码核心库, 全部工具/测试关闭 ----
+set(WEBP_BUILD_ANIM_UTILS OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_CWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_DWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_GIF2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_IMG2WEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_VWEBP OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPINFO OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_LIBWEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "" FORCE)
+set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/libwebp
+                 ${CMAKE_BINARY_DIR}/external/libwebp
+                 EXCLUDE_FROM_ALL)
+
+# ---- lunasvg: SVG 光栅化(图标来源) ----
+set(LUNASVG_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/lunasvg
+                 ${CMAKE_BINARY_DIR}/external/lunasvg
+                 EXCLUDE_FROM_ALL)
+
 add_library(InfraTexture STATIC
     ImageFile.cpp
     ContainerTexture.cpp
@@ -45,7 +66,7 @@ add_library(infra::InfraTexture ALIAS InfraTexture)
 target_include_directories(InfraTexture PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/../../..
     ${CMAKE_CURRENT_SOURCE_DIR}/../../../../external)
-target_link_libraries(InfraTexture PUBLIC InfraAssetApi PRIVATE ktx)
+target_link_libraries(InfraTexture PUBLIC InfraAssetApi PRIVATE ktx webp lunasvg)
 target_compile_features(InfraTexture PUBLIC cxx_std_23)
 
 if(MSVC)

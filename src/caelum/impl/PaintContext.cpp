@@ -317,6 +317,18 @@ void PaintContext::fillRect(Rect Bounds, Color Tint)
     appendMesh(Vertices, Indices, TextureHandle{});
 }
 
+void PaintContext::fillVerticalGradient(Rect Bounds, Color Top, Color Bottom)
+{
+    const UIVertex Vertices[4] = {
+        {{Bounds.X, Bounds.Y}, {0, 0}, Top},
+        {{Bounds.X + Bounds.W, Bounds.Y}, {0, 0}, Top},
+        {{Bounds.X + Bounds.W, Bounds.Y + Bounds.H}, {0, 0}, Bottom},
+        {{Bounds.X, Bounds.Y + Bounds.H}, {0, 0}, Bottom},
+    };
+    const uint32_t Indices[6] = {0, 1, 2, 0, 2, 3};
+    appendMesh(Vertices, Indices, TextureHandle{});
+}
+
 void PaintContext::fillRoundedRect(Rect Bounds, float Radius, Color Tint)
 {
     validateRadius(Radius);
@@ -365,7 +377,10 @@ void PaintContext::fillRoundedRect(Rect Bounds, float Radius, Color Tint)
     {
         ScratchVertices.push_back({P, {0, 0}, Tint});
     }
-    for (size_t I = 1; I + 1 <= ScratchOutline.size(); ++I)
+    // 外轮廓为"三段直边 + 四段圆角弧", 末尾(TL 弧终点)与开头(TR 弧起点)
+    // 之间的顶边未入轮廓 —— 必须补收口三角形 (0, N, 1)(评审修复: 原循环
+    // I+1 <= size 在 I=size 处提前结束, 顶边楔形缺失 → 圆角矩形顶部空心).
+    for (size_t I = 1; I <= ScratchOutline.size(); ++I)
     {
         ScratchIndices.push_back(0);
         ScratchIndices.push_back(static_cast<uint32_t>(I));
@@ -447,6 +462,28 @@ void PaintContext::strokeCircle(Point Center, float Radius, Color Tint, float Th
         ScratchOutline.push_back({Center.x() + Radius * std::cos(A), Center.y() + Radius * std::sin(A)});
     }
     strokePath(ScratchOutline, Tint, Thickness, true);
+}
+
+void PaintContext::drawArc(Point Center, float Radius, float StartAngle, float SweepAngle,
+                           Color Tint, float Thickness)
+{
+    validateRadius(Radius);
+    validateThickness(Thickness);
+    if (Radius <= 0 || Thickness <= 0 || std::abs(SweepAngle) < 1e-4f)
+    {
+        return;
+    }
+    // 按弧长自适应分段(每段 ≤ 4°, 上下限保护顶点量).
+    uint32_t Segments = static_cast<uint32_t>(std::abs(SweepAngle) / (Pi / 45.0f)) + 1;
+    Segments = std::clamp(Segments, 2u, 96u);
+    ScratchOutline.clear();
+    for (uint32_t I = 0; I <= Segments; ++I)
+    {
+        const float A = StartAngle + SweepAngle * static_cast<float>(I) / Segments;
+        ScratchOutline.push_back({Center.x() + Radius * std::cos(A),
+                                  Center.y() + Radius * std::sin(A)});
+    }
+    strokePath(ScratchOutline, Tint, Thickness, false);
 }
 
 void PaintContext::drawPoint(Point Position, Color Tint, float Thickness)

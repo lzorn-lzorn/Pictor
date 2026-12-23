@@ -157,4 +157,51 @@ struct KeyboardInsets {
     int32_t Right{0};
 };
 
+// ============================ 窗口通用机制枚举(A 方案) ======================
+
+/**
+ * @brief 窗口层级(排序键 (Layer, ZOrder, CreateSeq) 的第一元).
+ */
+enum class EWindowLayer : uint8_t {
+    Normal = 0,   // 普通窗口
+    Top = 1,      // always-on-top
+    Modal = 2,    // modal 激活期间
+    Overlay = 3,  // 引擎内部弹层(下拉/菜单/Tooltip)
+};
+
+/**
+ * @brief 焦点获取策略(窗口内控件级).
+ */
+enum class EFocusPolicy : uint8_t {
+    Click,   // 按下即聚焦(桌面惯例)
+    Hover,   // 悬停即聚焦
+    None,    // 不获取键盘焦点
+};
+
+/**
+ * @brief 激活策略(全局活跃窗口级).
+ */
+enum class EActivationPolicy : uint8_t {
+    Always,  // 打开/显示即激活(可抢占)
+    Auto,    // 无活跃窗口时才激活; 用户点击总是激活
+    Never,   // 不主动激活; 用户手势优先
+};
+
+/**
+ * @brief 窗口关系: Child 被父裁剪且级联关闭; Owned 生命周期绑定且
+ *        zorder 强制 = 宿主 + 1(不接受配置).
+ */
+enum class EWindowRelationship : uint8_t {
+    Top,     // 顶层窗口
+    Child,   // 子窗口(被父裁剪)
+    Owned,   // 持有窗口(生命周期绑定)
+};
+
+/**
+ * @brief 窗口对象状态机.
+ */
+enum class EGenericWindowState : uint8_t {
+    Created, Shown, Hidden, Minimized, Maximized, Closing, Closed,
+};
+
 } // namespace infra
