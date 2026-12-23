@@ -314,6 +314,11 @@ void VulkanSwapchain::create(vk::SwapchainKHR OldSwapchain) {
     }
     ++Generation;
     Status.store(ESwapchainStatus::Ready, std::memory_order_relaxed);
+    // 评审修复: 记录实际选中尺寸(surface caps 可能钳制请求尺寸; 全屏切换/
+    // DPI 变化时二者不同)。getDescriptor() 从此反映交换链真实 extent,
+    // RhiSystem 据此更新窗口尺寸与渲染目标。
+    Desc.Width = W;
+    Desc.Height = H;
 }
 
 void VulkanSwapchain::recreate(uint32_t Width, uint32_t Height) {

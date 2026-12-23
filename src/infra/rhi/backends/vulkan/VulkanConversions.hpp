@@ -151,7 +151,12 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
     vk::PipelineStageFlagBits::eTessellationEvaluationShader | vk::PipelineStageFlagBits::eGeometryShader |
     vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader;
 
-[[nodiscard]] inline VulkanStateMapping mapResourceState(EResourceState State) noexcept {
+// ReadOnlyDepthLayout: 后端已启用 DepthStencilReadOnlyLayout 能力(maintenance2
+// /Vulkan 1.1)时, 深度只读态使用 DEPTH_STENCIL_READ_ONLY_OPTIMAL 布局;
+// 否则回退 GENERAL + SHADER_READ(Vulkan 1.0 兼容路径)。评审修复: 此前能力
+// 上报却从不消费, 深度只读 pass 恒走 GENERAL。
+[[nodiscard]] inline VulkanStateMapping mapResourceState(EResourceState State,
+                                                         bool ReadOnlyDepthLayout = false) noexcept {
     switch (State) {
         case EResourceState::Undefined:
             return { {}, vk::PipelineStageFlagBits::eTopOfPipe, vk::ImageLayout::eUndefined };
@@ -178,7 +183,13 @@ inline constexpr vk::PipelineStageFlags AllShaderStages =
                      vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests,
                      vk::ImageLayout::eDepthStencilAttachmentOptimal };
         case EResourceState::DepthStencilRead:
-            // Vulkan 1.0: 深度只读布局需 maintenance2; 退化为 GENERAL + SHADER_READ.
+            // 深度只读布局需 maintenance2(Vulkan 1.1 起为核心); 能力未启用时
+            // 退化为 GENERAL + SHADER_READ。
+            if (ReadOnlyDepthLayout) {
+                return { vk::AccessFlagBits::eDepthStencilAttachmentRead,
+                         vk::PipelineStageFlagBits::eEarlyFragmentTests | vk::PipelineStageFlagBits::eLateFragmentTests,
+                         vk::ImageLayout::eDepthStencilReadOnlyOptimal };
+            }
             return { vk::AccessFlagBits::eShaderRead, vk::PipelineStageFlagBits::eFragmentShader, vk::ImageLayout::eGeneral };
         case EResourceState::ShaderReadOnly:
             return { vk::AccessFlagBits::eShaderRead, AllShaderStages, vk::ImageLayout::eShaderReadOnlyOptimal };

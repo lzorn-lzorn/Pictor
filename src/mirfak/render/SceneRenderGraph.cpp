@@ -118,6 +118,10 @@ constexpr uint64_t LightsUboBytes = sizeof(SceneLightsUniforms);    // 7184
 constexpr uint32_t SceneVertexStride = sizeof(scene::VertexPositionNormalColor);   // 40
 constexpr uint64_t SceneInstanceStride = sizeof(SceneInstanceData); // 112
 constexpr uint64_t SceneDrawArgsStride = sizeof(SceneDrawIndexedIndirectCommand); // 20
+// GPU 剔除实例数上限(评审修复): DrawArgs 缓冲按固定上限分配 —— 实例数不
+// 参与构图哈希(此前 Size = InstanceCount×20 入哈希 → 实例增减每帧重编 +
+// 材质化缓存击穿, 与 5fps 根因同模式); 超出上限的实例不参与 GPU 剔除。
+constexpr uint32_t MaxGpuCullInstances = 4096;
 constexpr uint64_t CullCountBytes = 4;                              // count 读回
 constexpr uint32_t CullThreadGroupSize = 64;                        // cull/cluster 每线程组
 constexpr uint32_t ClusterOffsetStride = sizeof(uint32_t);          // 4
@@ -167,6 +171,7 @@ struct SceneRenderGraph::Impl
         std::vector<CpuInstance> Instances;
         uint32_t                 InstanceCount{0};
         uint32_t                 PreviousVisibleCount{0};   // 上一帧读回(首帧 0 → 跳过几何)
+        bool                     CullClearFailed{false};    // fillBuffer 清零失败 → 本帧跳过 indirect(评审修复)
         rdg::ResourceId          DrawArgs{rdg::InvalidId};       // 5×u32×maxInstances
         rdg::ResourceId          CountBuffer{rdg::InvalidId};    // 1×u32
         rdg::ResourceId          ClusterOffsets{rdg::InvalidId}; // uint/cluster(计数)
@@ -257,6 +262,7 @@ struct SceneRenderGraph::Impl
     // 阴影预算日志(超预算仅提示一次; setSettings 时复位)。
     bool ShadowBudgetLogged{false};
     bool FillBufferFailedLogged{false};
+    bool InstanceBudgetLogged{false};   // GPU 剔除实例数超上限(一次性告警)
 
     // Bloom 管线共享布局(set0 = binding0/binding1 CIS, push = 像素 32B:
     // bright/composite 用前 16B, blur 用满 32B)。
@@ -1614,7 +1620,10 @@ struct SceneRenderGraph::Impl
                        Scene.camera().Position.z(), 1.0f};
         U.ViewParams = {Scene.camera().Near, Scene.camera().Far,
                         static_cast<float>(View.Width), static_cast<float>(View.Height)};
-        U.FrameParams = {static_cast<float>(View.FrameIndex), 0.0f,
+        // 评审修复: time 原恒 0(与布局契约注释不符)。当前帧级上下文无
+        // DeltaSeconds 通道, 以帧号作单调时间代理; 接入真实时钟后再替换。
+        U.FrameParams = {static_cast<float>(View.FrameIndex),
+                         static_cast<float>(View.FrameIndex),
                          Build.ShadowEnabled ? 1.0f : 0.0f,
                          static_cast<float>(Build.ShadowMapSize)};   // w = 阴影图分辨率(PCF 步进)
         U.Ambient = {0.15f, 0.15f, 0.18f, 0.0f};
@@ -1705,9 +1714,11 @@ struct SceneRenderGraph::Impl
         infra::Vec3f const Up = std::abs(Dir.y()) > 0.99f
                                     ? infra::Vec3f{1.0f, 0.0f, 0.0f}
                                     : infra::Vec3f{0.0f, 1.0f, 0.0f};
-        // 光眼放在包围球前 Radius + 50: 方向光阴影视图必须顺着光线方向
-        // (Forward = -Dir, 与光照传播方向一致) —— 若放在反方向, 背面剔除会
-        // 翻转: 地面等面向光的面全部被裁掉, 阴影图只剩背向面。
+        // 光眼放在包围球前 Radius + 50(评审修正注释): 阴影相机的视线方向
+        // (Forward)取 -Dir = 逆着光照传播方向观察 —— 即光眼位于"光发出侧"、
+        // 朝场景回望, 与光照传播方向(+Dir)相反。这样阴影图记录的是受光面
+        // 的最近深度; 若取 +Dir, 背面剔除翻转, 面向光的面被裁掉, 阴影图
+        // 只剩背向面(整地面误判为阴影)。
         infra::Vec3f const Eye = Center + Dir * (Radius + 50.0f);
         infra::Mat4f const LightView = infra::Mat4f::lookAt(Eye, Center, Up);
 
@@ -1890,10 +1901,14 @@ struct SceneRenderGraph::Impl
         }
         // composite(恒在): SceneColor + BloomA×Strength → backbuffer。
         D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
+        // 评审修复: 交换链图像 acquire 后布局恒为 Undefined, Load=Load 的
+        // initialLayout 与 Undefined 不兼容(VUID)且内容本就不保留 ——
+        // ClearBackbuffer=false 改走 Load=DontCare(全屏三角形全覆盖, 等价
+        // 且合法; 离线路径同)。
         std::array<rdg::RenderTargetDesc, 1> const CompositeColors{
             rdg::RenderTargetDesc{
                 D.Backbuffer,
-                D.View.ClearBackbuffer ? rhi::ELoadOp::Clear : rhi::ELoadOp::Load,
+                D.View.ClearBackbuffer ? rhi::ELoadOp::Clear : rhi::ELoadOp::DontCare,
                 rhi::EStoreOp::Store,
                 D.View.ClearBackbuffer ? std::optional<rhi::ClearColorValue>{D.View.ClearColor}
                                        : std::nullopt,
@@ -1980,15 +1995,19 @@ struct SceneRenderGraph::Impl
         std::shared_ptr<rhi::RBuffer> const Args = Ctx.buffer(B.DrawArgs);
         std::shared_ptr<rhi::RBuffer> const Count = Ctx.buffer(B.CountBuffer);
         if (!Args || !Count) {
+            Build.CullClearFailed = true;   // 资源缺失 → 视同清零失败(跳过 indirect)
             return;
         }
         rhi::RCommandList& CommandList = Ctx.CommandList;
         uint64_t const ArgsBytes = std::max<uint64_t>(1, B.InstanceCount) * SceneDrawArgsStride;
         bool const ArgsOk = CommandList.fillBuffer(Args, 0, ArgsBytes, 0);
         bool const CountOk = CommandList.fillBuffer(Count, 0, CullCountBytes, 0);
-        if (!(ArgsOk && CountOk) && !FillBufferFailedLogged) {
+        // 评审修复: 失败时本帧强制跳过 indirect(陈旧 args 会绘出垃圾几何),
+        // 不再仅告警一次了事。
+        Build.CullClearFailed = !(ArgsOk && CountOk);
+        if (Build.CullClearFailed && !FillBufferFailedLogged) {
             FillBufferFailedLogged = true;
-            LOG_ERROR(LogSceneGraph, "fillBuffer 不可用(Vulkan 后端应恒支持), cull 清零失败");
+            LOG_ERROR(LogSceneGraph, "fillBuffer 不可用(Vulkan 后端应恒支持), cull 清零失败; 本帧跳过 indirect");
         }
     }
 
@@ -2084,8 +2103,10 @@ struct SceneRenderGraph::Impl
         // 索引网格: GPU 剔除 indirect。帧 N 用上一帧读回计数(槽位复用帧
         // 读取; 首帧 0 → 跳过几何)。计数超过本帧实际可见数时, 越界槽位为
         // 帧首清零的零 args(indexCount=0 → no-op), 语义安全。
+        // 评审修复: 清零失败(CullClearFailed)→ 跳过 indirect, 陈旧 args
+        // 不得作为绘制参数。
         std::shared_ptr<rhi::RBuffer> const Args = Ctx.buffer(B.DrawArgs);
-        uint32_t const DrawCount = std::min(B.PreviousVisibleCount, B.InstanceCount);
+        uint32_t const DrawCount = B.CullClearFailed ? 0u : std::min(B.PreviousVisibleCount, B.InstanceCount);
         if (DrawCount > 0 && Args && B.SharedIndexBuffer) {
             CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
             for (uint32_t I = 0; I < DrawCount; ++I) {
@@ -2310,6 +2331,7 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     B.Instances.clear();
     B.InstanceCount = 0;
     B.PreviousVisibleCount = 0;
+    B.CullClearFailed = false;
     B.DrawArgs = rdg::ResourceId{rdg::InvalidId};
     B.CountBuffer = rdg::ResourceId{rdg::InvalidId};
     B.ClusterOffsets = rdg::ResourceId{rdg::InvalidId};
@@ -2332,6 +2354,10 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     BackbufferDesc.External = static_cast<bool>(View.BackbufferImage);
     BackbufferDesc.Imported = View.BackbufferImage;
     BackbufferDesc.Name = "backbuffer";
+    // 注: 交换链图像 acquire 后内容恒为 Undefined, 跨帧保留(ClearBackbuffer
+    // =false)不可表达为 Load=Load(initialLayout=Undefined 时 Load=Load 违
+    // VUID)。复合 pass 以 Load=DontCare + 全屏覆盖实现"不需要清屏", 语义
+    // 等价且布局合法(见 declareBloom 的复合附件 LoadOp 选择)。
     rdg::ResourceId const Backbuffer = Graph.createTexture(BackbufferDesc);
 
     // ---- 场景色(HDR 瞬态, 几何/调试 → Bloom → composite 的中间载体) ----
@@ -2452,6 +2478,20 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
         }
     }
 
+    // ---- GPU 剔除实例数上限(评审修复): SSBO 已按全量实例写入; 此后把
+    //      cull/dispatch/readback 消费口径钳到 MaxGpuCullInstances —— DrawArgs
+    //      按固定上限分配, 实例数不再参与构图哈希(每帧重编/材质化击穿根因
+    //      同模式), 超出上限的实例仅跳过 GPU 剔除(CPU 直绘路径不受影响)。
+    if (B.InstanceCount > MaxGpuCullInstances) {
+        if (!Impl->InstanceBudgetLogged) {
+            Impl->InstanceBudgetLogged = true;
+            LOG_WARNING(LogSceneGraph,
+                        "GPU 剔除实例预算: {} 超出上限 {}; 超出部分跳过 GPU 剔除",
+                        B.InstanceCount, MaxGpuCullInstances);
+        }
+        B.InstanceCount = MaxGpuCullInstances;
+    }
+
     // ---- B2: cull count 读回(帧 N 复制 → 槽位复用帧读取; 首帧 0 跳过几何)。
     //      离线 MaxFramesInFlight=1 + 帧前 fence 等待 → 延迟恰 1 帧; 实时按
     //      槽位复用延迟(与时间戳读回同模式) ----
@@ -2482,7 +2522,8 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
         B.ClusterCount = TilesX * TilesY * ClusterSliceCount;
 
         rdg::BufferDesc Desc;
-        Desc.Size = std::max<uint64_t>(1, B.InstanceCount) * SceneDrawArgsStride;
+        // 固定上限容量(评审修复): Size 不再随实例数变化, 构图哈希稳定。
+        Desc.Size = static_cast<uint64_t>(MaxGpuCullInstances) * SceneDrawArgsStride;
         // TransferDst: cull_clear 的 vkCmdFillBuffer 目标缓冲必须携带该用法。
         Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Storage)
             | rhi::EBufferUsage_t::Indirect | rhi::EBufferUsage_t::TransferDst;
@@ -2575,6 +2616,10 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     Impl->ShadowWhiteImage.reset();
     Impl->ShadowWhiteView.reset();
     Impl->ShadowCompareSampler.reset();
+    // 评审修复: 白图 staging 随设备失效一并作废(此前漏清 —— 新设备上挂起
+    // 标记残留 false, 白图永不重传, 阴影禁用路径采样未定义深度)。
+    Impl->ShadowWhiteStaging.reset();
+    Impl->WhiteUploadPending = false;
     Impl->BloomBindGroups.clear();
     Impl->CullSet1Groups.clear();
     Impl->ClusterSet1Groups.clear();
@@ -2583,6 +2628,15 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     Impl->DebugVbRing.clear();
     Impl->InstanceSsbRing.clear();
     Impl->CountReadbackRing.clear();
+}
+
+void SceneRenderGraph::onFrameRecordingReset() noexcept
+{
+    // 白图上传已随本帧命令列表作废: 重新挂起(前提: 白图资源尚在; 若设备
+    // 已失效, invalidateDeviceResources 已整体重建, 由 ensureShadowWhite 重来)。
+    if (Impl->ShadowWhiteStaging && Impl->ShadowWhiteImage) {
+        Impl->WhiteUploadPending = true;
+    }
 }
 
 } // namespace pictor::mirfak::render

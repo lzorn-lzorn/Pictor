@@ -98,6 +98,14 @@ VulkanDevice::VulkanDevice(VulkanContextPtr InContext, uint32_t InAdapterIndex, 
     Capabilities = Context->EnabledCapabilities;
     NativeHandle = toVoidHandle(static_cast<VkDevice>(*Context->Device));
     populateLimits();
+    // 评审修复: 光追管线属性(SBT 句柄尺寸/基对齐)在能力启用时按设备实际
+    // 查询 —— traceRays 不得硬编码 32B 句柄(AMD 为 16B, 错位读越界)。
+    if (Capabilities.RayTracing) {
+        auto Chain = Context->PhysicalDevices[AdapterIndex]
+                         .getProperties2<vk::PhysicalDeviceProperties2,
+                                         vk::PhysicalDeviceRayTracingPipelinePropertiesKHR>();
+        RtProps = Chain.template get<vk::PhysicalDeviceRayTracingPipelinePropertiesKHR>();
+    }
 
     MemoryAllocator = std::make_unique<VulkanMemoryAllocator>(*this);
     DescriptorAllocator = std::make_unique<VulkanDescriptorAllocator>(*this);
@@ -363,6 +371,11 @@ VulkanImage::VulkanImage(VulkanDevice *InDevice, const ImageDescriptor &InDesc, 
     if (EnableAliasing) {
         Flags |= vk::ImageCreateFlagBits::eAlias;
     }
+    // 评审修复: 视图格式重解释(createImageView 允许格式覆盖)要求图像带
+    // VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, 此前从不置位 → 覆盖格式的视图
+    // 触发 VUID-vkCreateImageView-format-01762。恒置位安全(仅为视图格式
+    // 兼容声明, 不改变图像格式)。
+    Flags |= vk::ImageCreateFlagBits::eMutableFormat;
     uint32_t Layers = Desc.ArrayLayers;
     if (Desc.Dimension == EImageDimension::Cube) {
         Layers = 6;
@@ -573,6 +586,12 @@ bool VulkanDevice::deferRelease(std::shared_ptr<void> Resource, const std::share
     if (!Resource) {
         return false;
     }
+    // 评审修复: 空 fence 的条目在 collectDeferredReleases 会被立即判定
+    // Ready → 在途资源提前销毁(use-after-free)。延迟释放必须携带完成原语。
+    if (!Fence) {
+        std::fprintf(stderr, "[vulkan] deferRelease: 拒绝空 fence(在途资源提前销毁风险)\n");
+        return false;
+    }
     std::lock_guard Lock(DeferredMutex);
     DeferredRelease Entry;
     Entry.Sequence = NextDeferredSequence++;
@@ -628,7 +647,9 @@ void VulkanDevice::collectDeferredReleases() {
                     Ready = false;
                 }
             } else {
-                Ready = true;
+                // 评审修复: 无完成原语的条目(入口已拒绝, 此分支为防御)不再
+                // 判 Ready —— 留到设备销毁时 drainDeferredReleases 统一释放。
+                Ready = false;
             }
             if (Ready) {
                 Done.push_back(std::move(*It));
@@ -776,10 +797,15 @@ vk::RenderPass VulkanDevice::getRenderPass(const RenderingInfo &Info) {
         Attachments.push_back({ {}, Format, Samples, LoadOp, StoreOp,
                                 vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
                                 Initial, Final });
+        // 评审修复: initial/final 布局此前不入键 —— 同格式不同 initialLayout
+        // 复用同一 RenderPass, 1.0 回退路径 vkCmdBeginRenderPass 布局失配
+        // (VUID-vkCmdBeginRenderPass-initialLayout-00899 类)。
         Key += std::to_string(static_cast<uint32_t>(Format)) + "/" +
                std::to_string(static_cast<uint32_t>(Samples)) + "/" +
                std::to_string(static_cast<uint32_t>(LoadOp)) + "/" +
-               std::to_string(static_cast<uint32_t>(StoreOp)) + ";";
+               std::to_string(static_cast<uint32_t>(StoreOp)) + "/" +
+               std::to_string(static_cast<uint32_t>(Initial)) + "/" +
+               std::to_string(static_cast<uint32_t>(Final)) + ";";
         return static_cast<uint32_t>(Attachments.size() - 1);
     };
 

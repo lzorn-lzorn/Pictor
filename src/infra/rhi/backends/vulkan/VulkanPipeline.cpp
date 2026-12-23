@@ -37,6 +37,14 @@ namespace {
     return Hash;
 }
 
+// 浮点字段按位入哈希(hashValue 仅接受整型; 位模式相等即状态相等 —— 0.0f
+// 与 -0.0f 位不同但管线状态语义等价, 按位即可, 不损失正确性)。
+[[nodiscard]] uint32_t floatBits(float Value) noexcept {
+    uint32_t Bits = 0;
+    std::memcpy(&Bits, &Value, sizeof(Bits));
+    return Bits;
+}
+
 [[nodiscard]] uint64_t hashGraphicsPipeline(const GraphicsPipelineDescriptor &Desc) {
     uint64_t Hash = FnvOffsetBasis;
     if (Desc.Layout) {
@@ -79,6 +87,17 @@ namespace {
     hashValue(Hash, Desc.Rasterizer.DepthClamp ? 1u : 0u);
     hashValue(Hash, Desc.Rasterizer.Discard ? 1u : 0u);
     hashValue(Hash, Desc.Rasterizer.DepthBiasEnable ? 1u : 0u);
+    // 评审修复: bias 值/线宽仅在被声明为动态状态时才能从键中剔除 ——
+    // 此前无条件缺失, 静态声明下仅 bias 值不同的管线键碰撞 → 引擎去重/
+    // 磁盘缓存绑定错误 PSO。
+    if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthBias)) {
+        hashValue(Hash, floatBits(Desc.Rasterizer.DepthBiasConstant));
+        hashValue(Hash, floatBits(Desc.Rasterizer.DepthBiasClamp));
+        hashValue(Hash, floatBits(Desc.Rasterizer.DepthBiasSlope));
+    }
+    if (!Desc.DynamicStates.hasAny(EDynamicState_t::LineWidth)) {
+        hashValue(Hash, floatBits(Desc.Rasterizer.LineWidth));
+    }
     // 深度/模板(动态字段剔除)
     const bool HasDepth = Desc.Rendering.DepthFormat != EFormat::Undefined || Desc.Rendering.StencilFormat != EFormat::Undefined;
     if (HasDepth) {
@@ -86,7 +105,28 @@ namespace {
         if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthWriteEnable)) hashValue(Hash, Desc.DepthStencil.DepthWrite ? 1u : 0u);
         if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthCompareOp)) hashValue(Hash, static_cast<uint32_t>(Desc.DepthStencil.DepthCompare));
         hashValue(Hash, Desc.DepthStencil.DepthBoundsTest ? 1u : 0u);
+        if (!Desc.DynamicStates.hasAny(EDynamicState_t::DepthBounds)) {
+            hashValue(Hash, floatBits(Desc.DepthStencil.MinDepthBounds));
+            hashValue(Hash, floatBits(Desc.DepthStencil.MaxDepthBounds));
+        }
         if (!Desc.DynamicStates.hasAny(EDynamicState_t::StencilTestEnable)) hashValue(Hash, Desc.DepthStencil.StencilTest ? 1u : 0u);
+        if (Desc.DepthStencil.StencilTest) {
+            // 评审修复: 模板面状态(操作/比较/掩码/参考)此前完全不入键 ——
+            // 仅模板参数不同的管线键碰撞。各字段按对应动态状态剔除。
+            const auto hashFace = [&](StencilFaceState const& Face) {
+                if (!Desc.DynamicStates.hasAny(EDynamicState_t::StencilOp)) {
+                    hashValue(Hash, static_cast<uint32_t>(Face.Fail));
+                    hashValue(Hash, static_cast<uint32_t>(Face.Pass));
+                    hashValue(Hash, static_cast<uint32_t>(Face.DepthFail));
+                }
+                hashValue(Hash, static_cast<uint32_t>(Face.Compare));
+                if (!Desc.DynamicStates.hasAny(EDynamicState_t::StencilCompareMask)) hashValue(Hash, Face.CompareMask);
+                if (!Desc.DynamicStates.hasAny(EDynamicState_t::StencilWriteMask)) hashValue(Hash, Face.WriteMask);
+                if (!Desc.DynamicStates.hasAny(EDynamicState_t::StencilReference)) hashValue(Hash, Face.Reference);
+            };
+            hashFace(Desc.DepthStencil.Front);
+            hashFace(Desc.DepthStencil.Back);
+        }
     }
     // 混合
     for (uint32_t I = 0; I < Desc.Rendering.ColorAttachmentCount; ++I) {
@@ -95,8 +135,22 @@ namespace {
         hashValue(Hash, static_cast<uint32_t>(A.Color.Src));
         hashValue(Hash, static_cast<uint32_t>(A.Color.Dst));
         hashValue(Hash, static_cast<uint32_t>(A.Color.Op));
-        hashValue(Hash, A.WriteMask.Value);
+        // 评审修复: Alpha 三元组此前缺失(颜色与 alpha 混合可独立不同)
+        hashValue(Hash, static_cast<uint32_t>(A.Alpha.Src));
+        hashValue(Hash, static_cast<uint32_t>(A.Alpha.Dst));
+        hashValue(Hash, static_cast<uint32_t>(A.Alpha.Op));
+        hashValue(Hash, static_cast<uint32_t>(A.WriteMask.Value));   // uint8 → 显式扩宽(防移位溢出告警)
     }
+    // 评审修复: LogicOp(静态管线状态)与多重采样状态此前整体不入键
+    hashValue(Hash, Desc.Blend.LogicOpEnable ? 1u : 0u);
+    if (Desc.Blend.LogicOpEnable) {
+        hashValue(Hash, static_cast<uint32_t>(Desc.Blend.LogicOp));
+    }
+    hashValue(Hash, Desc.Multisample.SampleShading ? 1u : 0u);
+    hashValue(Hash, floatBits(Desc.Multisample.MinSampleShading));
+    hashValue(Hash, Desc.Multisample.SampleMask);
+    hashValue(Hash, Desc.Multisample.AlphaToCoverage ? 1u : 0u);
+    hashValue(Hash, Desc.Multisample.AlphaToOne ? 1u : 0u);
     // 渲染签名
     for (uint32_t I = 0; I < Desc.Rendering.ColorAttachmentCount; ++I) {
         hashValue(Hash, static_cast<uint32_t>(Desc.Rendering.ColorFormats[I]));
@@ -299,9 +353,8 @@ std::shared_ptr<RPipelineLayout> createVulkanPipelineLayout(VulkanDevice &Device
 }
 
 std::shared_ptr<RPipelineCache> createVulkanPipelineCache(VulkanDevice &Device, const PipelineCacheDescriptor &Desc) {
-    vk::PipelineCacheCreateInfo Info({}, Desc.InitialData.size(),
-                                     Desc.InitialData.empty() ? nullptr : Desc.InitialData.data());
-    vk::raii::PipelineCache Cache = Device.handle().createPipelineCache(Info);
+    // 评审修复: 此前先 createPipelineCache 再立即析构(空转一次内核缓存
+    // 创建+销毁), 包装器构造器内部自建真正的 vk::PipelineCache。
     return std::make_shared<VulkanPipelineCache>(&Device, Desc);
 }
 

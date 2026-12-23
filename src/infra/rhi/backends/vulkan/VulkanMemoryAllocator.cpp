@@ -210,11 +210,23 @@ void VulkanMemoryAllocation::flush(DeviceSizeType InOffset, DeviceSizeType Size)
     if (InOffset > ReservedSize) {
         return;
     }
-    const DeviceSizeType End = Size == 0 ? ReservedSize : std::min(ReservedSize, InOffset + Size);
-    const DeviceSizeType AlignedBegin = (InOffset / NonCoherentAtomSize) * NonCoherentAtomSize;
-    const DeviceSizeType AlignedEnd = ((End + NonCoherentAtomSize - 1) / NonCoherentAtomSize) * NonCoherentAtomSize;
-    const vk::MappedMemoryRange Range{ Block->vkMemory(), Offset + AlignedBegin,
-                                       std::min(Block->size() - Offset, AlignedEnd - AlignedBegin) };
+    // 评审修复: 范围按"块内绝对偏移"对齐 —— 子分配的块内起点 Offset 未必是
+    // nonCoherentAtomSize 倍数, 原实现 Offset+AlignedBegin 仍不对齐
+    // (VUID-vkFlushMappedMemoryRanges-00687), 且长度口径混杂; 现按绝对区间
+    // 向下/向上对齐到原子粒度并钳到块边界。
+    const DeviceSizeType AbsBegin = Offset + InOffset;
+    const DeviceSizeType AbsEnd = Size == 0
+                                      ? Offset + ReservedSize
+                                      : std::min(Offset + ReservedSize, AbsBegin + Size);
+    const DeviceSizeType AlignedBegin = (AbsBegin / NonCoherentAtomSize) * NonCoherentAtomSize;
+    const DeviceSizeType AlignedEnd =
+        ((AbsEnd + NonCoherentAtomSize - 1) / NonCoherentAtomSize) * NonCoherentAtomSize;
+    const DeviceSizeType RangeOffset = std::min(AlignedBegin, Block->size());
+    const DeviceSizeType RangeEnd = std::min(AlignedEnd, Block->size());
+    if (RangeEnd <= RangeOffset) {
+        return;
+    }
+    const vk::MappedMemoryRange Range{ Block->vkMemory(), RangeOffset, RangeEnd - RangeOffset };
     Device->handle().flushMappedMemoryRanges(vk::ArrayProxy<const vk::MappedMemoryRange>(Range));
 }
 
@@ -229,11 +241,20 @@ void VulkanMemoryAllocation::invalidate(DeviceSizeType InOffset, DeviceSizeType 
     if (InOffset > ReservedSize) {
         return;
     }
-    const DeviceSizeType End = Size == 0 ? ReservedSize : std::min(ReservedSize, InOffset + Size);
-    const DeviceSizeType AlignedBegin = (InOffset / NonCoherentAtomSize) * NonCoherentAtomSize;
-    const DeviceSizeType AlignedEnd = ((End + NonCoherentAtomSize - 1) / NonCoherentAtomSize) * NonCoherentAtomSize;
-    const vk::MappedMemoryRange Range{ Block->vkMemory(), Offset + AlignedBegin,
-                                       std::min(Block->size() - Offset, AlignedEnd - AlignedBegin) };
+    // 评审修复: 与 flush 同一对齐修正(块内绝对区间对齐 + 钳块边界)。
+    const DeviceSizeType AbsBegin = Offset + InOffset;
+    const DeviceSizeType AbsEnd = Size == 0
+                                      ? Offset + ReservedSize
+                                      : std::min(Offset + ReservedSize, AbsBegin + Size);
+    const DeviceSizeType AlignedBegin = (AbsBegin / NonCoherentAtomSize) * NonCoherentAtomSize;
+    const DeviceSizeType AlignedEnd =
+        ((AbsEnd + NonCoherentAtomSize - 1) / NonCoherentAtomSize) * NonCoherentAtomSize;
+    const DeviceSizeType RangeOffset = std::min(AlignedBegin, Block->size());
+    const DeviceSizeType RangeEnd = std::min(AlignedEnd, Block->size());
+    if (RangeEnd <= RangeOffset) {
+        return;
+    }
+    const vk::MappedMemoryRange Range{ Block->vkMemory(), RangeOffset, RangeEnd - RangeOffset };
     Device->handle().invalidateMappedMemoryRanges(vk::ArrayProxy<const vk::MappedMemoryRange>(Range));
 }
 

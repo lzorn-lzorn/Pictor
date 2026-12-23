@@ -10,7 +10,8 @@
 //     由 infra 提供的真实 main(infra/launcher/host/HostMain.cpp)转发调用
 //     PictorMain —— 使用者照常写 int main(int argc, char** argv), 常见写法:
 //         return infra::RunPictorHost(argc, argv);   // 模块化宿主流程
-//     或自行驱动 infra::InfraDriver(完全自定义生命周期 / 无窗口工具).
+//     或自行驱动 infra::InfraDriver(完全自定义生命周期 / 无窗口工具;
+//     分阶段初始化 API 见 docs/自定义宿主main.md §3).
 //
 //   定义 PICTOR_MAIN_HANDLED(使用者自持入口):
 //     不注入不改名; 使用者提供真实 main, 不链接 InfraMain.

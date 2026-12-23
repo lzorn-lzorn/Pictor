@@ -83,9 +83,15 @@ VSOutput main(VSInput Input, uint InstanceId : SV_InstanceID)
                  + Instance.Model2 * P.z + Instance.Model3 * P.w;
     Out.Position  = mul(Frame.ViewProj, World);
     // 法线变换取左上 3×3(列主序 3×3 的列 = Model0..2 的 xyz)。
+    // 评审修复: 变换后归一化 —— 非均匀缩放下未归一化法线会随尺度失真
+    // (片元 rsqrt 归一化不能恢复"各分量被不同尺度缩放"的方向偏差);
+    // 严格意义上非均匀缩放需逆转置, 但需要完整逆矩阵(逐顶点代价过高且
+    // 布局无余量), 归一化覆盖纯缩放失真, 斜切(shear)仍为已知局限。
     float3 N3 = float3(Input.Normal.x, Input.Normal.y, Input.Normal.z);
-    Out.Normal    = Instance.Model0.xyz * N3.x + Instance.Model1.xyz * N3.y
-                  + Instance.Model2.xyz * N3.z;
+    float3 TNormal = Instance.Model0.xyz * N3.x + Instance.Model1.xyz * N3.y
+                   + Instance.Model2.xyz * N3.z;
+    float TNormalLen = dot(TNormal, TNormal);
+    Out.Normal = TNormalLen > 1e-8f ? TNormal * rsqrt(TNormalLen) : TNormal;
     Out.Color     = Input.Color * Instance.BaseColor;
     Out.WorldPos  = World.xyz;
     // 阴影禁用时 ShadowLightIndex = ~0 → 钳到 63(全零条目 → LightClip = 0,

@@ -62,11 +62,12 @@ void MeshRenderProxy::create(EInstanceKind Kind, EInstanceFlags Flags, MeshHandl
         PendingMaterialCount = static_cast<uint8_t>(Count);
         PendingAssets = true;
     }
-    // 初始变换在 Create 载荷内; 若 create 前已有缓冲变换(update 先于 create),
-    // 保留其为"最新值", 否则以初始变换为基准做后续变化检测。
-    if (!PendingTransform) {
-        LastLocalToWorld = LocalToWorld;
-    }
+    // 评审修复: create 的初始变换是调用时刻的最新值 —— 若 create 前已有
+    // 缓冲变换(update 先于 create), 其值是陈旧的, 握手后 flushPending 重放
+    // 会把初始变换覆盖回旧值(槽位显示过期变换)。create 吞并该待定变换,
+    // 以初始变换为后续变化检测基准。
+    PendingTransform = false;
+    LastLocalToWorld = LocalToWorld;
 
     flushPending(); // 立即尝试入队 Create(失败则 CreateSent 保持 false, 由 flush 重试)
 }

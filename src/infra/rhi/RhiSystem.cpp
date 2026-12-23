@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 
 namespace pictor::rhi {
@@ -102,9 +103,15 @@ void RhiThread::enqueueAcquire(uint32_t Slot, std::shared_ptr<RSemaphore> ImageA
 
 RhiThread::AcquireOutcome RhiThread::waitAcquireResult(uint32_t Slot) {
     std::unique_lock Lock(Mutex);
-    Condition.wait(Lock, [&] {
+    // 评审修复: 有界等待 —— 提交线程卡死(驱动/交换链异常)时调用方不得
+    // 永久阻塞; 超时返回空结果, beginFrame 视为失败跳过本帧并重试。
+    bool const Done = Condition.wait_for(Lock, std::chrono::seconds(5), [&] {
         return Stopping || Slot >= AcquireDone.size() || AcquireDone[Slot] != 0;
     });
+    if (!Done) {
+        std::fprintf(stderr, "[rhi] waitAcquireResult 超时(槽位 %u), 跳过本帧\n", Slot);
+        return {};
+    }
     if (Slot >= AcquireOutcomes.size()) {
         return {};
     }
@@ -154,9 +161,13 @@ void RhiThread::clearSlotCommitted(uint32_t Slot) noexcept {
     }
 }
 
-void RhiThread::waitSlotCommitted(uint32_t Slot) {
+bool RhiThread::waitSlotCommitted(uint32_t Slot) {
     std::unique_lock Lock(Mutex);
-    Condition.wait(Lock, [&] { return Stopping || Slot >= SlotCommitted.size() || SlotCommitted[Slot] != 0; });
+    // 评审修复: 有界等待(提交线程卡死防护), 超时返回 false 由调用方跳过
+    // 本帧; 与 waitAcquireResult 同一超时口径。
+    return Condition.wait_for(Lock, std::chrono::seconds(5), [&] {
+        return Stopping || Slot >= SlotCommitted.size() || SlotCommitted[Slot] != 0;
+    });
 }
 
 void RhiThread::run() noexcept {
@@ -275,8 +286,14 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
         Rhi = CreateVulkanRHI();
         Rhi->initialize(NativeWindowHandle);
 
-        // 引擎通过适配器索引选择(0 = 首选); 详细评分在 VulkanRHI 内部完成
-        Device = Rhi->createDevice(0, {});
+        // 引擎经适配器评分推荐选择设备(评审修复: 此前恒 createDevice(0),
+        // 评分体系形同虚设 —— 双 GPU 笔记本可能选中集显); 推荐索引越界时
+        // 回退 0。
+        uint32_t AdapterIndex = Rhi->getRecommendedAdapterIndex();
+        if (AdapterIndex >= Rhi->getAdapters().size()) {
+            AdapterIndex = 0;
+        }
+        Device = Rhi->createDevice(AdapterIndex, {});
         if (!Device) {
             Rhi.reset();
             return false;
@@ -295,8 +312,10 @@ bool RhiSystem::initialize(void *NativeWindowHandle, uint32_t Width, uint32_t He
         SwapDesc.PreferredPresentMode = rhi::EPresentMode::Mailbox;
         SwapDesc.MinImageCount = 3;   // 多帧在途 + Mailbox 需要 ≥ 槽位数 + 1
         Swapchain = Device->createSwapchain(SwapDesc);
-        SwapchainWidth = Width;
-        SwapchainHeight = Height;
+        // 评审修复: 记录实际选中尺寸(surface caps 可能钳制请求尺寸), 而非
+        // 请求值 —— 渲染目标/视口必须与交换链真实 extent 一致。
+        SwapchainWidth = Swapchain->getDescriptor().Width;
+        SwapchainHeight = Swapchain->getDescriptor().Height;
 
         // 帧槽位: 每槽独立 fence + acquire 完成信号量
         Slots.resize(FramesInFlight);
@@ -363,14 +382,21 @@ std::optional<RhiSystem::FrameSlot> RhiSystem::beginFrame() {
 
     // ① 提交确认栅栏: 确保该槽位上一轮提交已由 RhiThread 执行 —— 之后主线程
     //    对 fence 的 wait/reset 才不会与 vkQueueSubmit 构成跨线程使用冲突
-    SubmitThread.waitSlotCommitted(Index);
+    if (!SubmitThread.waitSlotCommitted(Index)) {
+        std::fprintf(stderr, "[rhi] 槽位 %u 提交确认超时, 跳过本帧\n", Index);
+        return std::nullopt;
+    }
 
     // ② 等待该槽位上一帧 GPU 完成: 保证命令列表可复用.
     //    失败路径(fence 超时/设备丢失)不得消费槽位: 保持标志与 fence 原状,
     //    下一轮 beginFrame 重试 —— 否则标志已被清掉而不再有新提交, 会在
     //    waitSlotCommitted 上永久阻塞(macOS MoltenVK 窗口刚显示时 acquire
     //    常返回 OutOfDate, 该路径必然会被走到, 原实现因此死锁).
-    if (!Slot.Fence->wait(rhi::InfiniteTimeout)) {
+    //    评审修复: fence 等待改有界超时(GPU 挂起时不再永久阻塞主/渲染线程;
+    //    超时帧跳过, 下轮重试)。
+    constexpr uint64_t SlotWaitTimeoutNs = 5'000'000'000ull;   // 5s
+    if (!Slot.Fence->wait(SlotWaitTimeoutNs)) {
+        std::fprintf(stderr, "[rhi] 槽位 %u fence 等待超时(可能 GPU 挂起), 跳过本帧\n", Index);
         return std::nullopt;
     }
     if (!Slot.List) {
@@ -460,8 +486,18 @@ void RhiSystem::onResize(uint32_t Width, uint32_t Height) {
         // (waitIdle 内 defrag 的独占提交与帧提交锁不互斥, 见 Resize 任务).
         SubmitThread.enqueueResize(Width, Height);
         SubmitThread.waitResizeDone();
-        SwapchainWidth = Width;
-        SwapchainHeight = Height;
+        // 评审修复: 实际选中尺寸以交换链为准(surface caps 钳制); 重建后图像
+        // 数可能变化(驱动/呈现引擎重新选择) —— 渲染完成信号量按图像维度
+        // 分配必须同步重建, 否则 submitFrame 以旧索引取空信号量, 提交崩溃。
+        if (Swapchain->getImageCount() > 0) {
+            SwapchainWidth = Swapchain->getDescriptor().Width;
+            SwapchainHeight = Swapchain->getDescriptor().Height;
+            RenderFinishedByImage.clear();
+            RenderFinishedByImage.resize(Swapchain->getImageCount());
+            for (auto &Semaphore : RenderFinishedByImage) {
+                Semaphore = Device->createSemaphore();
+            }
+        }
     } catch (const std::exception &Error) {
         std::fprintf(stderr, "[rhi] 交换链重建失败: %s\n", Error.what());
     }

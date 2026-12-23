@@ -17,7 +17,9 @@
 #include <caelum/widgets/ImageWidget.hpp>
 #include <caelum/widgets/TextWidget.hpp>
 
-#include <engine/module/UISubsystem.hpp>
+#if defined(PICTOR_WITH_ENGINE) && PICTOR_WITH_ENGINE
+#include <engine/module/UISubsystem.hpp>   // UISubsystem 位于 engine 侧, 仅引擎路径可链接
+#endif
 
 #include <infra/logger/Logger.hpp>
 #include <infra/math/Quaternion.hpp>
@@ -149,10 +151,13 @@ void Game::loadUI() {
     for (std::string const& W : Loaded->Warnings) {
         LOG_WARNING(LogGame, "UI 加载告警: {}", W);
     }
+#if defined(PICTOR_WITH_ENGINE) && PICTOR_WITH_ENGINE
     // 窗口 schema 机制 → 平台窗口(title/size/min-max/层级/zorder/置顶/可调; A2).
+    // 仅引擎路径存在 UISubsystem(engine 侧); 路径 B 无引擎, 跳过该接线.
     if (UISub) {
         UISub->applyWindowSchema(Loaded->Schema);
     }
+#endif
     UITree = std::move(Loaded->Root);
     caelum::ui::Widget* Tree = UITree.get();
     // 加载出来的根 Canvas 铺满 UIRoot(拉伸锚点: 0,0 → 1,1; 根节点本身无 slot 可写).

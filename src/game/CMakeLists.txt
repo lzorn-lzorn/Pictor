@@ -14,6 +14,12 @@ add_library(Game MODULE
 
 target_include_directories(Game PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
+# PICTOR_WITH_ENGINE 以预处理器宏注入本目标: Game.cpp 中引擎专属接线
+# (UISubsystem 的窗口 schema 应用)仅在引擎路径编译 —— 路径 B 不构建引擎,
+# 引用 engine 侧符号会导致 libGame.so 链接失败.
+target_compile_definitions(Game PRIVATE
+    PICTOR_WITH_ENGINE=$<BOOL:${PICTOR_WITH_ENGINE}>)
+
 if(PICTOR_WITH_ENGINE)
     target_sources(Game PRIVATE
         module/GameModule.cpp

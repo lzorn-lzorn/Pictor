@@ -20,11 +20,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <utility>
 
 namespace pictor::mirfak::scene {
+
+namespace {
+    // Static 实例收 UpdateTransform 的协议违例计数(日志降频, 评审修复)。
+    std::atomic<uint64_t> StaticTransformViolationCount{0};
+} // namespace
 
 // ============================================================================
 // v1 快照路径(行为不变)
@@ -245,9 +251,16 @@ void RenderScene::applyCommand(SceneCommand const& Command)
             if (hasFlag(Instances[Command.Slot].Flags, EInstanceFlags::Static)) {
                 // 协议违例: 静态实例不允许收变换命令(报告 §4.2)。
                 assert(false && "Static 实例收到 UpdateTransform(协议违例)");
-                std::fprintf(stderr,
-                             "[RenderScene] Static 实例(slot=%u)收到 UpdateTransform, 已丢弃\n",
-                             Command.Slot);
+                // 评审修复: 日志降频 —— 此前每命令一次 stderr 刷屏(违规
+                // 高频调用时日志风暴); 前 3 次逐条, 之后每 1000 次一条。
+                uint64_t const Count =
+                    StaticTransformViolationCount.fetch_add(1, std::memory_order_relaxed);
+                if (Count < 3 || Count % 1000 == 0) {
+                    std::fprintf(stderr,
+                                 "[RenderScene] Static 实例(slot=%u)收到 UpdateTransform, "
+                                 "已丢弃(累计 %llu 次)\n",
+                                 Command.Slot, static_cast<unsigned long long>(Count + 1));
+                }
                 break;
             }
             applyUpdateTransform(Command.Slot, Payload.LocalToWorld);
@@ -438,15 +451,17 @@ void RenderScene::endFrame()
     uint32_t const Front = TransformFrontIndex;
     uint32_t const Back = Front ^ 1;
 
+    // 评审修复: 原实现每槽位 std::find(TouchedSlotsThisFrame) → O(n×m),
+    // 大量实例时帧尾成为热点; 排序后二分查找 → O((n+m)log m)。
+    std::sort(TouchedSlotsThisFrame.begin(), TouchedSlotsThisFrame.end());
     for (uint32_t Slot = 1; Slot < Instances.size(); ++Slot) {
         RSceneInstance const& Instance = Instances[Slot];
         if (Instance.BvhLeaf == Bvh::InvalidNode) {
             continue; // 空闲槽
         }
         // 本帧收到变换命令的槽位: Prev 已由命令写入, 跳过覆盖。
-        bool const Touched = std::find(TouchedSlotsThisFrame.begin(),
-                                       TouchedSlotsThisFrame.end(), Slot)
-                             != TouchedSlotsThisFrame.end();
+        bool const Touched = std::binary_search(TouchedSlotsThisFrame.begin(),
+                                                TouchedSlotsThisFrame.end(), Slot);
         if (Touched) {
             continue;
         }

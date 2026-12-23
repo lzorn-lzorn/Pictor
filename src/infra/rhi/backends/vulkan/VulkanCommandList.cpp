@@ -41,8 +41,8 @@ struct State2 {
     vk::ImageLayout Layout{vk::ImageLayout::eUndefined};
 };
 
-[[nodiscard]] State2 mapResourceState2(EResourceState State) noexcept {
-    const auto S = mapResourceState(State);
+[[nodiscard]] State2 mapResourceState2(EResourceState State, bool ReadOnlyDepthLayout = false) noexcept {
+    const auto S = mapResourceState(State, ReadOnlyDepthLayout);
     State2 Out;
     Out.Access = vk::AccessFlags2{ static_cast<uint32_t>(S.Access) };
     Out.Stage = vk::PipelineStageFlags2{ static_cast<uint32_t>(S.Stage) };
@@ -116,8 +116,34 @@ void VulkanCommandList::begin() {
         if (!Desc.Inheritance) {
             throw std::runtime_error("begin: 二级命令列表必须提供 Inheritance");
         }
-        const vk::RenderPass RenderPass = Device->getRenderPassForSignature(Desc.Inheritance->Signature);
-        vk::CommandBufferInheritanceInfo Inheritance(RenderPass, Desc.Inheritance->SubpassIndex);
+        vk::CommandBufferInheritanceInfo Inheritance{};
+        if (Device->capabilities().DynamicRendering) {
+            // 评审修复: 动态渲染路径下 renderPass 必须为空、经 pNext 提供
+            // VkCommandBufferInheritanceRenderingInfo(颜色/深度/模板格式 +
+            // 采样数)。此前用真实 RenderPass 作继承, 主列表却走
+            // vkCmdBeginRendering → executeSecondary 违反
+            // VUID-vkCmdExecuteCommands-commandBuffer-06019/06024。
+            // 注: 按系统 vulkan.hpp 头的位置构造签名赋值(无 setter 生成)。
+            std::vector<vk::Format> ColorFormats;
+            ColorFormats.reserve(Desc.Inheritance->Signature.ColorAttachmentCount);
+            for (uint32_t I = 0; I < Desc.Inheritance->Signature.ColorAttachmentCount; ++I) {
+                ColorFormats.push_back(toVkFormat(Desc.Inheritance->Signature.ColorFormats[I]));
+            }
+            vk::CommandBufferInheritanceRenderingInfo RenderingInheritance{
+                vk::RenderingFlags{},
+                0,
+                static_cast<uint32_t>(ColorFormats.size()),
+                ColorFormats.empty() ? nullptr : ColorFormats.data(),
+                toVkFormat(Desc.Inheritance->Signature.DepthFormat),
+                toVkFormat(Desc.Inheritance->Signature.StencilFormat),
+                toVkSampleCount(Desc.Inheritance->Signature.Samples),
+            };
+            Inheritance = vk::CommandBufferInheritanceInfo(nullptr, 0, {}, {}, {}, {},
+                                                           &RenderingInheritance);
+        } else {
+            const vk::RenderPass RenderPass = Device->getRenderPassForSignature(Desc.Inheritance->Signature);
+            Inheritance = vk::CommandBufferInheritanceInfo(RenderPass, Desc.Inheritance->SubpassIndex);
+        }
         Info.setPInheritanceInfo(&Inheritance);
     } else {
         Info.setFlags(vk::CommandBufferUsageFlagBits::eOneTimeSubmit);
@@ -194,16 +220,18 @@ void VulkanCommandList::barriersLegacy(std::span<const GlobalBarrier> Global,
     std::vector<vk::BufferMemoryBarrier> BufBars;
     std::vector<vk::ImageMemoryBarrier> ImgBars;
     vk::PipelineStageFlags SrcStage{}, DstStage{};
+    // 深度只读布局能力(maintenance2/1.1)决定 DepthStencilRead 的布局选择
+    const bool ReadOnlyDepth = Device->capabilities().DepthStencilReadOnlyLayout;
     for (const auto &G : Global) {
-        const auto S = mapResourceState(G.Before);
-        const auto D = mapResourceState(G.After);
+        const auto S = mapResourceState(G.Before, ReadOnlyDepth);
+        const auto D = mapResourceState(G.After, ReadOnlyDepth);
         MemBars.push_back({ S.Access, D.Access });
         SrcStage |= S.Stage;
         DstStage |= D.Stage;
     }
     for (const auto &B : Buffers) {
-        const auto S = mapResourceState(B.Before);
-        const auto D = mapResourceState(B.After);
+        const auto S = mapResourceState(B.Before, ReadOnlyDepth);
+        const auto D = mapResourceState(B.After, ReadOnlyDepth);
         BufBars.push_back({ S.Access, D.Access,
                             B.SourceQueueFamily.value_or(QueueFamilyIgnored),
                             B.DestinationQueueFamily.value_or(QueueFamilyIgnored),
@@ -212,8 +240,8 @@ void VulkanCommandList::barriersLegacy(std::span<const GlobalBarrier> Global,
         DstStage |= D.Stage;
     }
     for (const auto &I : Images) {
-        const auto S = mapResourceState(I.Before);
-        const auto D = mapResourceState(I.After);
+        const auto S = mapResourceState(I.Before, ReadOnlyDepth);
+        const auto D = mapResourceState(I.After, ReadOnlyDepth);
         ImgBars.push_back({ S.Access, D.Access, S.Layout, D.Layout,
                             I.SourceQueueFamily.value_or(QueueFamilyIgnored),
                             I.DestinationQueueFamily.value_or(QueueFamilyIgnored),
@@ -246,16 +274,18 @@ void VulkanCommandList::barriers2(std::span<const GlobalBarrier> Global,
     std::vector<vk::BufferMemoryBarrier2> BufBars;
     std::vector<vk::ImageMemoryBarrier2> ImgBars;
     vk::PipelineStageFlags2 SrcStage{}, DstStage{};
+    // 深度只读布局能力(maintenance2/1.1)决定 DepthStencilRead 的布局选择
+    const bool ReadOnlyDepth = Device->capabilities().DepthStencilReadOnlyLayout;
     for (const auto &G : Global) {
-        const auto S = mapResourceState2(G.Before);
-        const auto D = mapResourceState2(G.After);
+        const auto S = mapResourceState2(G.Before, ReadOnlyDepth);
+        const auto D = mapResourceState2(G.After, ReadOnlyDepth);
         MemBars.push_back({ S.Stage, S.Access, D.Stage, D.Access });
         SrcStage |= S.Stage;
         DstStage |= D.Stage;
     }
     for (const auto &B : Buffers) {
-        const auto S = mapResourceState2(B.Before);
-        const auto D = mapResourceState2(B.After);
+        const auto S = mapResourceState2(B.Before, ReadOnlyDepth);
+        const auto D = mapResourceState2(B.After, ReadOnlyDepth);
         BufBars.push_back({ S.Stage, S.Access, D.Stage, D.Access,
                             B.SourceQueueFamily.value_or(QueueFamilyIgnored),
                             B.DestinationQueueFamily.value_or(QueueFamilyIgnored),
@@ -264,8 +294,8 @@ void VulkanCommandList::barriers2(std::span<const GlobalBarrier> Global,
         DstStage |= D.Stage;
     }
     for (const auto &I : Images) {
-        const auto S = mapResourceState2(I.Before);
-        const auto D = mapResourceState2(I.After);
+        const auto S = mapResourceState2(I.Before, ReadOnlyDepth);
+        const auto D = mapResourceState2(I.After, ReadOnlyDepth);
         ImgBars.push_back({ S.Stage, S.Access, D.Stage, D.Access, S.Layout, D.Layout,
                             I.SourceQueueFamily.value_or(QueueFamilyIgnored),
                             I.DestinationQueueFamily.value_or(QueueFamilyIgnored),
@@ -385,12 +415,38 @@ void VulkanCommandList::beginRendering(const RenderingInfo &Info) {
     }
     ActiveSignature = RenderingSignature{};
     for (const auto &C : Info.Colors) {
+        // 评审修复: 签名取"视图解析后格式"(视图覆盖格式可能异于图像格式;
+        // 视图描述 Format=Undefined 时继承图像格式), 且补记模板/采样数 ——
+        // 此前仅记颜色/深度图像格式, bindPipeline 校验面失配。
+        auto const* View = vkView(C.View);
+        EFormat const ViewFormat = View->getDescriptor().Format;
+        EFormat const ImageFormat =
+            static_cast<const VulkanImage *>(View->getImage().get())->getDescriptor().Format;
         ActiveSignature.ColorFormats[ActiveSignature.ColorAttachmentCount] =
-            static_cast<const VulkanImage *>(vkView(C.View)->getImage().get())->getDescriptor().Format;
+            ViewFormat != EFormat::Undefined ? ViewFormat : ImageFormat;
+        if (ActiveSignature.ColorAttachmentCount == 0) {
+            ActiveSignature.Samples =
+                static_cast<const VulkanImage *>(View->getImage().get())->getDescriptor().Samples;
+        }
         ++ActiveSignature.ColorAttachmentCount;
     }
     if (Info.DepthStencil && Info.DepthStencil->View) {
-        ActiveSignature.DepthFormat = static_cast<const VulkanImage *>(vkView(Info.DepthStencil->View)->getImage().get())->getDescriptor().Format;
+        auto const* View = vkView(Info.DepthStencil->View);
+        EFormat const ViewFormat = View->getDescriptor().Format;
+        EFormat const ImageFormat =
+            static_cast<const VulkanImage *>(View->getImage().get())->getDescriptor().Format;
+        EFormat const Resolved = ViewFormat != EFormat::Undefined ? ViewFormat : ImageFormat;
+        ActiveSignature.DepthFormat = Resolved;
+        // 模板格式: 仅当深度视图带 Stencil aspect 或深度格式本身含模板分量时
+        // 记入(与管线签名一致, 否则留 Undefined)。
+        const bool HasStencilAspect =
+            View->getDescriptor().Aspect == EImageAspect::Stencil ||
+            View->getDescriptor().Aspect == EImageAspect::DepthStencil;
+        if (HasStencilAspect || isStencilFormat(Resolved)) {
+            ActiveSignature.StencilFormat = Resolved;
+        }
+        ActiveSignature.Samples =
+            static_cast<const VulkanImage *>(View->getImage().get())->getDescriptor().Samples;
     }
 
     if (Device->capabilities().DynamicRendering) {
@@ -398,6 +454,8 @@ void VulkanCommandList::beginRendering(const RenderingInfo &Info) {
     } else {
         beginRenderingLegacy(Info);
     }
+    // 评审修复契约: 记录本渲染实例是否允许二级内容(executeSecondary 校验)。
+    RenderingAllowsSecondary = Info.AllowSecondaryContents;
     InsideRendering = true;
 }
 
@@ -432,6 +490,13 @@ void VulkanCommandList::beginRenderingDynamic(const RenderingInfo &Info) {
     vk::RenderingInfo Rendering({}, vk::Rect2D{ { Info.Area.X, Info.Area.Y }, { Width, Height } },
                                 Layers, 0, Colors, DepthAttachment.imageView ? &DepthAttachment : nullptr,
                                 StencilAttachment.imageView ? &StencilAttachment : nullptr);
+    // 评审修复(二级列表动态渲染契约): 仅当调用方声明 AllowSecondaryContents
+    // 才置 SECONDARY_COMMAND_BUFFERS 位 —— 恒置位会使内联 vkCmdDraw 违反
+    // VUID-vkCmdDraw-flags-10582(缺 INLINE 位), 而 INLINE 位需要嵌套命令
+    // 缓冲扩展(本 RHI 未启用)。默认 0 = 纯内联, 与历史行为一致。
+    if (Info.AllowSecondaryContents) {
+        Rendering.setFlags(vk::RenderingFlagBits::eContentsSecondaryCommandBuffers);
+    }
     Handle.beginRendering(Rendering);
 }
 
@@ -523,18 +588,36 @@ void VulkanCommandList::setDepthBounds(float Min, float Max) {
 
 void VulkanCommandList::setStencilCompareMask(uint32_t Front, uint32_t Back) {
     requireRecording("setStencilCompareMask");
-    // Vulkan 1.0: 仅 FRONT_AND_BACK(双面同值); 1.1+ 可逐面
-    Handle.setStencilCompareMask(vk::StencilFaceFlagBits::eFrontAndBack, Front);
+    // 评审修复: Back 参数此前被静默丢弃。1.0 设备仅支持 FRONT_AND_BACK(双面
+    // 同值, 取 Front); 1.1+ 逐面下发。
+    if (Device->context()->FeatureSet.getDeviceApiVersion() >= VK_API_VERSION_1_1) {
+        Handle.setStencilCompareMask(vk::StencilFaceFlagBits::eFront, Front);
+        Handle.setStencilCompareMask(vk::StencilFaceFlagBits::eBack, Back);
+    } else {
+        Handle.setStencilCompareMask(vk::StencilFaceFlagBits::eFrontAndBack, Front);
+    }
 }
 
 void VulkanCommandList::setStencilWriteMask(uint32_t Front, uint32_t Back) {
     requireRecording("setStencilWriteMask");
-    Handle.setStencilWriteMask(vk::StencilFaceFlagBits::eFrontAndBack, Front);
+    // 评审修复: 同上, Back 参数此前被静默丢弃。
+    if (Device->context()->FeatureSet.getDeviceApiVersion() >= VK_API_VERSION_1_1) {
+        Handle.setStencilWriteMask(vk::StencilFaceFlagBits::eFront, Front);
+        Handle.setStencilWriteMask(vk::StencilFaceFlagBits::eBack, Back);
+    } else {
+        Handle.setStencilWriteMask(vk::StencilFaceFlagBits::eFrontAndBack, Front);
+    }
 }
 
 void VulkanCommandList::setStencilReference(uint32_t Front, uint32_t Back) {
     requireRecording("setStencilReference");
-    Handle.setStencilReference(vk::StencilFaceFlagBits::eFrontAndBack, Front);
+    // 评审修复: 同上, Back 参数此前被静默丢弃。
+    if (Device->context()->FeatureSet.getDeviceApiVersion() >= VK_API_VERSION_1_1) {
+        Handle.setStencilReference(vk::StencilFaceFlagBits::eFront, Front);
+        Handle.setStencilReference(vk::StencilFaceFlagBits::eBack, Back);
+    } else {
+        Handle.setStencilReference(vk::StencilFaceFlagBits::eFrontAndBack, Front);
+    }
 }
 
 // ---- 扩展动态状态(特性门控) ----
@@ -641,14 +724,25 @@ void VulkanCommandList::bindPipeline(const std::shared_ptr<RPipeline> &Pipeline)
     auto *P = vkPipe(Pipeline);
     if (P->getType() == EPipelineType::Graphics) {
         requireInsideRendering("bindPipeline(图形)");
-        // 管线↔当前 pass 兼容性校验(附件格式)
-        if (P->renderingSignature().ColorAttachmentCount != ActiveSignature.ColorAttachmentCount) {
+        // 管线↔当前 pass 兼容性校验(附件格式/采样数; 评审修复: 深度/模板/
+        // 采样数此前不比对, 深度格式不匹配的管线照常绑定 → VUID/UB)。
+        auto const& Sig = P->renderingSignature();
+        if (Sig.ColorAttachmentCount != ActiveSignature.ColorAttachmentCount) {
             throw std::logic_error("bindPipeline: 管线颜色附件数与当前渲染通道不符");
         }
         for (uint32_t I = 0; I < ActiveSignature.ColorAttachmentCount; ++I) {
-            if (P->renderingSignature().ColorFormats[I] != ActiveSignature.ColorFormats[I]) {
+            if (Sig.ColorFormats[I] != ActiveSignature.ColorFormats[I]) {
                 throw std::logic_error("bindPipeline: 管线颜色附件格式与当前渲染通道不符");
             }
+        }
+        if (Sig.DepthFormat != ActiveSignature.DepthFormat) {
+            throw std::logic_error("bindPipeline: 管线深度格式与当前渲染通道不符");
+        }
+        if (Sig.StencilFormat != ActiveSignature.StencilFormat) {
+            throw std::logic_error("bindPipeline: 管线模板格式与当前渲染通道不符");
+        }
+        if (Sig.Samples != ActiveSignature.Samples) {
+            throw std::logic_error("bindPipeline: 管线采样数与当前渲染通道不符");
         }
     }
     Retained.retain(Pipeline);
@@ -966,8 +1060,12 @@ bool VulkanCommandList::traceRays(const TraceRaysDescriptor &Desc) {
     const auto Fn = Device->handle().getProcAddr("vkCmdTraceRaysKHR");
     if (!Fn) return false;
     auto TraceFn = reinterpret_cast<PFN_vkCmdTraceRaysKHR>(Fn);
-    // 每个 SBT region 单条记录: stride = size = 句柄对齐大小
-    const uint64_t HandleSize = 32;
+    // 每个 SBT region 单条记录: 句柄尺寸取设备实际值(评审修复: 硬编码 32
+    // 在 AMD 上错位 —— shaderGroupHandleSize 为 16B)。零值防御(属性未查询/
+    // 设备异常)时回退 32 并保持功能可运行。
+    const uint64_t HandleSize = Device->rayTracingPipelineProperties().shaderGroupHandleSize != 0
+                                    ? Device->rayTracingPipelineProperties().shaderGroupHandleSize
+                                    : 32;
     const uint64_t Stride = HandleSize;
     Retained.retain(Desc.RaygenShaderBindingTable);
     Retained.retain(Desc.MissShaderBindingTable);
@@ -1029,6 +1127,15 @@ void VulkanCommandList::endDebugLabel() {
 void VulkanCommandList::executeSecondary(std::span<const std::shared_ptr<RCommandList>> Lists) {
     requireRecording("executeSecondary");
     requireInsideRendering("executeSecondary");
+    // 评审修复契约: 动态渲染下执行二级列表要求本渲染实例声明过
+    // AllowSecondaryContents(否则 vkCmdBeginRendering 未置 SECONDARY 位,
+    // executeCommands 违反 VUID-vkCmdExecuteCommands-commandBuffer-06024);
+    // 明确报错优于校验层静默 UB。
+    if (Device->capabilities().DynamicRendering && !RenderingAllowsSecondary) {
+        throw std::logic_error(
+            "executeSecondary: 当前渲染实例未声明 AllowSecondaryContents"
+            "(动态渲染下执行二级列表必须显式声明; 且该 pass 内不得混发内联绘制)");
+    }
     std::vector<vk::CommandBuffer> Buffers;
     Buffers.reserve(Lists.size());
     for (const auto &List : Lists) {

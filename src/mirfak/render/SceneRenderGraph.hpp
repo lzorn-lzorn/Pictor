@@ -90,6 +90,14 @@ public:
     /** @brief 设备失效: 清空管线缓存(着色器/网格/材质经 RenderBackend)。 */
     void invalidateDeviceResources() noexcept;
 
+    /**
+     * @brief 录制异常回滚(RenderService 异常路径调用, 与 UIRenderer::
+     *        onFrameRecordingReset 对称): 本帧已录制的白图上传随命令列表
+     *        reset 作废 —— 重新挂起上传标记, 下帧 WhiteUploadPass 重录,
+     *        否则白图保持 Undefined 且永不再试(阴影禁用路径采样未定义深度)。
+     */
+    void onFrameRecordingReset() noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> Impl;

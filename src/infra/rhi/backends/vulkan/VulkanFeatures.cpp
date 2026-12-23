@@ -269,6 +269,11 @@ vk::PhysicalDeviceFeatures VulkanFeatureSet::buildCoreFeatures() const {
     Out.wideLines = CoreSupported.wideLines;
     Out.depthClamp = CoreSupported.depthClamp;
     Out.depthBounds = CoreSupported.depthBounds;
+    // 评审修复: 三特性此前漏启用 —— writeBackTo 却读取它们 → 恒报 false,
+    // 引擎误禁用 BC 压缩纹理/深度偏置钳制/精确遮挡查询。
+    Out.depthBiasClamp = CoreSupported.depthBiasClamp;
+    Out.occlusionQueryPrecise = CoreSupported.occlusionQueryPrecise;
+    Out.textureCompressionBC = CoreSupported.textureCompressionBC;
     Out.sampleRateShading = CoreSupported.sampleRateShading;
     Out.samplerAnisotropy = CoreSupported.samplerAnisotropy;
     Out.alphaToOne = CoreSupported.alphaToOne;

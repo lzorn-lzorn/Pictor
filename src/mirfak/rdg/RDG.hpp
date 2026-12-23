@@ -166,6 +166,11 @@ struct TextureDesc
     bool              External{false};     // 导入外部图像(交换链/持久 RT)
     std::shared_ptr<rhi::RImage> Imported; // External 时提供
     std::string_view  Name{};
+    // External 资源的跨帧进入状态: 编译状态机的初值(见 compileGraph)。
+    // 默认为 Undefined = 上帧内容丢弃(交换链 acquire 语义, 正确且必要);
+    // 需要跨帧保留内容(如 ClearBackbuffer=false 的 Load=Load 累积)时,
+    // 调用方须显式给出真实进入状态, 否则首屏障 Undefined→X 会丢弃内容。
+    ERdgState         InitialState{ERdgState::Undefined};
 
     bool operator==(TextureDesc const&) const = default;
 };
@@ -178,6 +183,8 @@ struct BufferDesc
     bool                External{false};
     std::shared_ptr<rhi::RBuffer> Imported;
     std::string_view    Name{};
+    // 同 TextureDesc::InitialState: 外部缓冲的跨帧进入状态(默认 Undefined)。
+    ERdgState           InitialState{ERdgState::Undefined};
 
     bool operator==(BufferDesc const&) const = default;
 };
@@ -239,6 +246,12 @@ struct RdgPlan
         ResourceId Resource;
         ERdgState  Before{ERdgState::Undefined};
         ERdgState  After{ERdgState::Undefined};
+        // 仅依赖屏障: Before == After(状态无变化)但存在跨 pass 的 RAW/WAW
+        // 依赖(典型: 相邻 render pass 的附件 Store→Load, 动态渲染路径下
+        // beginRendering 不插隐式依赖, 原生 Vulkan 属 UB)。执行器将其合并为
+        // 一次全局屏障(General→General = ALL_COMMANDS + MemoryRead|Write),
+        // 不做布局转换、不推进状态机。
+        bool       DependencyOnly{false};
     };
 
     struct PassPlan
@@ -415,6 +428,15 @@ public:
 
     /** @brief 帧末: 全部瞬态子分配交还当前槽位堆(下一轮同槽位帧复用)。 */
     void releaseTransient() noexcept;
+
+    /**
+     * @brief 设备失效清理(评审修复): 全部瞬态堆/材质化缓存/内存需求缓存/
+     *        执行期状态机绑定旧设备对象 —— 设备丢失重建后必须调用, 否则
+     *        新设备上继续复用旧设备资源(崩溃/黑图)。调用前提: 无在途录制
+     *        (渲染线程已 join), 与 RenderService::invalidateDeviceResources
+     *        同一窗口。
+     */
+    void invalidate() noexcept;
 
 private:
     friend struct PassContext;

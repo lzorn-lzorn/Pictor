@@ -1,4 +1,4 @@
-// UIWindow.hpp — 窗口描述与运行时窗口对象(补充方案 §1/§2/§3).
+// UIWindow.hpp
 //
 // 一个 json 窗口文件 = { version, schema, root }: schema 是窗口元数据
 // (UIWindowSchema), root 是控件树(经 UILoader 建树)。运行时对象 UIWindow
@@ -36,7 +36,7 @@ class UIWindowManager;
 class UIApplication;
 class UIMediaRouter;
 
-// ---- 窗口类型(WindowType): 缺省行为见补充方案 §1.6 ----
+// ---- 窗口类型(WindowType) ----
 // 通用窗口机制的枚举唯一事实在 infra(infra::EWindowType); caelum 以别名
 // 复用 —— Popup/Tooltip 的原生弹层语义由底层后端实现.
 using EWindowType = infra::EWindowType;
@@ -285,8 +285,7 @@ struct UIWindowSchema
     void setOwnedDefaultPosition(Vec2f Value) noexcept { OwnedDefaultPosition = Value; }
     void setChildrenLayout(EChildrenLayout Value) noexcept { ChildrenLayout = Value; }
     // "events" 对象 → 事件处理器 id(复合字段, 经 applyWindowEvents).
-    void setEventHandler(EWindowEvent Event, StringId HandlerId) noexcept
-    {
+    void setEventHandler(EWindowEvent Event, StringId HandlerId) noexcept {
         EventHandlers[static_cast<size_t>(Event)] = HandlerId;
     }
 };
@@ -327,7 +326,7 @@ public:
     [[nodiscard]] bool isMinimizedState() const noexcept { return StateValue == EWindowState::Minimized; }
 
     // ---- Z 序三元组 ----
-    // Layer 由窗口自身状态推导(§1.4): 弹层类型 > 模态(激活期) > 置顶 > 普通.
+    // Layer 由窗口自身状态推导: 弹层类型 > 模态(激活期) > 置顶 > 普通.
     [[nodiscard]] EWindowLayer layer() const noexcept
     {
         if (SchemaValue.WindowType == EWindowType::Popup ||

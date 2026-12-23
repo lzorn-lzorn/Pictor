@@ -1,5 +1,8 @@
 //
-// InfraDriver.cpp — 底层启动框架实现(内存/日志/任务池/窗口/RHI)
+// InfraDriver.cpp — 底层启动框架实现(内存/日志/watchdog/任务池/底层UI/RHI)
+//
+// 每个底层系统一个"初始化 / 关闭"对, 全部幂等: boot() 与 shutdown() 只是
+// 按固定顺序(逆序)编排这些分阶段原语; 劫持 main 的开发者可自行组合.
 //
 
 #include <infra/launcher/driver/InfraDriver.hpp>
@@ -23,24 +26,48 @@ InfraDriver::~InfraDriver() {
     shutdown();
 }
 
-std::expected<void, TaskError> InfraDriver::boot(DriverConfig const& Config) {
-    if (IsBooted) {
-        return {};   // 幂等
+// ======================= 分阶段初始化(幂等) ==============================
+
+std::expected<void, TaskError> InfraDriver::initializeMemory() {
+    if (MemoryReady) {
+        return {};   // 幂等; 分配器配置为进程级一次性操作
     }
 
     // ① 内存分配器 —— 必须在首次分配前配置
     AllocatorFacade::configure(AllocatorConfig{});
     // TODO: 从 DriverConfig 解析分配器参数(分片数 / 页保留 / 观测器绑定).
+    MemoryReady = true;
+    return {};
+}
+
+std::expected<void, TaskError> InfraDriver::initializeLogger(DriverConfig const& Config) {
+    if (LoggerStarted) {
+        return {};   // 幂等
+    }
 
     // ② 日志系统 —— 必须先于一切输出; 启动失败则引导失败(无处报告错误)
     runtime::Logger::Config LogConfig = runtime::Logger::DefaultConfig;
-    LogConfig.FilePath = "pictor.log";
+    LogConfig.FilePath = Config.LogFile;
     LogConfig.MinimumLevel = runtime::levels::Trace;
     if (!runtime::Logger::self().start(LogConfig)) {
         std::fprintf(stderr, "[pictor] 日志系统启动失败\n");
         return std::unexpected(makeScopeFailedError("日志系统启动失败"));
     }
     LoggerStarted = true;
+    LOG_INFO(LogDriver, "日志系统就绪(文件: {})", Config.LogFile);
+    return {};
+}
+
+std::expected<void, TaskError> InfraDriver::startWatchdog() {
+    if (WatchdogStarted) {
+        return {};   // 幂等; 成败均只尝试一次
+    }
+    if (!LoggerStarted) {
+        // 前置依赖校验: watchdog 的共享日志与 sink 转发都建立在日志系统之上
+        return std::unexpected(makeScopeFailedError(
+            "watchdog 依赖日志系统: 先调用 initializeLogger"));
+    }
+    WatchdogStarted = true;
 
     // ②.5 watchdog —— 日志就绪后立即拉起(引擎/游戏初始化期间崩溃同样被监控).
     // 失败不阻断启动: 监控是尽力而为服务, 引擎降级运行. 主进程日志经 sink
@@ -62,6 +89,13 @@ std::expected<void, TaskError> InfraDriver::boot(DriverConfig const& Config) {
             LOG_WARNING(LogDriver, "共享日志文件打开失败, 崩溃日志镜像不可用");
         }
     }
+    return {};
+}
+
+std::expected<void, TaskError> InfraDriver::initializeTaskPool(DriverConfig const& Config) {
+    if (TaskPool) {
+        return {};   // 幂等
+    }
 
     // ③ 任务线程池(之后 Task / TaskScope / Graph 才可用)
     TaskPool = std::make_unique<WorkerPool>(WorkerPoolConfig{
@@ -69,23 +103,147 @@ std::expected<void, TaskError> InfraDriver::boot(DriverConfig const& Config) {
         .EnablePrewarmThreadCache = true,
         .SpinCount                = 64,
     });
+    LOG_INFO(LogDriver, "任务线程池就绪(WorkerCount={})",
+             Config.WorkerCount == 0 ? "硬件并发" : std::to_string(Config.WorkerCount));
+    return {};
+}
 
-    // ④ 平台: 后端 + 窗口 + 事件源
+std::expected<void, TaskError> InfraDriver::initializePlatform(DriverConfig const& Config) {
+    if (Application) {
+        return {};   // 幂等
+    }
+
+    // ④ 底层 UI: 平台后端 + 窗口 + 事件源
     if (auto Result = bootPlatform(Config); !Result) {
-        shutdown();   // 回滚已就绪部分(幂等)
+        shutdownPlatform();   // 撤销本阶段的半成品(幂等)
         return Result;
+    }
+    return {};
+}
+
+std::expected<void, TaskError> InfraDriver::initializeRhi() {
+    if (RhiBooted) {
+        return {};   // 幂等
+    }
+    if (!Application) {
+        // 前置依赖校验: RHI 表面来自主窗口的原生句柄
+        return std::unexpected(makeScopeFailedError(
+            "RHI 依赖底层 UI: 先调用 initializePlatform"));
     }
 
     // ⑤ 渲染器: RHI 后端/设备/交换链/帧槽位 + RhiThread
     if (auto Result = bootRhi(); !Result) {
+        shutdownRhi();   // 兜底自清理(幂等; RhiSystem::initialize 失败已自撤销)
+        return Result;
+    }
+    return {};
+}
+
+// ============================ 全流程 ======================================
+
+std::expected<void, TaskError> InfraDriver::boot(DriverConfig const& Config) {
+    if (IsBooted) {
+        return {};   // 幂等
+    }
+
+    // infra 初始化(固定顺序; 任一阶段失败 → 全量逆序回滚):
+    //   ① 内存分配器 → ② 日志 → ②.5 watchdog → ③ 任务线程池 → ④ 底层 UI
+    //   → ⑤ RHI 渲染器.
+    if (auto Result = initializeMemory(); !Result) {
+        shutdown();   // 回滚已就绪部分(幂等)
+        return Result;
+    }
+    if (auto Result = initializeLogger(Config); !Result) {
+        shutdown();
+        return Result;
+    }
+    if (auto Result = startWatchdog(); !Result) {
+        shutdown();
+        return Result;
+    }
+    if (auto Result = initializeTaskPool(Config); !Result) {
+        shutdown();
+        return Result;
+    }
+    if (auto Result = initializePlatform(Config); !Result) {
+        shutdown();
+        return Result;
+    }
+    if (auto Result = initializeRhi(); !Result) {
         shutdown();
         return Result;
     }
 
     IsBooted = true;
-    LOG_INFO(LogDriver, "底层底座就绪(内存分配器/日志/任务线程池/窗口/RHI)");
+    LOG_INFO(LogDriver, "infra 初始化完成(内存分配器/日志/watchdog/线程池/底层UI/RHI)");
     return {};
 }
+
+// ======================= 分阶段关闭(幂等) =================================
+
+void InfraDriver::shutdownRhi() noexcept {
+    // ⑤ RHI: 排空在途帧 → 停 RhiThread → 释放设备/交换链
+    if (RhiBooted) {
+        if (pictor::rhi::RhiSystem::self().isInitialized()) {
+            pictor::rhi::RhiSystem::self().waitForAllFrames();
+        }
+        pictor::rhi::RhiSystem::self().shutdown();
+        RhiBooted = false;
+    }
+}
+
+void InfraDriver::shutdownPlatform() noexcept {
+    // ④ 底层 UI: 停平台后端(窗口随应用关闭销毁)
+    if (Application) {
+        Application->shutdown();
+        Application.reset();
+    }
+    MainWindow = InvalidWindow;
+}
+
+void InfraDriver::shutdownTaskPool() noexcept {
+    // ③ 任务线程池
+    if (TaskPool) {
+        TaskPool->requestStop();
+        TaskPool.reset();
+    }
+}
+
+void InfraDriver::stopWatchdog() noexcept {
+    // ②.5 watchdog: 注销日志 sink → GracefulStop 握手(≤500ms), watchdog 收尾退出
+    if (!Watchdog) {
+        return;
+    }
+    if (LoggerStarted && WatchdogSinkId != 0) {
+        runtime::Logger::self().flush();               // 末批日志仍转发给 watchdog
+        (void)runtime::Logger::self().unregisterSink(WatchdogSinkId);
+        WatchdogSinkId = 0;
+    }
+    Watchdog->stop();
+    Watchdog = nullptr;
+    WatchdogStarted = false;
+}
+
+void InfraDriver::shutdownLogger() noexcept {
+    // ② 日志系统(收尾, 此后一切输出回到 stderr)
+    if (LoggerStarted) {
+        LOG_INFO(LogDriver, "底层底座已关闭");
+        runtime::Logger::self().stop();
+        LoggerStarted = false;
+    }
+}
+
+void InfraDriver::shutdown() noexcept {
+    // 逆序: RHI → 底层 UI → 任务池 → watchdog → 日志(幂等可重入)
+    shutdownRhi();
+    shutdownPlatform();
+    shutdownTaskPool();
+    stopWatchdog();
+    shutdownLogger();
+    IsBooted = false;
+}
+
+// ============================ 平台/RHI 明细 ================================
 
 std::expected<void, TaskError> InfraDriver::bootPlatform(DriverConfig const& Config) {
     Application = std::make_unique<GenericApplication>();
@@ -111,7 +269,7 @@ std::expected<void, TaskError> InfraDriver::bootPlatform(DriverConfig const& Con
             "窗口创建失败: " + Error.Message));
     }
 
-    LOG_INFO(LogDriver, "平台就绪(SDL3 底座, 主窗口 {}x{})",
+    LOG_INFO(LogDriver, "底层 UI 就绪(SDL3 底座, 主窗口 {}x{})",
              Config.WindowWidth, Config.WindowHeight);
     return {};
 }
@@ -142,6 +300,8 @@ std::expected<void, TaskError> InfraDriver::bootRhi() {
 pictor::rhi::RhiSystem& InfraDriver::getRhi() noexcept {
     return pictor::rhi::RhiSystem::self();
 }
+
+// ============================ 帧级服务 ====================================
 
 FrameInputState const& InfraDriver::pollFrameInput() noexcept {
     if (Watchdog) {
@@ -220,41 +380,6 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
     WindowManager.finalizeWindowMotion();
     WindowManager.flushDestroyedWindows();
     return FrameInput;
-}
-
-void InfraDriver::shutdown() noexcept {
-    // 逆序: RHI → 平台 → 任务池 → 日志(幂等可重入)
-    if (RhiBooted) {
-        if (pictor::rhi::RhiSystem::self().isInitialized()) {
-            pictor::rhi::RhiSystem::self().waitForAllFrames();
-        }
-        pictor::rhi::RhiSystem::self().shutdown();
-        RhiBooted = false;
-    }
-    if (Application) {
-        Application->shutdown();
-        Application.reset();
-    }
-    MainWindow = InvalidWindow;
-    if (TaskPool) {
-        TaskPool->requestStop();
-        TaskPool.reset();
-    }
-    if (LoggerStarted) {
-        LOG_INFO(LogDriver, "底层底座已关闭");
-        if (Watchdog) {
-            if (WatchdogSinkId != 0) {
-                runtime::Logger::self().flush();               // 末批日志仍转发给 watchdog
-                (void)runtime::Logger::self().unregisterSink(WatchdogSinkId);
-                WatchdogSinkId = 0;
-            }
-            Watchdog->stop();   // GracefulStop 握手(≤500ms), watchdog 收尾退出
-            Watchdog = nullptr;
-        }
-        runtime::Logger::self().stop();
-        LoggerStarted = false;
-    }
-    IsBooted = false;
 }
 
 } // namespace infra

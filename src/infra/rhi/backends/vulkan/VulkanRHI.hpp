@@ -47,6 +47,9 @@ public:
     [[nodiscard]] ESupportedBackendAPI getBackendAPI() const override { return ESupportedBackendAPI::Vulkan; }
     [[nodiscard]] uint32_t getBackendVersion() const override { return BackendVersion; }
     [[nodiscard]] std::span<const AdapterInfo> getAdapters() const override { return Adapters; }
+    // 评审修复: 评分推荐暴露给 RhiSystem(此前评分只记录不消费, 双 GPU
+    // 笔记本可能固定选 0 号集显); 覆盖 IRHI 默认实现。
+    [[nodiscard]] uint32_t getRecommendedAdapterIndex() const noexcept override { return RecommendedAdapter; }
     std::shared_ptr<RDevice> createDevice(uint32_t AdapterIndex, const DeviceRequirements &Requirements = {}) override;
     bool recoverSurface(const void *NativeWindowHandle) override;
 
@@ -54,8 +57,6 @@ public:
     [[nodiscard]] VulkanContextPtr context() noexcept { return Context; }
     [[nodiscard]] const VulkanContextPtr &context() const noexcept { return Context; }
     [[nodiscard]] uint32_t apiVersion() const noexcept { return ApiVersion; }
-    // 按评分推荐适配器(createDevice 的默认索引来源)
-    [[nodiscard]] uint32_t getRecommendedAdapterIndex() const noexcept { return RecommendedAdapter; }
 
 private:
     void createInstance();

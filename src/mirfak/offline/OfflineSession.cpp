@@ -13,6 +13,7 @@
 #include <mirfak/offline/OfflineSession.hpp>
 
 #include <mirfak/core/RenderBackend.hpp>
+#include <mirfak/core/UploadManager.hpp>
 #include <mirfak/rdg/RDG.hpp>
 #include <mirfak/render/SceneRenderGraph.hpp>
 #include <mirfak/scene/RenderScene.hpp>
@@ -215,6 +216,11 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         Impl->CommandList->reset();
         Impl->CommandList->begin();
 
+        // 评审修复: 上传槽位 0 帧首复位(与实时路径 RenderService::recordFrame
+        // 的 uploads().beginFrame 对称) —— 此前离线路径游标从不回收, staging
+        // 区随帧单调增长(当前无 stage 调用属潜伏缺陷)。
+        Impl->Backend->uploads().beginFrame(0);
+
         // UI 槽位 0 + 纹理命令/白图上传消费(渲染通道外; 与实时路径同源);
         // RDG 瞬态堆槽位 0 + 跨帧别名屏障(上一帧 fence 已 waitForPending)。
         Impl->Backend->ui().setFrameSlot(0);
@@ -311,6 +317,9 @@ std::vector<std::byte> OfflineSession::readback()
         Impl->Pending = false;
         return {};
     }
+    // 评审修复: 非 HostCoherent 平台(GPUToCPU 回退路径)必须先 invalidate,
+    // 否则读到陈旧映射内容(与 RenderService 时间戳读回同模式)。
+    Impl->Readback->invalidate(0, Impl->Readback->getDescriptor().Size);
     size_t const Size = size_t(Impl->Settings.Width) * Impl->Settings.Height * Impl->BytesPerPixel;
     std::vector<std::byte> Bytes(Size);
     std::memcpy(Bytes.data(), Mapped, Size);

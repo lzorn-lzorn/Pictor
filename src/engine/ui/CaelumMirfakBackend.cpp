@@ -120,7 +120,11 @@ void CaelumMirfakBackend::submitDrawList(caelum::ui::UIDrawList const& DrawList,
         OutBatch.ElementCount = 1;
         OutBatch.FirstIndex = static_cast<uint32_t>(IndexBase) + Batch.FirstIndex;
         OutBatch.IndexCount = Batch.IndexCount;
-        OutBatch.FirstVertex = MinV;
+        // 评审修复: MinV 是"本列表内"的首顶点, 而最终列表(mergeBatches 直通)
+        // 的顶点是全帧累积(RawVertices 跨多次 submitDrawList 拼接) —— 必须加
+        // 本列表的顶点基偏移, 否则多列表帧的命令顶点区间读错 → 圆角 SDF 矩形
+        // 错位/命令消失(当前单列表不触发, 潜伏缺陷)。
+        OutBatch.FirstVertex = static_cast<uint32_t>(VertexBase) + MinV;
         OutBatch.VertexCount = MaxV - MinV + 1;
         Batches.push_back(OutBatch);
     }

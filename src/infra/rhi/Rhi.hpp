@@ -832,6 +832,12 @@ struct RenderingInfo {
     std::span<const ColorAttachmentInfo> Colors{}; // 调用期间有效
     const DepthStencilAttachmentInfo*    DepthStencil = nullptr;
     uint32_t                             LayerCount{1};
+    // 评审修复(二级列表动态渲染契约): 本 pass 将执行二级命令列表时必须显式
+    // 置 true —— 后端据此在 vkCmdBeginRendering 的 flags 置
+    // SECONDARY_COMMAND_BUFFERS 位; 默认 false = 纯内联渲染(与历史行为一致)。
+    // 约束: 置 true 的 pass 内不得混发内联绘制(混合需嵌套命令缓冲扩展,
+    // 本 RHI 不支持; 违反由校验层兜底)。
+    bool                                 AllowSecondaryContents{false};
 };
 
 // ---- 可选 subpass 扩展 (仅 Capabilities.Subpasses) ----
@@ -1659,7 +1665,8 @@ public:
 
     [[nodiscard]] virtual EPresentStatus present(const PresentDescriptor &Desc) = 0;
 
-    // 增量回收已完成提交(命令列表回 Executable/Completed); 引擎可每帧或空闲时调用
+    // 增量回收已完成提交(命令列表回 Executable; markSubmitted 后为 Pending,
+    // 回收后回到 Executable 复用 —— 无独立 Completed 态); 引擎可每帧或空闲时调用
     virtual void poll() {}
 
     virtual void waitIdle() = 0;
@@ -2162,6 +2169,10 @@ public:
 
     [[nodiscard]] virtual std::span<const AdapterInfo> getAdapters() const = 0; // GL 后端恒为 1 个
     virtual std::shared_ptr<RDevice>                   createDevice(uint32_t AdapterIndex, const DeviceRequirements &Requirements = {}) = 0;
+
+    // 后端内部评分推荐(独显/显存/特性加权; 评审修复: 此前评分只在后端内部
+    // 计算、RhiSystem 恒取 0, 双 GPU 笔记本可能选中集显). 默认 0 = 列表首项。
+    [[nodiscard]] virtual uint32_t getRecommendedAdapterIndex() const noexcept { return 0; }
 
     // surface 代际重建(窗口句柄更换后调用); 各交换链随后经 RSwapchain::recoverSurface 恢复
     virtual bool recoverSurface(const void *NativeWindowHandle) {

@@ -5,13 +5,17 @@
 //
 // Engine 负责组合 Initializer(子系统图)与 ModuleManager(子模块生命周期),
 // 并暴露 启动 / 帧 / 关闭 三个入口:
-//   * initialize: 注册内置模块(renderer/ui)→ 按配置动态加载游戏模块
-//     → 经 ModuleManager 驱动 ISubModule 生命周期节点 ②~⑤;
+//   * initialize: 接入底座(InfraDriver 已完成 infra 初始化)→ 调用引擎
+//     初始化器(Initializer): 注册内置模块(renderer/ui)→ 按配置动态加载
+//     游戏模块 → 经 ModuleManager 驱动 ISubModule 生命周期节点 ②~⑤
+//     (即"执行引擎初始化器, 启动引擎系统"); 初始化完成末段由
+//     GameplaySubsystem(Stage::Gameplay)拉起 Game;
 //   * tick/loop: 主循环经 ModuleManager 逐模块 tick(帧级信号走值通道);
 //   * shutdown: 模块级逆序关闭 → 子系统逆拓扑关闭(幂等).
 //
-// 底层底座(内存/日志/任务池/窗口/RHI)由 infra::InfraDriver 在引擎之前启动,
-// 引擎经引用消费 —— 引擎层只负责"对游戏的理解"(模块体系/子系统图/渲染/UI).
+// 底层底座(内存/日志/watchdog/任务池/底层UI/RHI)由 infra::InfraDriver 在
+// 引擎之前完成 infra 初始化, 引擎经引用消费 —— 引擎层只负责"对游戏的理解"
+// (模块体系/子系统图/渲染/UI).
 
 #include <cstddef>
 #include <expected>
@@ -56,7 +60,8 @@ public:
     Engine(Engine const&) = delete;
     Engine& operator=(Engine const&) = delete;
 
-    // 完整启动: 内置模块注册 → 游戏模块动态加载 → 模块生命周期 ②~⑤
+    // 完整启动: infra 初始化(InfraDriver)之后的引擎阶段 —— 调用引擎初始化器
+    // (Initializer)启动引擎系统; 初始化完成末段拉起 Game 模块(game.dll)
     std::expected<void, infra::TaskError> initialize(EngineConfig const& Config,
                                                      infra::InfraDriver& Driver);
 

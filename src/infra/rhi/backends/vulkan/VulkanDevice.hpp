@@ -460,6 +460,11 @@ public:
     [[nodiscard]] const VulkanContextPtr &context() const noexcept { return Context; }
     [[nodiscard]] uint32_t adapterIndex() const noexcept { return AdapterIndex; }
     [[nodiscard]] const vk::PhysicalDeviceMemoryProperties &memoryProperties() const noexcept { return MemoryProps; }
+    // 光追管线属性(启用 RayTracing 能力时于构造期查询; 未启用为零值):
+    // SBT 句柄尺寸/基对齐按设备实际值取用 —— 此前 traceRays 硬编码 32
+    // (AMD 为 16), 句柄复制/地址步进错位(评审修复)。
+    [[nodiscard]] const vk::PhysicalDeviceRayTracingPipelinePropertiesKHR &
+    rayTracingPipelineProperties() const noexcept { return RtProps; }
     [[nodiscard]] const BackendCapabilities &capabilities() const noexcept { return Capabilities; }
     [[nodiscard]] const DeviceFeatures &features() const noexcept { return Features; }
     [[nodiscard]] const DeviceLimits &limits() const noexcept { return Limits; }
@@ -510,6 +515,7 @@ private:
     uint32_t AdapterIndex = 0;
     AdapterInfo Adapter;
     vk::PhysicalDeviceMemoryProperties MemoryProps{};
+    vk::PhysicalDeviceRayTracingPipelinePropertiesKHR RtProps{};
     DeviceLimits Limits{};
     DeviceFeatures Features{};
     BackendCapabilities Capabilities{};

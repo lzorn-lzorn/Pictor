@@ -493,6 +493,8 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
         CommandList->reset();
         // 本帧 UI 纹理/白图上传已随列表作废: 回滚"已上传"状态, 下帧重传。
         Impl->Backend->ui().onFrameRecordingReset();
+        // 评审修复: 阴影白图上传同样作废 → 重新挂起(SceneRenderGraph 侧)。
+        Impl->Graph->onFrameRecordingReset();
     }
 
     System.submitFrame(*Slot);
@@ -608,6 +610,11 @@ void RenderService::invalidateDeviceResources() noexcept
     }
     if (Impl->Backend) {
         Impl->Backend->invalidateDeviceResources();
+    }
+    // 评审修复: 执行器瞬态堆/材质化缓存/状态机绑定旧设备对象, 设备重建后
+    // 必须一并清理(此前漏清 → 新设备上复用旧资源)。
+    if (Impl->Executor) {
+        Impl->Executor->invalidate();
     }
     Impl->GraphCache.clear();
     Impl->TimestampPool.reset();

@@ -79,8 +79,7 @@ public:
     // (否则 wait 会与 RhiThread 的 vkQueueSubmit 构成跨线程 fence 使用冲突)
     bool slotCommitted(uint32_t Slot) noexcept;
     void clearSlotCommitted(uint32_t Slot) noexcept;
-    void waitSlotCommitted(uint32_t Slot);
-    void clearPending() noexcept;
+    bool waitSlotCommitted(uint32_t Slot);    void clearPending() noexcept;
 
     // acquire / 重建任务(主线程入队并等待结果; 执行在提交线程)
     void enqueueAcquire(uint32_t Slot, std::shared_ptr<RSemaphore> ImageAvailable);

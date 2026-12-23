@@ -23,10 +23,11 @@ Engine& Engine::self() noexcept {
 
 Engine::~Engine() = default;
 
-std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Config,
-                                                         infra::InfraDriver& Driver) {
+std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Config, infra::InfraDriver& Driver) {
     DriverPtr = &Driver;
 
+    // —— 引擎初始化器: 接入底座(infra 已初始化: 内存/日志/watchdog/线程池/
+    //    底层UI/RHI), 建立子系统注册表 ——
     InitializerPtr = std::make_unique<Initializer>();
     InitializerPtr->bootstrap(Config, Driver);
 
@@ -37,13 +38,14 @@ std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Con
     ModuleManagerPtr->registerModule(std::make_unique<UIModule>());
 
     // 游戏模块: 运行时从动态库加载(换游戏 = 换文件/改配置, 不重链引擎)
-    if (auto Result = ModuleManagerPtr->loadModuleFromLibrary(Config.GameModule,
-                                                              /*Optional=*/false);
-        !Result) {
+    if (auto Result = ModuleManagerPtr->loadModuleFromLibrary(Config.GameModule, /*Optional=*/false); !Result) {
         shutdown();   // 回滚(幂等)
         return Result;
     }
 
+    // —— 执行引擎初始化器: 模块生命周期 ②~⑤(子系统注册 → 依赖图并行执行 =
+    //    启动引擎系统 → 跨模块接线); 末段由 GameplaySubsystem(Stage::Gameplay)
+    //    拉起 Game —— 初始化完成之后拉起 Game 模块 ——
     if (auto Result = ModuleManagerPtr->initialize(); !Result) {
         shutdown();   // 回滚(幂等): 模块 ⑦⑧ → 子系统逆拓扑
         return Result;

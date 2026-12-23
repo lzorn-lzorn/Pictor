@@ -77,9 +77,11 @@ option(PICTOR_BUILD_TESTS "构建测试目标(AssetTests, EXCLUDE_FROM_ALL)" OFF
 #   PICTOR_CUSTOM_MAIN=ON: 宿主改用使用者提供的 main(PICTOR_MAIN_SOURCE),
 #      自动定义 PICTOR_MAIN_HANDLED(与 <infra/launcher/PictorMain.hpp> 契约
 #      一致), 不链接 InfraMain. 使用者的 main 可调用 infra::RunPictorHost
-#      复用模块化宿主流程, 或自行驱动 InfraDriver.
-# 两种形态共享 pictor_configure_host 的公共配置; 宿主不链接任何基础模块
-# (日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
+#      复用模块化宿主流程, 或自行驱动 InfraDriver —— 后者链入 InfraDriver
+#      静态库, 用分阶段 API 按需初始化各系统(内存/日志/watchdog/线程池/
+#      底层UI/RHI, 见 docs/自定义宿主main.md §3).
+# 两种形态共享 pictor_configure_host 的公共配置; 默认形态宿主不链接任何基础
+# 模块(日志/内存/窗口全部由根模块内部的 InfraDriver 启动).
 # ---------------------------------------------------------------------------
 option(PICTOR_CUSTOM_MAIN
        "宿主可执行文件使用使用者提供的 main(PICTOR_MAIN_SOURCE), 而非 infra 注入的 main"
@@ -102,6 +104,14 @@ if(PICTOR_BUILD_HOST)
         # 与 <infra/launcher/PictorMain.hpp> 契约一致: 使用者自持入口, 无注入.
         target_compile_definitions(Pictor PRIVATE PICTOR_MAIN_HANDLED)
         pictor_configure_host(Pictor)
+        # 劫持 main 时把 InfraDriver 一并链入宿主: 使用者可自行驱动底层系统
+        # (boot 全流程或分阶段 API —— initializeMemory / initializeLogger /
+        # startWatchdog / initializeTaskPool / initializePlatform /
+        # initializeRhi, 见 docs/自定义宿主main.md §3). InfraDriver 是静态
+        # 归档, 只在符号被引用时拉入 —— 不驱动则不增重宿主. 单一所有者约定:
+        # 自行驱动 InfraDriver 与经 infra::RunPictorHost 加载根模块(其内嵌
+        # 自己的核心副本)二选一, 不能混用.
+        target_link_libraries(Pictor PRIVATE InfraDriver)
     else()
         # 默认入口链: infra 的 main(InfraMain: HostMain.cpp)→ 仓库默认
         # PictorMain(DefaultPictorMain.cpp)→ RunPictorHost(InfraLauncher).

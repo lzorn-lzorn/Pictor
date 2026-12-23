@@ -52,6 +52,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -148,6 +149,9 @@ struct UIRenderer::Impl
     std::vector<uint32_t>       FreeSlots;       // 渲染线程归还; 主线程取用
     uint32_t                    NextSlot{1};     // 1-based 单调分配(锁内)
     std::vector<uint32_t>       CreatedThisFrame; // 本帧新建纹理槽位(录制异常回滚用)
+    // 评审修复: 本帧被子矩形更新过的既有纹理槽位 —— 录制异常时区域更新
+    // 随列表作废, GPU 上该区域永久陈旧(此前无任何回滚), 标记待整张重传。
+    std::vector<uint32_t>       UpdatedThisFrame;
 
     // ---- 白图(1x1)与 staging ----
     std::shared_ptr<rhi::RTexture> WhiteTexture;
@@ -188,10 +192,12 @@ struct UIRenderer::Impl
     void buildSet1(RegisteredTexture& Reg);
     /** @brief 把像素拷进 ActiveSlot staging, 返回区间偏移(失败 = InvalidStagingOffset)。 */
     [[nodiscard]] uint64_t stagePixels(std::span<uint8_t const> Pixels);
-    /** @brief 录制 staging → 纹理子矩形上传(屏障 + copy; 更新 Uploaded)。 */
+    /** @brief 录制 staging → 纹理子矩形上传(屏障 + copy; 更新 Uploaded)。
+     *  @param RowLength 载荷行宽(字节); 0 = 紧密排列(行宽 == W)。子矩形更新
+     *                   被钳制时必须传载荷原始行宽(评审修复)。 */
     void recordImageUpload(rhi::RCommandList& CommandList, RegisteredTexture& Reg,
                            uint32_t X, uint32_t Y, uint32_t W, uint32_t H,
-                           std::span<uint8_t const> Pixels);
+                           std::span<uint8_t const> Pixels, uint32_t RowLength = 0);
     /** @brief 白图懒建 + 经本帧命令列表上传(渲染通道外调用)。 */
     void ensureWhiteTexture(rhi::RCommandList& CommandList);
     /** @brief 当前槽位 Set0(视口 UBO + 绑定组)懒建。 */
@@ -241,6 +247,14 @@ void UIRenderer::onFrameRecordingReset() noexcept
         }
     }
     Impl->CreatedThisFrame.clear();
+    // 评审修复: 本帧区域更新已作废 → 置 !Uploaded, 下一帧 drain 的"有像素
+    // 未上传"清扫整张重传, 消除 GPU 陈旧区域。
+    for (uint32_t Slot : Impl->UpdatedThisFrame) {
+        if (Slot > 0 && Slot <= Impl->Textures.size()) {
+            Impl->Textures[Slot - 1].Uploaded = false;
+        }
+    }
+    Impl->UpdatedThisFrame.clear();
     // 白图仅在其上传帧(WhiteUploadedThisFrame)回滚; 此前已成功的上传不受影响。
     if (Impl->WhiteUploadedThisFrame) {
         Impl->WhiteReady = false;
@@ -403,7 +417,11 @@ bool UIRenderer::prepare(std::span<UIDrawList const> Lists, bool ReuseBuffers)
             G.IBCapacity = NewCap;
         }
 
-        // ---- 4) 上传: 各列表按序紧密拼接进本槽位 VB/IB(单次映射) ----
+        // ---- 4) 上传: 各列表按序紧密拼接进本槽位 VB/IB(单次映射)。
+        //        评审修复: 合并后索引值必须按本列表在合并 VB 中的顶点基偏移
+        //        重写 —— UIDrawList 的索引是列表内绝对索引(PushRect 生成),
+        //        原样拼接会使第 2 张起的列表采样到前一张列表的顶点(整批
+        //        错位乱画, 且无任何校验层告警)。
         if (VNeed > 0) {
             void* Mapped = G.VB->map();
             if (!Mapped) {
@@ -411,11 +429,13 @@ bool UIRenderer::prepare(std::span<UIDrawList const> Lists, bool ReuseBuffers)
             }
             uint64_t VertexOffset = 0;
             for (UIDrawList const& List : Lists) {
-                if (List.Commands.empty() || List.Vertices.empty()) {
+                if (List.Commands.empty()) {
                     continue;
                 }
                 uint64_t const Bytes = uint64_t(List.Vertices.size()) * sizeof(UIVertex);
-                std::memcpy(static_cast<std::byte*>(Mapped) + VertexOffset, List.Vertices.data(), Bytes);
+                if (Bytes > 0) {
+                    std::memcpy(static_cast<std::byte*>(Mapped) + VertexOffset, List.Vertices.data(), Bytes);
+                }
                 VertexOffset += Bytes;
             }
             G.VB->unmap();
@@ -426,13 +446,24 @@ bool UIRenderer::prepare(std::span<UIDrawList const> Lists, bool ReuseBuffers)
                 return false;
             }
             uint64_t IndexOffset = 0;
+            uint32_t VertexBase = 0;   // 与 VB 循环同口径(顶点计数基)
             for (UIDrawList const& List : Lists) {
-                if (List.Commands.empty() || List.Indices.empty()) {
+                if (List.Commands.empty()) {
                     continue;
                 }
-                uint64_t const Bytes = uint64_t(List.Indices.size()) * sizeof(uint32_t);
-                std::memcpy(static_cast<std::byte*>(Mapped) + IndexOffset, List.Indices.data(), Bytes);
-                IndexOffset += Bytes;
+                if (!List.Indices.empty()) {
+                    uint64_t const Bytes = uint64_t(List.Indices.size()) * sizeof(uint32_t);
+                    if (VertexBase == 0) {
+                        std::memcpy(static_cast<std::byte*>(Mapped) + IndexOffset, List.Indices.data(), Bytes);
+                    } else {
+                        auto* Out = reinterpret_cast<uint32_t*>(static_cast<std::byte*>(Mapped) + IndexOffset);
+                        for (size_t I = 0; I < List.Indices.size(); ++I) {
+                            Out[I] = List.Indices[I] + VertexBase;
+                        }
+                    }
+                    IndexOffset += Bytes;
+                }
+                VertexBase += static_cast<uint32_t>(List.Vertices.size());
             }
             G.IB->unmap();
         }
@@ -707,9 +738,12 @@ void UIRenderer::Impl::drain(rhi::RCommandList& CommandList) noexcept
     // 帧首消费: 本槽位 fence 已退休(RhiSystem::beginFrame 等待), staging
     // 游标复位后覆写安全。全部 GPU 对象创建/销毁与上传录制收敛到渲染线程,
     // 主线程不再直调 vkCreate*(P1-6)。
+    size_t BatchCursor = 0;                 // 消费进度(异常路径回插未消费命令)
+    std::vector<TextureCommand> Batch;      // 本批纹理命令(异常路径回插引用)
     try {
         Staging[ActiveSlot].Cursor = 0;
         CreatedThisFrame.clear();   // 上一帧录制成功提交; 本帧重新记账
+        UpdatedThisFrame.clear();   // 同上(评审修复: 区域更新回滚记账)
         WhiteUploadedThisFrame = false;
 
         // 1) 布局懒建(渲染线程唯一写点; registerTexture 不再触碰 —— P0-2)。
@@ -722,12 +756,16 @@ void UIRenderer::Impl::drain(rhi::RCommandList& CommandList) noexcept
         ensureBindLayouts();
 
         // 4) 消费主线程纹理命令队列。
-        std::vector<TextureCommand> Batch;
+        Batch.clear();
         {
             std::lock_guard Lock(QueueMutex);
             Batch.swap(PendingCommands);
         }
-        for (TextureCommand& Cmd : Batch) {
+        // 评审修复: 下标遍历 —— 中途异常时未消费的命令插回队列头部, 不再
+        // 随 Batch 析构静默丢弃(此前异常即整批丢失)。
+        BatchCursor = 0;
+        for (; BatchCursor < Batch.size(); ++BatchCursor) {
+            TextureCommand& Cmd = Batch[BatchCursor];
             switch (Cmd.Kind) {
                 case TextureCommand::Kind::Create: {
                     if (Cmd.Slot == 0 || Cmd.W == 0 || Cmd.H == 0 ||
@@ -761,6 +799,11 @@ void UIRenderer::Impl::drain(rhi::RCommandList& CommandList) noexcept
                     if (Cmd.Slot == 0 || Cmd.Slot > Textures.size()) {
                         break;
                     }
+                    // 评审修复: 载荷完整性校验(尺寸不符时拷贝会越界读)。
+                    if (Cmd.W == 0 || Cmd.H == 0
+                        || Cmd.Pixels.size() < static_cast<size_t>(Cmd.W) * Cmd.H * 4) {
+                        break;
+                    }
                     RegisteredTexture& Entry = Textures[Cmd.Slot - 1];
                     if (!Entry.Texture || !Entry.Uploaded) {
                         // 设备失效重建 / 上帧录制异常回滚: 像素副本仍在 →
@@ -788,12 +831,15 @@ void UIRenderer::Impl::drain(rhi::RCommandList& CommandList) noexcept
                         break;
                     }
                     // 同步像素副本(供未来重建上传), 再录制子矩形上传。
+                    // 评审修复: 载荷行宽是 Cmd.W(钳制后 W 可能更小), 源行步进
+                    // 必须按 Cmd.W 计算 —— 此前按 W 步进, 越界钳制时错行。
                     for (uint32_t Row = 0; Row < H; ++Row) {
                         std::memcpy(Entry.Pixels.data() + (static_cast<size_t>(Cmd.Y + Row) * Entry.Width + Cmd.X) * 4,
-                                    Cmd.Pixels.data() + static_cast<size_t>(Row) * W * 4,
+                                    Cmd.Pixels.data() + static_cast<size_t>(Row) * Cmd.W * 4,
                                     static_cast<size_t>(W) * 4);
                     }
-                    recordImageUpload(CommandList, Entry, Cmd.X, Cmd.Y, W, H, Cmd.Pixels);
+                    recordImageUpload(CommandList, Entry, Cmd.X, Cmd.Y, W, H, Cmd.Pixels, Cmd.W);
+                    UpdatedThisFrame.push_back(Cmd.Slot);   // 录制异常回滚: 本帧更新作废
                     break;
                 }
                 case TextureCommand::Kind::Destroy: {
@@ -833,6 +879,14 @@ void UIRenderer::Impl::drain(rhi::RCommandList& CommandList) noexcept
         }
     } catch (std::exception const& Error) {
         std::fprintf(stderr, "UIRenderer: 纹理命令消费失败: %s\n", Error.what());
+        // 评审修复: 未消费的命令插回队列头部, 下帧重试(异常即整批丢弃会
+        // 静默丢失纹理创建/更新)。
+        if (BatchCursor < Batch.size()) {
+            std::lock_guard Lock(QueueMutex);
+            PendingCommands.insert(PendingCommands.begin(),
+                                   std::make_move_iterator(Batch.begin() + static_cast<ptrdiff_t>(BatchCursor)),
+                                   std::make_move_iterator(Batch.end()));
+        }
         // 已录制的部分上传命令保持在命令列表中; 若设备失联, recordFrame 的
         // 外层异常路径会 reset 整帧, 无需在此回滚。
     }
@@ -923,7 +977,7 @@ uint64_t UIRenderer::Impl::stagePixels(std::span<uint8_t const> Pixels)
 
 void UIRenderer::Impl::recordImageUpload(rhi::RCommandList& CommandList, RegisteredTexture& Reg,
                                          uint32_t X, uint32_t Y, uint32_t W, uint32_t H,
-                                         std::span<uint8_t const> Pixels)
+                                         std::span<uint8_t const> Pixels, uint32_t RowLength)
 {
     if (!Reg.Texture || !Device || W == 0 || H == 0) {
         return;
@@ -940,7 +994,10 @@ void UIRenderer::Impl::recordImageUpload(rhi::RCommandList& CommandList, Registe
     CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToCopyDst, 1));
     rhi::BufferImageCopyRegion Region;
     Region.BufferOffset      = Offset;
-    Region.BufferRowLength   = 0; // 紧密排列
+    // 评审修复: 子矩形更新被钳制(W < 载荷行宽)时必须以载荷行宽为
+    // BufferRowLength —— 0(紧密排列)会按钳后 W 逐行读取, 每行起点错位,
+    // 脏区内容错乱。
+    Region.BufferRowLength   = RowLength;
     Region.BufferImageHeight = 0;
     Region.Image             = {rhi::EImageAspect::Color, 0, 1, 0, 1};
     Region.ImageOffset       = {static_cast<int32_t>(X), static_cast<int32_t>(Y), 0};

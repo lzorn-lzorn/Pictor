@@ -160,6 +160,7 @@ private:
     CommandListDescriptor Desc;
     ECommandListState State{ECommandListState::Initial};
     bool InsideRendering = false;
+    bool RenderingAllowsSecondary = false;   // 本渲染实例是否声明二级内容(评审修复契约)
     vk::PipelineBindPoint BoundPoint{vk::PipelineBindPoint::eGraphics};
     std::shared_ptr<RPipeline> BoundGraphicsPipeline;
     RenderingSignature ActiveSignature{};

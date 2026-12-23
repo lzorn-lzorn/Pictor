@@ -101,6 +101,11 @@ bool MeshRegistry::ensureMeshConstantsCapacity(uint64_t RequiredBytes) noexcept
         std::fprintf(stderr, "[MeshRegistry] per-mesh 常量 SSBO map 失败\n");
         return false;
     }
+    // 评审修复: 扩容区必须清零 —— cull compute 按句柄槽位索引读 uint4
+    // (indexCount/firstIndex/vertexOffset/indexed), 未注册槽位的陈旧字节会
+    // 被当作合法网格参数(indirect 乱画)。此前依赖"注册必写/注销必清"约定,
+    // 无全局不变量保障; 新缓冲整段清零, 拷贝旧内容后扩容区保持零值。
+    std::memset(NewMapped, 0, static_cast<size_t>(NewCapacity));
     if (MeshConstantsMapped && MeshConstantsCapacity > 0) {
         std::memcpy(NewMapped, MeshConstantsMapped, static_cast<size_t>(MeshConstantsCapacity));
     }

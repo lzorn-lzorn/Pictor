@@ -238,6 +238,8 @@ void VulkanQueue::submit(const QueueSubmitDescriptor &Desc) {
 
     const bool HasWaitValues = !Desc.WaitValues.empty();
     const bool HasSignalValues = !Desc.SignalValues.empty();
+    std::vector<uint8_t> TimelineWaits;   // 与 WaitSemaphores 并行(评审修复: 1.0 回退路径用)
+    TimelineWaits.reserve(Desc.Waits.size());
     for (size_t I = 0; I < Desc.Waits.size(); ++I) {
         const auto &W = Desc.Waits[I];
         auto *Semaphore = static_cast<VulkanSemaphore *>(W.Semaphore.get());
@@ -247,9 +249,11 @@ void VulkanQueue::submit(const QueueSubmitDescriptor &Desc) {
         WaitSemaphores.push_back(Semaphore->vkSemaphore());
         if (Semaphore->isTimeline()) {
             WaitStages.emplace_back(vk::PipelineStageFlagBits2::eNone);   // 时间线等待阶段必须为 NONE
+            TimelineWaits.push_back(1);
             WaitValues.push_back(HasWaitValues && I < Desc.WaitValues.size() ? Desc.WaitValues[I] : 0);
         } else {
             WaitStages.emplace_back(static_cast<uint32_t>(toVkPipelineStages(W.WaitStage)));
+            TimelineWaits.push_back(0);
             WaitValues.push_back(0);
         }
     }
@@ -310,9 +314,16 @@ void VulkanQueue::submit(const QueueSubmitDescriptor &Desc) {
         }
         std::vector<vk::PipelineStageFlags> LegacyStages;
         LegacyStages.reserve(WaitStages.size());
-        for (const auto &Stage : WaitStages) {
-            // Flags2 是 64 位(独立枚举), 取低 32 位回退到 1.0 阶段掩码
-            LegacyStages.push_back(vk::PipelineStageFlags(static_cast<VkPipelineStageFlags2>(Stage)));
+        for (size_t I = 0; I < WaitStages.size(); ++I) {
+            // 评审修复: 1.0 提交路径的时间线等待阶段此前为 0(NONE 直接截断)
+            // → 违反 VUID-vkQueueSubmit-pWaitDstStageMask-00068; 时间线等待
+            // 用 ALL_COMMANDS, 二元信号量取低 32 位阶段掩码。
+            if (TimelineWaits[I]) {
+                LegacyStages.push_back(vk::PipelineStageFlagBits::eAllCommands);
+            } else {
+                LegacyStages.push_back(
+                    vk::PipelineStageFlags(static_cast<VkPipelineStageFlags2>(WaitStages[I])));
+            }
         }
         vk::SubmitInfo Info(WaitSemaphores, LegacyStages, CommandBuffers, SignalSemaphores);
         vk::TimelineSemaphoreSubmitInfo TimelineInfo{};
@@ -350,6 +361,10 @@ void VulkanQueue::submit(const QueueSubmitDescriptor &Desc) {
 }
 
 EPresentStatus VulkanQueue::present(const PresentDescriptor &Desc) {
+    // 评审修复: 单队列折叠模型下 presentKHR 与 vkQueueSubmit 作用于同一
+    // VkQueue, 必须与提交互斥(外部同步)。此前无锁, 与并发提交构成
+    // THREADING VUID 风险。
+    std::lock_guard<std::mutex> Lock(Mutex);
     auto *Swapchain = static_cast<VulkanSwapchain *>(Desc.Swapchain.get());
     if (&Swapchain->getDevice() != Device) {
         throw std::invalid_argument("VulkanQueue::present: 交换链属于其他设备");

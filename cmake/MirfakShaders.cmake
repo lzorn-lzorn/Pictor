@@ -43,9 +43,19 @@ function(mirfak_configure_shaders Target ShaderSourceDir)
         set(DXC_EXECUTABLE "${_MIRFAK_DXC}" CACHE FILEPATH "Path to dxc" FORCE)
     endif()
 
+    # 评审修复: 版本可见性 —— 跨机器 DXC 版本漂移会导致 SPIR-V/反射清单差异
+    # (下载路径锁定 v1.9.2609 + SHA256, 见根 README; PATH 查找路径无锁定)。
+    # 不阻断构建, 但配置日志可见版本, 便于诊断漂移。
+    execute_process(COMMAND ${DXC_EXECUTABLE} --version
+                    OUTPUT_VARIABLE _mirfak_dxc_version
+                    ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+    message(STATUS "mirfak: 使用 DXC —— ${_mirfak_dxc_version}")
+
     set(_mirfak_generated_dir ${CMAKE_CURRENT_BINARY_DIR}/generated/shaders)
     file(MAKE_DIRECTORY ${_mirfak_generated_dir})
-    file(GLOB _mirfak_hlsl "${ShaderSourceDir}/*.hlsl")
+    # 评审修复: 加 CONFIGURE_DEPENDS —— 新增 .hlsl 不重跑 cmake 就不会被编译
+    # (此前裸 GLOB, 新增着色器静默缺席, 清单校验报"未编译 stem"才暴露)。
+    file(GLOB _mirfak_hlsl CONFIGURE_DEPENDS "${ShaderSourceDir}/*.hlsl")
     if(NOT _mirfak_hlsl)
         message(FATAL_ERROR "mirfak: 着色器目录无 .hlsl 源: ${ShaderSourceDir}")
     endif()
@@ -79,7 +89,7 @@ function(mirfak_configure_shaders Target ShaderSourceDir)
             COMMAND ${DXC_EXECUTABLE} -spirv -T ${_profile} -E main -Fo ${_spv}
                     ${_shader}
             DEPENDS ${_shader}
-            COMMENT "Compiling ${_name} to SPIR-V (DXC, ${_profile})"
+            COMMENT "Compiling ${_file} to SPIR-V (DXC, ${_profile})"
             VERBATIM
         )
         add_custom_command(

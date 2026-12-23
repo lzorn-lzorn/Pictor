@@ -236,6 +236,9 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(Resource.Buffer.Usage.Value);
             Hash.addValue(static_cast<uint8_t>(Resource.Buffer.Transient ? 1 : 0));
             Hash.addValue(static_cast<uint8_t>(Resource.Buffer.External ? 1 : 0));
+            // 初始状态参与计划语义(跨帧进入态), 必须入哈希(评审修复:
+            // 初始态是状态机起点, 漏哈希会使不同进入态的图共享计划)
+            Hash.addValue(static_cast<uint8_t>(Resource.Buffer.InitialState));
             // 外部资源导入对象身份不参与哈希(2026-12-22 实机 5fps 根因修复):
             // 交换链图像每帧轮转, 指针入哈希会使计划哈希逐帧变化 → RdgCache 与
             // 执行器材质化缓存每帧失效 → 全部图像/缓冲每帧创建+销毁(MoltenVK/
@@ -254,8 +257,12 @@ uint64_t RDGInternal::computeGraphHash(RDG const& Graph)
             Hash.addValue(Resource.Texture.MipLevels);
             Hash.addValue(Resource.Texture.ArrayLayers);
             Hash.addValue(static_cast<uint32_t>(Resource.Texture.Samples));
+            // Usage 决定创建期 VkImageCreateInfo::usage 位(评审修复: 漏哈希
+            // 会使 Usage 变化的图命中携带旧图像的缓存计划 → 绑定/采样违例)
+            Hash.addValue(Resource.Texture.Usage.Value);
             Hash.addValue(static_cast<uint8_t>(Resource.Texture.Transient ? 1 : 0));
             Hash.addValue(static_cast<uint8_t>(Resource.Texture.External ? 1 : 0));
+            Hash.addValue(static_cast<uint8_t>(Resource.Texture.InitialState));
             // 同上(缓冲分支注释): 导入对象指针身份不入哈希, 跨帧缓存才能命中;
             // Imported 的当帧绑定由 compile() 缓存命中路径刷新。
         }
@@ -562,12 +569,31 @@ std::vector<uint8_t> RDGInternal::cullPasses(RDG const& Graph, std::vector<Edge>
     std::vector<uint8_t> Result(PassCount, 0);
     for (uint32_t I = 0; I < PassCount; ++I)
         Result[I] = Forward[I] && Backward[I];
+    // 汇(写 External)自身永不裁剪(评审修复): 外部输出必须产出 —— 即使该
+    // pass 与所有读外部的根路径不连通(交集为 0 会被静默裁掉, 外部输出丢失)
+    for (uint32_t I = 0; I < PassCount; ++I)
+        if (IsSink[I])
+            Result[I] = 1;
     // 无资源访问的 pass 携带外部副作用(如设备级一次性上传 —— 评审 2026-12-23
     // 阴影白图帧内录制), 不在任何 根→…→汇 路径上会被交集裁剪掉, 副作用丢失
     // → 永不裁剪.
     for (uint32_t I = 0; I < PassCount; ++I)
         if (Graph.Passes[I].Accesses.empty())
             Result[I] = 1;
+    // 上游闭包(评审修复): 保留 pass 的生产者必须一并保留 —— 否则其读入的
+    // 资源无人写入(读未定义内容)。注: 原交集语义下, 不在根路径上的"旁路
+    // 输入"子图生产者同样会被误裁, 闭包一并修复。
+    bool ClosureChanged = true;
+    while (ClosureChanged)
+    {
+        ClosureChanged = false;
+        for (auto const& [From, To] : Edges)
+            if (Result[To] != 0 && Result[From] == 0)
+            {
+                Result[From] = 1;
+                ClosureChanged = true;
+            }
+    }
     // 兜底: 根与汇分属不连通组件时交集为空 —— 退化为并集保留, 外部资源的
     // 读写闭包不得丢失(否则整帧输出为空)
     if (std::none_of(Result.begin(), Result.end(), [](uint8_t V) { return V != 0; }))
@@ -675,7 +701,7 @@ std::vector<RdgPlan::Transition> RDGInternal::deriveBarriers(
     std::vector<ERdgState> FirstWriteState(ResCount, ERdgState::Undefined);
     std::vector<ERdgState> FirstReadState(ResCount, ERdgState::Undefined);
     std::vector<uint8_t> HasWrite(ResCount, 0), HasRead(ResCount, 0);
-    std::vector<uint8_t> Seen(ResCount, 0), Warned(ResCount, 0);
+    std::vector<uint8_t> Seen(ResCount, 0), Warned(ResCount, 0), WarnedRead(ResCount, 0);
     std::vector<uint32_t> Order;   // 本 pass 资源首次出现序(决定 Transition 顺序)
 
     for (auto const& [Resource, Access] : Pass.Accesses)
@@ -713,6 +739,17 @@ std::vector<RdgPlan::Transition> RDGInternal::deriveBarriers(
             HasRead[I] = 1;
             FirstReadState[I] = Access.State;
         }
+        else if (Read && Access.State != FirstReadState[I] && !WarnedRead[I])
+        {
+            // 同一 pass 多读状态冲突: 取首个读态, 其余忽略(与多写冲突对称;
+            // 评审修复: 此前静默, 第二个读态被丢弃无任何诊断)
+            WarnedRead[I] = 1;
+            std::fprintf(stderr,
+                         "RDG: pass '%s' 对资源 #%u 声明了多个读状态, "
+                         "取首个 (0x%02x), 忽略 (0x%02x)\n",
+                         Pass.Name.c_str(), I, static_cast<unsigned>(FirstReadState[I]),
+                         static_cast<unsigned>(Access.State));
+        }
     }
 
     // 状态机: 有写访问 → 目标取首个写状态(先读后写合并, 无中间读态);
@@ -725,7 +762,33 @@ std::vector<RdgPlan::Transition> RDGInternal::deriveBarriers(
         if (Target == ERdgState::Undefined)
             continue;   // 目标为 Undefined 不记录
         if (CurrentStates[I] == Target)
-            continue;   // 状态一致, 无需屏障
+        {
+            // 状态未变仍可能存在跨 pass 依赖(评审修复): 相邻 render pass 的
+            // 附件 Store→Load、存储缓冲写后读写等场景, Before==After 时
+            // 旧逻辑直接跳过 → 动态渲染路径下 vkCmdBeginRendering 不插隐式
+            // 依赖, 原生 Vulkan 属 UB(MoltenVK 靠 encoder 隐式串行掩盖)。
+            // 规则: 目标为写状态(上一写者留下的状态)且本 pass 不以 Clear
+            // 丢弃内容 → 输出"仅依赖屏障"(执行器合并为一次全局屏障)。
+            if (!isWriteState(Target))
+                continue;
+            bool DiscardedByClear = false;
+            for (RenderTargetDesc const& Color : Pass.Colors)
+                if (Color.Resource.Value == I && Color.Load == rhi::ELoadOp::Clear)
+                {
+                    DiscardedByClear = true;
+                    break;
+                }
+            if (!DiscardedByClear && Pass.Depth && Pass.Depth->Resource.Value == I
+                && Pass.Depth->Load == rhi::ELoadOp::Clear)
+            {
+                DiscardedByClear = true;
+            }
+            if (DiscardedByClear)
+                continue;   // Load=Clear 丢弃旧内容, 无依赖
+            Transitions.push_back(
+                RdgPlan::Transition{ResourceId{I}, Target, Target, /*DependencyOnly=*/true});
+            continue;
+        }
         Transitions.push_back(RdgPlan::Transition{ResourceId{I}, CurrentStates[I], Target});
         CurrentStates[I] = Target;
     }
@@ -809,8 +872,15 @@ RdgPlan RDGInternal::compileGraph(RDG const& Graph)
     // 7. 屏障状态机: 逐 pass 逐资源推进状态
     std::vector<RdgPlan::PassPlan> PassPlans;
     PassPlans.reserve(KeptTopo.size());
-    // 初始 Undefined; External 亦从 Undefined 起, 首屏障由执行器负责插入
+    // 初始状态取资源声明的 InitialState(评审修复): 交换链 acquire 语义下
+    // 保持 Undefined 丢弃上帧内容; 需要跨帧保留内容的外部资源(如
+    // ClearBackbuffer=false 的 Load=Load 累积)由调用方显式声明进入态,
+    // 否则首屏障 Undefined→X 会静默丢弃内容。首屏障由执行器负责插入。
     std::vector<ERdgState> CurrentStates(ResCount, ERdgState::Undefined);
+    for (uint32_t I = 0; I < ResCount; ++I)
+        CurrentStates[I] = Graph.Resources[I].IsBuffer
+                               ? Graph.Resources[I].Buffer.InitialState
+                               : Graph.Resources[I].Texture.InitialState;
     for (uint32_t T = 0; T < KeptTopo.size(); ++T)
     {
         RDG::Pass const& Pass = Graph.Passes[KeptTopo[T]];
@@ -1009,6 +1079,12 @@ void RdgCache::put(uint64_t Hash, RdgPlan Plan)
 {
     // @note 追加可能触发 vector 扩容, 此前 find() 返回的裸指针全部失效;
     // 调用方约定: find 结果仅在本次 put 前有效.
+    // 上限防御(评审修复): resize/实例数波动使哈希高频变化时条目无界累积,
+    // 线性查找退化; 帧图数量极少, 64 条覆盖全部合法变体, 超出整体清空
+    // (命中率代价远低于查找与驻留开销)。
+    constexpr size_t MaxCacheEntries = 64;
+    if (Cache.size() >= MaxCacheEntries)
+        Cache.clear();
     Cache.emplace_back(Hash, std::move(Plan));
 }
 
@@ -1606,8 +1682,16 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         // 3. 屏障: 按资源类别收集, 每 pass 批量插入一次
         std::vector<rhi::ImageBarrier>  ImageBarriers;
         std::vector<rhi::BufferBarrier> BufferBarriers;
+        bool NeedsDependencyBarrier = false;   // 存在 DependencyOnly 转换(见下)
         for (RdgPlan::Transition const& Transition : P.Transitions)
         {
+            if (Transition.DependencyOnly)
+            {
+                // 仅依赖屏障: Before==After, 无布局转换、不推进状态; 多个
+                // 资源合并为下方一次全局屏障(与别名 drain 同语义)。
+                NeedsDependencyBarrier = true;
+                continue;
+            }
             RdgPlan::ResourcePlan const& RP = Plan.Resources[Transition.Resource.Value];
             if (RP.IsBuffer)
             {
@@ -1637,6 +1721,13 @@ void RdgExecutor::execute(RdgPlan const& Plan, rhi::RCommandList& CommandList, E
         // Rhi.hpp 未提供独立 bufferBarriers 入口, 统一经 barriers({}, Buffers, Images)
         if (!BufferBarriers.empty() || !ImageBarriers.empty())
             CommandList.barriers({}, BufferBarriers, ImageBarriers);
+        // 同状态跨 pass 依赖(附件 Store→Load / 存储缓冲写后读写): 全局屏障
+        // 保证上一写者可见。评审修复: 此前该路径零屏障, 动态渲染下原生
+        // Vulkan 附件 hazard(MoltenVK encoder 隐式串行掩盖)。
+        if (NeedsDependencyBarrier) {
+            rhi::GlobalBarrier const Dep{rhi::EResourceState::General, rhi::EResourceState::General};
+            CommandList.barriers(std::span<rhi::GlobalBarrier const>(&Dep, 1), {}, {});
+        }
 
         // 4. 执行本 pass
         switch (P.Kind)
@@ -1759,6 +1850,28 @@ void RdgExecutor::releaseTransient() noexcept
     Impl->Allocations.clear();
     Impl->AllocResource.clear();
     Impl->ResourceAlloc.assign(Impl->ResourceAlloc.size(), NoAllocation);
+}
+
+void RdgExecutor::invalidate() noexcept
+{
+    // 设备失效清理(评审修复): 以下全部缓存/堆绑定旧设备对象 —— 设备丢失
+    // 重建后不清理会在新设备上继续使用旧资源(崩溃/黑图/校验层轰炸)。
+    // 调用前提: 无在途录制(RenderService::invalidateDeviceResources 保证)。
+    for (auto& HeapSet : Impl->HeapSets)
+        for (auto& Heaps : HeapSet.Heaps)
+            Heaps.clear();
+    Impl->HeapSets.clear();
+    Impl->Allocations.clear();
+    Impl->AllocResource.clear();
+    Impl->ResourceAlloc.clear();
+    Impl->RegionOccupant.clear();
+    Impl->CurrentState.clear();
+    Impl->EntryState.clear();
+    Impl->Materialized.clear();
+    Impl->Plan = nullptr;
+    Impl->Out = nullptr;
+    Impl->ActiveSlot = 0;
+    Impl->ExecuteCount = 0;
 }
 
 // ============================================================================

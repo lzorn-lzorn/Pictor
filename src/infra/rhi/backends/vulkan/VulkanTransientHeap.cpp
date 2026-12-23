@@ -4,6 +4,7 @@
 #include "VulkanDevice.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <utility>
 
 namespace pictor::rhi {
@@ -49,6 +50,12 @@ std::optional<DeviceSizeType> VulkanTransientHeap::suballocate(DeviceSizeType Re
     std::lock_guard Lock(Mutex);
     if (Alignment < 1) {
         Alignment = 1;
+    }
+    // 评审修复: 0 尺寸分配会产生零长区间并污染空闲表(合并/边界退化);
+    // 调用方语义错误, 防御性拒绝。
+    if (RequestedSize == 0) {
+        std::fprintf(stderr, "[vulkan] TransientHeap::suballocate: 拒绝 0 尺寸分配\n");
+        return std::nullopt;
     }
     // first-fit
     for (auto It = FreeRanges.begin(); It != FreeRanges.end(); ++It) {

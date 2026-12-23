@@ -258,8 +258,11 @@ bool ShaderLibrary::pollHotReload(rhi::RDevice& Device, std::string_view Directo
     if (!FoundAny) {
         return false;   // 目录里没有 .spv
     }
-    if (HotReloadTimeValid && Newest <= LastHotReloadWriteTime) {
-        return false;   // 相对上次轮询无变化
+    // 评审修复: 同时间戳写入(文件拷贝保留 mtime/编辑快于时间戳分辨率)必须
+    // 继续走到 reloadFromDisk —— 其逐模块内容哈希比对保证内容未变时零开销
+    // 跳过, 内容已变则正确重建。此前 <= 直接返回, 漏检同时间戳新内容。
+    if (HotReloadTimeValid && Newest < LastHotReloadWriteTime) {
+        return false;   // 相对上次轮询变旧(不常见): 跳过
     }
     LastHotReloadWriteTime = Newest;
     HotReloadTimeValid = true;
