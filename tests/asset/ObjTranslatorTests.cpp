@@ -5,7 +5,7 @@
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/ImportSettings.hpp>
 #include <infra/asset/ResourceLimits.hpp>
-#include <infra/functions/url/Url.hpp>
+#include <infra/common/Url.hpp>
 #include <infra/asset/mesh/MeshData.hpp>
 #include <infra/asset/scene/SceneData.hpp>
 #include <infra/asset/translators/ITranslator.hpp>

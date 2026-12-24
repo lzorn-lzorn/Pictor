@@ -27,7 +27,7 @@
 #include <infra/asset/ImportError.hpp>
 #include <infra/asset/ImportSettings.hpp>
 #include <infra/asset/ResourceLimits.hpp>
-#include <infra/functions/url/Url.hpp>
+#include <infra/common/Url.hpp>
 #include <infra/asset/pipeline/Pipeline.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
 

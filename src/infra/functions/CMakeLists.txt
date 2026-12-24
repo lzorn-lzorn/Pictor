@@ -1,9 +1,8 @@
 # InfraFunctions — 通用函数库(GId 实现; Optional / Tag / Delegate / Flag /
-# FileWriter / url 等为 header-only 或独立编译单元).
+# FileWriter 等为 header-only 或独立编译单元).
 # OBJECT 库: 目标文件由伞形目标 Infra(共享库)整体打包, 不再独立归档.
 add_library(InfraFunctions OBJECT
     GId.cpp
-    url/Url.cpp
 )
 
 # 暴露 src/ 作为 include 根, 使 <infra/functions/...> 前缀可用.

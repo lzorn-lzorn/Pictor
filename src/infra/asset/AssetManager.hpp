@@ -27,7 +27,7 @@
 //   auto const* Scene = Loaded->as<mirfak::scene::Scene>();
 
 #include <infra/asset/Asset.hpp>
-#include <infra/functions/url/Url.hpp>
+#include <infra/common/Url.hpp>
 #include <infra/functions/GId.hpp>
 #include <infra/functions/Handle.hpp>
 #include <infra/functions/HandlePool.hpp>

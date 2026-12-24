@@ -1,5 +1,6 @@
 # Infra — foundation utilities, split into self-contained sub-modules:
-#   common     — shared low-level building blocks (Basic / Exception), no deps.
+#   common     — shared low-level building blocks (Basic / Exception / Url),
+#                header-only except Url (InfraCommonUrl OBJECT).
 #   math       — hash algorithms unified entry (xxHash64 / FNV-1a / finalizers),
 #                header-only, depends on common.
 #   containers — header-only containers, depends on common.
@@ -40,12 +41,13 @@ add_subdirectory(asset)
 # Umbrella target so consumers that want the whole infra can link a single
 # target; include directories and compile features flow through the modules.
 #
-# Infra 是聚合归档: OBJECT 库(InfraMemory / InfraTask / InfraFunctions /
-# InfraEvent / InfraSerde / InfraStringUnicode)经 INTERFACE 库链接时对象文件
-# 不会传播到最终链接行(CMake 限制), 因此以 $<TARGET_OBJECTS> 聚合为单个
-# 静态归档; INTERFACE 模块(头文件库)经 PUBLIC 链接传播用法要求.
+# Infra 是聚合归档: OBJECT 库(InfraCommonUrl / InfraMemory / InfraTask /
+# InfraFunctions / InfraEvent / InfraSerde / InfraStringUnicode)经 INTERFACE
+# 库链接时对象文件不会传播到最终链接行(CMake 限制), 因此以 $<TARGET_OBJECTS>
+# 聚合为单个静态归档; INTERFACE 模块(头文件库)经 PUBLIC 链接传播用法要求.
 add_library(Infra STATIC
     Infra.hpp    # 统一入口头: 外部 include <infra/Infra.hpp> 即得全部公共能力
+    $<TARGET_OBJECTS:InfraCommonUrl>
     $<TARGET_OBJECTS:InfraFunctions>
     $<TARGET_OBJECTS:InfraAsset>
     $<TARGET_OBJECTS:InfraMemory>

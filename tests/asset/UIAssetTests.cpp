@@ -8,7 +8,7 @@
 
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/ImportService.hpp>
-#include <infra/functions/url/Url.hpp>
+#include <infra/common/Url.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
 
 #include <cstring>

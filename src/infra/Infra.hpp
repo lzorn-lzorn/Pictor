@@ -6,6 +6,7 @@
 #include <infra/common/Exception.hpp>     // 异常兼容宏与错误工具
 #include <infra/common/AtomicShared.hpp>
 #include <infra/common/SIMDControlByte.hpp>
+#include <infra/common/Url.hpp>           // 全引擎通用资源定位器
 
 // ============================ math: 数学 ===================================
 
@@ -45,8 +46,7 @@
 #include <infra/functions/FileWriter.hpp>
 
 // ============================ asset: 资产 ===================================
-// 全引擎通用资源定位器(后续: 纹理/资产实例管理).
-#include <infra/functions/url/Url.hpp>
+// 资产容器/导入管线(定位器 Url 见上方 common 段).
 
 // ============================ memory: 内存 =================================
 

@@ -1,4 +1,4 @@
-# InfraAsset — 资产模块: 全引擎通用资源定位器(Url)与统一资产容器
+# InfraAsset — 资产模块: 统一资产容器
 # (Asset/PAS1 二进制封装/解码器注册表/字体封装/资产管理器) + 导入管线
 # (翻译层/策略层/缓存/数据库/编排服务). OBJECT 库: 目标文件由伞形目标
 # Infra 聚合.
@@ -29,9 +29,9 @@ add_library(InfraAsset OBJECT
 target_include_directories(InfraAsset PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 target_compile_features(InfraAsset PUBLIC cxx_std_23)
 
-# 依赖: Url/负载哈希复用 infra/math(Hash.hpp, header-only);
-# GId/Handle/HandlePool 在 InfraFunctions; Any 在 InfraContainers;
-# AssetDatabase 的 JSON 持久化经 InfraSerde.
+# 依赖: Url 在 InfraCommon(对象经伞形 Infra 聚合), 负载哈希复用
+# infra/math(Hash.hpp, header-only); GId/Handle/HandlePool 在 InfraFunctions;
+# Any 在 InfraContainers; AssetDatabase 的 JSON 持久化经 InfraSerde.
 target_link_libraries(InfraAsset PUBLIC
     InfraCommon InfraMath InfraContainers InfraFunctions InfraSerde)
 

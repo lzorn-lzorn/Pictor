@@ -48,7 +48,7 @@
 //   FontFile  : Font 类别解码器的实现(本模块内置, 见 FontFile.hpp)
 
 #include <infra/asset/AssetType.hpp>
-#include <infra/functions/url/Url.hpp>
+#include <infra/common/Url.hpp>
 #include <infra/containers/Any.hpp>
 #include <infra/functions/GId.hpp>
 

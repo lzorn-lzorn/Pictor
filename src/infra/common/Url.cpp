@@ -8,7 +8,7 @@
 //   * host 归一小写(域名大小写不敏感), 路径大小写敏感不处理;
 //   * 每个 Url 构造时一次性计算 Canonical + FNV-1a64, 之后全部 O(1)。
 
-#include <infra/functions/url/Url.hpp>
+#include <infra/common/Url.hpp>
 
 #include <infra/math/Hash.hpp>
 
