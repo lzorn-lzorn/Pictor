@@ -51,3 +51,9 @@
 [submodule "external/stb"]
     path = external/stb
     url = https://github.com/nothings/stb.git
+[submodule "src/infra/network/vendor/asio"]
+    path = src/infra/network/vendor/asio
+    url = https://github.com/chriskohlhoff/asio.git
+[submodule "src/infra/network/vendor/lz4"]
+    path = src/infra/network/vendor/lz4
+    url = https://github.com/lz4/lz4.git
