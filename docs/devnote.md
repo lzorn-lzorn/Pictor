@@ -132,7 +132,73 @@ infra 基础模块经 2026-12-12 重构提升为与 engine / game 平级的独�
 ### src 
 src 是源码目录, 其内部分为三个子目录: engine, game, infra.
 #### infra
+所有引擎功能的基础库, 由于引擎不会对游戏类型做任何意义上的假设, 而 infra 又是默认所有开发者都必须链接的,
+所以 infra 中只提供了必要的功能:
+- 内存分配器
+- 日志系统
+- 网络系统
+- 跨平台封装的窗口和底层输入事件
+- 事件分发器
+- 数学库
+- RHI 渲染硬件接口
+- UTF 编码
+- 序列化和反序列化
+- 运行时反射
 
+#### 使用自己的主入口 `MyMain.cpp`
+使用者既可以使用自己的主入口, 也可以使用 infra 自带的主入口.
+如果要使用自己的主入口, 例如:
+假设你现在有自己的主函数 `MyMain.cpp`. 然后通过 
+```bash
+cmake -S . -B build-xxx \
+    -DPICTOR_CUSTOM_MAIN=ON \
+    -DPICTOR_MAIN_SOURCE=/path/to/MyMain.cpp \
+    -DPICTOR_WITH_ENGINE=ON    # ON=引擎路径, OFF=直接拉 game
+cmake --build build-xxx --target Pictor PictorDeploy
+```
+当 `PICTOR_CUSTOM_MAIN=ON` 时, 其会将 `MyMain.cpp` 编进 Pictor 宿主, 并定义 PICTOR_MAIN_HANDLED, 链接
+InfraLauncher 和 InfraDriver. 由于你已经自定义了属于自己的 `MyMain.cpp`, 所以你要手动初始化自己需要的
+组件, 或者你可以直接复用 Pictor 自带的初始化流程:
+```cpp
+int main(int argc, char** argv) {
+    // 你的自定义前置逻辑(命令行解析等)...
+    int const Exit = infra::RunPictorHost(argc, argv);   // 加载 engine.dll/game.dll -> PictorRootEntry
+    // 你的自定义后置逻辑(资源清理等)...
+    return Exit;
+}
+```
+或者自定义自己的需要的组件
+```cpp
+int main(int argc, char** argv) {
+    infra::DriverConfig Config;                     // Title / LogFile / WindowWidth / WorkerCount...
+    infra::InfraDriver Driver;
+
+    if (!Driver.initializeMemory())                return 1;   // 内存分配器
+    if (!Driver.initializeLogger(Config))          return 1;   // 日志系统
+    if (!Driver.startWatchdog())                   return 1;   // watchdog
+    if (!Driver.initializeTaskPool(Config))        return 1;   // 任务线程池
+    if (!Driver.initializePlatform(Config))        return 1;   // 底层 UI(平台窗口/事件)
+    if (!Driver.initializeRhi())                   return 1;   // RHI 渲染器
+
+    // 就绪查询: Driver.isMemoryReady() / isLoggerReady() / ... / isBooted()
+    // 自定义生命周期: Game.initialize(); ... Driver.pollFrameInput(); ... Game.tick(...);
+    // 逆序关闭: Driver.shutdownRhi(); ... Driver.shutdownLogger();(或一次 Driver.shutdown())
+    return 0;
+}
+```
+
+#### 使用 `add_subdirectory(pictor)` 集成
+如果你在自己的 CMake 中以库的方式链接了 pictor, 并 `add_executable` 并提供了 main, 此时你需要手动链接
+自己需要的目标 (InfraLauncher、InfraDriver、Infra、Mirfak、Caelum ...). 
+如果你包含了 `PictorMain.hpp` 则必须先在 TU (翻译单元)中手动定义 `#define PICTOR_MAIN_HANDLED` 否则会
+会出现符号缺失.
 
 ### intermediate
-intermediate 下存放所有中间文件, 包括个中 benchmark 的结果和 ai 输出的 reports
+intermediate 下存放所有中间文件, 包括各种测试的结果, benchmark 的结果和 ai 输出的 reports, 图片等文件.
+
+### mirfak 渲染器
+mirfak 渲染器是引擎自带的渲染器
+
+
+### caelum UI框架
+caelum 是定义在 infra 之上的 UI 框架, caelum 和 infra 本身构成一个独立的 UI 框架.
