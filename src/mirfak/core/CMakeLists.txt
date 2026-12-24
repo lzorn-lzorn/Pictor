@@ -1,6 +1,7 @@
 # MirfakCore — 设备侧缓存集 / 上传 / 设置 / 渲染服务门面 / 独立渲染线程(W4)
 add_library(MirfakCore STATIC
     UploadManager.cpp
+    TextureRegistry.cpp
     RenderBackend.cpp
     RenderService.cpp
     RenderThread.cpp

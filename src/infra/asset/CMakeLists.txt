@@ -16,10 +16,12 @@ add_library(InfraAsset OBJECT
     # —— 中间表示(可二进制序列化, 引擎可自导入) ——
     mesh/MeshData.cpp
     scene/SceneData.cpp
+    material/MtlData.cpp
     # —— 格式翻译层 ——
     translators/ITranslator.cpp
     translators/PasTranslator.cpp
     translators/ObjTranslator.cpp
+    translators/MtlTranslator.cpp
     # —— 策略层 ——
     pipeline/Pipeline.cpp
     pipeline/ValidateMeshStep.cpp

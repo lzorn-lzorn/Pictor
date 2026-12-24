@@ -12,9 +12,13 @@
 //   解析为流式按行处理, 全程遵守 ResourceLimits 与 stop_token 检查点;
 //   可恢复问题(坏面/越界索引/退化三角形)记入诊断并跳过, 不中断整体导入。
 //
-// [v1 语法子集]
+// [v2 语法子集]
 //   v x y z [w] / vn x y z / vt u v [w] / f i[/t][/n]...(负索引=相对当前数)
-//   o name / g name(对象分组) / usemtl name(材质引用, 记诊断不展开依赖)
+//   o name / g name(对象分组) / usemtl name(材质分组)
+//   分组规则: 文件使用 usemtl 时材质分组优先 —— 同名材质跨组合并, 多材质
+//   文件产出 SceneData(每对象名 = 材质名, 供消费方接同名材质库条目),
+//   o/g 组名仅作诊断(3ds Max 等导出器常散布数百个无语义组名); 无 usemtl
+//   的文件保持 v1 的 o/g 分组。
 //   s 平滑组与 mtllib 只记诊断; 行首 # 与空行忽略。
 //   法线策略: 面提供 vn 时用之; 未提供时按三角形平面法线(平坦着色)。
 //
@@ -31,7 +35,7 @@ public:
         return "obj.builtin";
     }
 
-    [[nodiscard]] uint32_t version() const noexcept override { return 1; }
+    [[nodiscard]] uint32_t version() const noexcept override { return 2; }
 
     [[nodiscard]] bool handles(infra::url::Url const& Source,
                                std::span<std::byte const> HeadBytes) const noexcept override;

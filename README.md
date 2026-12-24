@@ -1,7 +1,34 @@
-# Hello Vulkan
+# Pictor — Vulkan 渲染引擎演示(实机场景: Sponza)
 
-一个基于 **Vulkan 1.0** 的最小示例：使用 `external/SDL`（SDL3）创建窗口和
-Vulkan surface，绘制一个彩色三角形。
+一个基于 **Vulkan 1.0** 的引擎示例: SDL3 窗口 + Vulkan surface,实装
+[Crytek Sponza](assets/models/sponza.obj) 静态场景(OBJ+MTL 资产管线导入 +
+材质/贴图), 太阳东升西落(时间系统驱动全局光照)、可调降雨(实例化雨丝
+RainPass)、第一人称漫游相机, UI 全部由 JSON 描述文件驱动
+(开始界面 → 左上角环境控制面板)。
+
+## 功能
+
+- **Sponza 场景**: `assets/models/sponza.obj/.mtl` + `assets/textures/` 贴图;
+  资产经 `infra/asset` 管线导入(OBJ 按 usemtl 材质分组 → MTL 材质库),
+  `mirfak` 装配(网格共享池 + sponza 材质着色器 + 贴图名字惰性绑定);
+- **时间系统**: 时间滑块 / 自动流动控制太阳方位与高度 → 方向光颜色·强度、
+  环境光、天空、雾昼夜插值;
+- **天气**: 降雨开关 + 雨量滑块(RainComponent + 渲染线程雨滴模拟 +
+  rain 着色器实例化雨丝, alpha 混合、深度只读);
+- **相机**: WASD/QE 移动 + 右键旋转 + Shift 加速(infra 键位掩码透传);
+- **UI(JSON 驱动)**: `assets/ui/start_menu.json`(开始界面)、
+  `assets/ui/hud_panel.json`(左上控制面板; 事件经 UIHandlerRegistry 按
+  名字串接线, 无硬编码控件树)。
+
+## 着色器
+
+着色器为 HLSL,构建期经 DXC 编译为 SPIR-V 并嵌入 C++ 头:
+- `src/mirfak/shaders/hlsl/sponza.*.hlsl` —— 自原 Sponza GLSL
+  (`assets/shaders/Texture*.glsl`)翻译,叠加引擎光照(太阳/环境光)、
+  法线/遮罩贴图扩展; GLSL 源已删除;
+- `src/mirfak/shaders/hlsl/rain.*.hlsl` —— 降雨实例化雨丝;
+- 其余内建着色器见 `src/mirfak/shaders/hlsl/`;清单由构建期 ShaderReflect
+  从 SPIR-V 反射生成(含材质纹理参数)。
 
 ## 依赖
 
@@ -44,26 +71,26 @@ cmake --build build --config Release
 ## 结构
 
 ```
-CMakeLists.txt                    # 根构建脚本：接线 infra / engine / game 模块与可执行文件
-cmake/spv_to_header.cmake         # 将 SPIR-V 二进制转为 C++ 头文件
-shaders/triangle.vert.hlsl        # 顶点着色器（HLSL，DXC 编译为 SPIR-V）
-shaders/triangle.frag.hlsl        # 片元着色器（HLSL，DXC 编译为 SPIR-V）
-src/main.cpp                      # 入口：启动 Engine，驱动帧循环（Engine 拉起 Game 待实现）
-src/infra/                        # Infra 基础模块（与 engine / game 平级，namespace infra）
-  CMakeLists.txt                  #   各子模块静态库 + Infra INTERFACE 汇总库
-  common/ math/ containers/       #   基础类型 / 数学 / 容器
-  memory/ task/ serde/ tracer/    #   内存分配器 / 任务系统 / 序列化 / 追踪
-  event/ string/ reflect/         #   事件系统 / 字符串 / 反射
-src/engine/                       # Engine 模块（namespace pictor）
-  Engine.hpp / Engine.cpp         #   引擎外壳（单例）：启动 / 帧 / 关闭
-  initializer/                    #   初始化编排器（Initializer + EngineSubsystem 接口）
-  platform/                       #   GenericPlatform 平台抽象（header-only）
-  renderer/                       #   Renderer 渲染模块（自包含 SDL3/Vulkan/DXC/着色器）
-  rhi/                            #   Rhi 库（Vulkan 后端）
-src/game/                         # Game 游戏模块（与 infra / engine 平级，暂未接入 Engine）
-  MyGame.hpp / MyGame.cpp
-external/SDL                      # 第三方 SDL3 源码
+CMakeLists.txt                    # 根构建脚本: 接线 infra / engine / game 模块与可执行文件
+cmake/MirfakShaders.cmake         # mirfak 着色器: HLSL → SPIR-V → 头嵌入 + 清单反射
+assets/                           # 资产: models(Sponza OBJ+MTL)/ textures / ui(JSON) / shaders
+src/infra/                        # Infra 基础模块(与 engine / game 平级, namespace infra)
+  asset/                          #   资产管线: PAS1 信封 / OBJ+MTL 翻译器 / Mesh·Scene·Mtl IR
+  platform/                       #   平台抽象: 窗口 / 事件 / EKey 键位词汇
+  rhi/                            #   RHI(Vulkan 后端, namespace pictor::rhi)
+src/mirfak/                       # 渲染模块(namespace pictor::mirfak; 依赖契约: 仅 infra)
+  core/                           #   渲染服务门面 / 帧包 / 上传 / 场景纹理注册表
+  scene/                          #   场景组件 / 网格注册表 / 资产桥接 / 静态场景装配
+  material/                       #   材质模板·实例 / 绑定(UBO+纹理, 名字惰性绑定)
+  render/                         #   帧图编排(RDG Pass: 阴影/几何/雨/后处理/UI)
+src/engine/                       # 引擎外壳(模块系统 / 渲染器子系统 / UI 子系统)
+src/game/                         # 游戏模块: Sponza 场景 / 时间系统 / 天气 / 相机 / UI 状态机
+external/                         # 第三方: SDL3 / KTX / FreeType / ...(子模块)
 ```
+
+分层: `infra`(通用基础: 资产管线、平台、RHI)→ `mirfak`(渲染: 只依赖 infra)→
+`engine`(引擎外壳: 子系统编排)→ `game`(游戏逻辑: 场景数据与玩法, 经 mirfak
+公共 API 交互, 不触碰 RHI)。
 
 ## 代码组织与命名规范
 

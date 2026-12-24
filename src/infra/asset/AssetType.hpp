@@ -34,6 +34,7 @@ enum class EAssetType : uint32_t {
     Audio = 12,    // 音频
     Shader = 13,   // 着色器
     Script = 14,   // 脚本源码(类型空间保留; 导入方案见 intermediate/asset-pipeline)
+    MaterialLibrary = 15, // 材质库(.mtl; 负载 = PMT1 MtlData 二进制)
     CustomBase = 0x8000'0000,   // 自定义类别起点(此后值域开放)
 };
 

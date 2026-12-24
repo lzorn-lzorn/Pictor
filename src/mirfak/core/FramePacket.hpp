@@ -33,6 +33,9 @@ struct FramePacket
     RenderSettings          SettingsSnapshot; // 快照(游戏线程 setSettings 时也更新包内副本)
     uint64_t                FrameNumber{0};
     bool                    HasUI{false};
+    // 帧时钟通道(W6-1): 游戏线程写入, 渲染线程帧首投影到 FrameView。
+    float TimeSeconds{0.0f};   // 累计时间(秒; 太阳位置等确定性动画的时间源)
+    float DeltaSeconds{0.0f};  // 本帧时长(秒; 雨滴等帧率无关模拟)
 };
 
 } // namespace pictor::mirfak

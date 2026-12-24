@@ -195,7 +195,8 @@ struct DeviceInfo {
 struct KeyPayload {
     DeviceId  Device{InvalidDevice};
     uint32_t  ScanCode{0};    ///< 物理键位(与键盘布局无关)
-    uint32_t  KeyCode{0};     ///< 逻辑键位(受布局影响)
+    uint32_t  KeyCode{0};     ///< 逻辑键位(受布局影响; 后端原始键码)
+    EKey      Key{EKey::None}; ///< 平台无关逻辑键位(后端翻译; 引擎/游戏消费)
     uint16_t  Modifiers{0};   ///< 修饰键位掩码
     bool      Repeat{false};  ///< 是否为系统重复
 };

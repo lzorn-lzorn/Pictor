@@ -24,6 +24,7 @@
 namespace pictor::mirfak {
 
 class UploadManager;
+class TextureRegistry;
 
 namespace shaders { class ShaderLibrary; }
 namespace material { class MaterialLibrary; class MaterialBinder; }
@@ -42,6 +43,7 @@ public:
     [[nodiscard]] rhi::RDevice& device() const noexcept { return *Device; }
 
     UploadManager& uploads();
+    TextureRegistry& textures();   // 场景纹理(材质贴图; 与 UI 纹理通道同契约)
     shaders::ShaderLibrary& shaders();
     material::MaterialLibrary& materials();
     material::MaterialBinder& binder();

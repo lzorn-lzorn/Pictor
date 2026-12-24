@@ -19,6 +19,7 @@
 #include <infra/functions/HandlePool.hpp>
 #include <mirfak/core/RenderSettings.hpp>
 #include <mirfak/core/UploadManager.hpp>
+#include <mirfak/core/TextureRegistry.hpp>
 #include <mirfak/core/RenderBackend.hpp>
 #include <mirfak/core/RenderService.hpp>
 

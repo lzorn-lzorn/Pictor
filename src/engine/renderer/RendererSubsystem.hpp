@@ -27,12 +27,20 @@
 namespace pictor::render {
 
 /** @brief 一帧的指针(鼠标)输入快照; 坐标为窗口本地逻辑点。 */
+/** @brief 帧鼠标/键位快照(渲染模块每帧采集; gameplay 经 GameInput 消费)。 */
 struct MouseState {
     float X{0};
     float Y{0};
     bool  Pressed{false};   // 本帧左键按下(边沿; 采集后清除)
     bool  Released{false};  // 本帧左键释放(边沿; 采集后清除)
     bool  Held{false};      // 左键按住(拖拽)
+    // 评审新增 2026-12-24(相机控制): 右键 + 相对位移 + 按住的键位掩码
+    // (infra::FrameInputState 透传; EKey 词汇见 PlatformTypes.hpp)。
+    bool  RightPressed{false};
+    bool  RightHeld{false};
+    float RelX{0};          // 本帧累计相对位移(逻辑点)
+    float RelY{0};
+    infra::KeyMask HeldKeys{};
 };
 
 /** @brief 窗口度量(逻辑点尺寸 / 物理像素尺寸 / 有效 UI 缩放; 主线程读). */

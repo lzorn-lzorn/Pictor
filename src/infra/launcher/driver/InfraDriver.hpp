@@ -72,6 +72,15 @@ struct FrameInputState {
     bool     LeftPressed{false};    // 本帧按下(边沿)
     bool     LeftReleased{false};   // 本帧抬起(边沿)
     bool     LeftHeld{false};       // 按住(拖拽)
+    // 评审新增 2026-12-24(相机控制): 右键边沿/按住 + 本帧累计相对位移
+    // (PointerMoved 的 RelativeX/Y 逐事件累加; 帧首清零) + 按住的键位掩码
+    // (跨帧持久: KeyDown 置位 / KeyUp 清除; EKey 词汇见 PlatformTypes.hpp)。
+    bool     RightPressed{false};
+    bool     RightReleased{false};
+    bool     RightHeld{false};
+    float    MouseRelX{0};
+    float    MouseRelY{0};
+    KeyMask  HeldKeys{};
     bool     QuitRequested{false};  // 窗口关闭 / 系统退出请求
     bool     HasResize{false};      // 窗口像素尺寸变化(待交换链重建)
     uint32_t ResizeWidth{0};

@@ -6,7 +6,7 @@
 //     含 add_ref=false 接管、reset(get())、自赋值、空指针;
 //   * 比较与哈希: 与裸指针/nullptr/同类指针的 ==/!=/<=>/<, std::hash;
 //   * 转换: intrusive_ptr<U> -> intrusive_ptr<T> 构造/赋值与指针转换助手;
-//   * intrusive_ref_counter: 原子/非原子冒烟, 多线程并发拷贝;
+//   * IntrusiveRefCounter: 原子/非原子冒烟, 多线程并发拷贝;
 //   * 可选: 与 boost::intrusive_ptr 互操作 (环境中存在 Boost 头时自动启用).
 //
 // 可用 sanitizer 运行: MSVC /fsanitize=address; GCC/Clang -fsanitize=address,undefined.
@@ -495,13 +495,13 @@ TEST_CASE(PointerCastHelpers)
 }
 
 // ---------------------------------------------------------------------------
-// intrusive_ref_counter: 原子 (默认) 与非原子计数
+// IntrusiveRefCounter: 原子 (默认) 与非原子计数
 // ---------------------------------------------------------------------------
 
 namespace counted
 {
 
-struct AtomicNode final : infra::intrusive_ref_counter<AtomicNode>
+struct AtomicNode final : infra::IntrusiveRefCounter<AtomicNode>
 {
     static inline std::atomic<int32_t> LiveObjects{0};
 
@@ -512,7 +512,7 @@ struct AtomicNode final : infra::intrusive_ref_counter<AtomicNode>
     ~AtomicNode() { --LiveObjects; }
 };
 
-struct UnsafeNode final : infra::intrusive_ref_counter<UnsafeNode, false>
+struct UnsafeNode final : infra::IntrusiveRefCounter<UnsafeNode, false>
 {
     static inline std::atomic<int32_t> LiveObjects{0};
 
@@ -626,7 +626,7 @@ TEST_CASE(IntrusiveRefCounterThreadedSmoke)
 
 #if defined(PICTOR_INTRUSIVE_PTR_TEST_HAS_BOOST)
 #    include <boost/intrusive_ptr.hpp>
-#    include <boost/smart_ptr/intrusive_ref_counter.hpp>
+#    include <boost/smart_ptr/IntrusiveRefCounter.hpp>
 
 // 两者布局一致: 均只保存一个裸指针.
 static_assert(sizeof(boost::intrusive_ptr<counted::AtomicNode>) ==
@@ -656,7 +656,7 @@ TEST_CASE(BoostIntrusivePtrInterop)
         CHECK_EQ(counted::AtomicNode::LiveObjects.load(), 0);
     }
 
-    // boost::intrusive_ref_counter 派生类型可直接由 infra::IntrusivePtr 管理.
+    // boost::IntrusiveRefCounter 派生类型可直接由 infra::IntrusivePtr 管理.
     {
         IntrusivePtr<BoostCounted> P(new BoostCounted());
         CHECK_EQ(P->use_count(), 1u);

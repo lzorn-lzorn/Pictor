@@ -87,6 +87,11 @@ std::expected<void, infra::TaskError> GameModule::tick(float DeltaSeconds) {
         .LeftHeld     = Mouse.Held,
         .ScreenWidth  = Metrics.LogicalWidth,
         .ScreenHeight = Metrics.LogicalHeight,
+        .RightPressed = Mouse.RightPressed,
+        .RightHeld    = Mouse.RightHeld,
+        .RelX         = Mouse.RelX,
+        .RelY         = Mouse.RelY,
+        .HeldKeys     = Mouse.HeldKeys,
     });
     return {};
 }

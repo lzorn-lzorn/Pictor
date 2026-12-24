@@ -144,6 +144,24 @@ struct ReflectionProbeComponent
     bool ParallaxCorrected{true};
 };
 
+/**
+ * @brief 降雨组件(描述 + 渲染参数; 模拟与绘制由渲染线程的 RainPass 承担)。
+ *        游戏/逻辑线程每帧写入参数(随 SceneSubmission 传递), 渲染线程按
+ *        DeltaSeconds 推进液滴并实例化绘制(见 render/SceneRenderGraph.cpp)。
+ */
+struct RainComponent
+{
+    bool Enabled{false};
+    float Intensity{1.0f};               // 0..1(液滴数量 = MaxDrops × Intensity)
+    float FallSpeed{9.0f};               // 下落速度, 米/秒
+    float WindX{0.0f};                   // 水平风, 米/秒(世界 +X)
+    float WindZ{0.0f};                   // 水平风, 米/秒(世界 +Z)
+    infra::Vec3f AreaCenter{0.0f, 9.0f, 0.0f};     // 降雨区域中心(世界)
+    infra::Vec3f AreaHalfExtent{16.0f, 10.0f, 16.0f};  // 区域半边长(世界)
+    uint32_t MaxDrops{8192};             // 液滴预算(实际 = MaxDrops × Intensity)
+    infra::LinearColor4D Color{0.55f, 0.68f, 0.85f, 0.5f};  // 雨色(rgb + alpha)
+};
+
 // ============================================================================
 // Scene 与帧交换包
 // ============================================================================
@@ -160,6 +178,10 @@ struct Scene
     SkyComponent Sky;
     std::vector<DecalComponent> Decals;
     std::vector<ReflectionProbeComponent> Probes;
+    RainComponent Rain;
+    // 全局环境光(线性 RGB; 帧级 UBO Frame.Ambient 来源 —— 时间系统驱动
+    // 昼夜环境亮度; 缺省与旧硬编码一致)。
+    infra::LinearColor3D Ambient{0.15f, 0.15f, 0.18f};
 };
 
 /**
@@ -187,6 +209,8 @@ struct PICTOR_CORE_API SceneSubmission
     SkyComponent Sky;
     std::vector<DecalComponent> Decals;
     std::vector<ReflectionProbeComponent> Probes;
+    RainComponent Rain;
+    infra::LinearColor3D Ambient{0.15f, 0.15f, 0.18f};   // 全局环境光(帧级 UBO 来源)
     DebugDrawList DebugLines;              // 调试绘制(场景数据的一部分)
     uint64_t Version{0};
 

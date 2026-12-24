@@ -141,6 +141,7 @@ struct TypeInfo {
     uint32_t Count{0};          // Vector 分量数 / Matrix 列数 / Array 长度
     uint32_t Signed{0};         // OpTypeInt 有符号标志
     uint32_t Sampled{0};        // OpTypeImage sampled 操作数(0 未知 / 1 采样 / 2 存储)
+    uint32_t Dim{0};            // OpTypeImage Dim 操作数(SPIR-V: 1=2D, 2=3D, 3=Cube…)
     uint32_t ArrayStride{0};    // Array 的 ArrayStride 装饰(0 = 无)
     std::vector<uint32_t> Members;        // Struct 成员类型 id
     std::vector<uint32_t> MemberOffsets;  // 与 Members 对齐的 Offset 装饰(0xFFFFFFFF = 无)
@@ -355,7 +356,7 @@ Module ParseModule(std::filesystem::path const& Path)
             // MS, Sampled, Format → Sampled = W[7](0 未知/1 采样/2 存储)。
             // 修复: 原取 W[6](MS 标志) —— 存储图(RWTexture*)被误分类为
             // SampledImage, IBL compute 布局/绑定组类型错配(生成内容不可见)。
-            T.ComponentType = W[2]; T.Sampled = W[7];
+            T.ComponentType = W[2]; T.Sampled = W[7]; T.Dim = W[3];
             M.Types[W[1]] = T;
             break;
         }
@@ -790,6 +791,7 @@ struct StageBinding {
     std::vector<std::string> MemberTypes;   // EParamType::Xxx(空 = 不可映射)
     std::vector<bool> MemberUsed;
     uint32_t StructId{0};
+    uint32_t ImageDim{0};               // H10-1: SampledImage 的图像维度(1=2D, 3=Cube)
 };
 
 // 反射单个模块的资源绑定(UBO / UniformConstant / SSBO; push constant 单独处理)。
@@ -840,6 +842,12 @@ std::vector<StageBinding> ReflectBindings(Module const& M)
             if (T->Kind == TypeInfo::Kind::SampledImage) {
                 B.RhiType = "rhi::EDescriptorType::CombinedImageSampler";
                 B.KindComment = "CombinedImageSampler";
+                // H10-1: 记录图像维度(经图像类型 id 反查), 供清单纹理参数
+                // 类型(Texture2D/TextureCube)生成。
+                auto const ImgIt = M.Types.find(T->ComponentType);
+                if (ImgIt != M.Types.end()) {
+                    B.ImageDim = ImgIt->second.Dim;
+                }
             } else if (T->Kind == TypeInfo::Kind::Image) {
                 B.RhiType = (T->Sampled == 2) ? "rhi::EDescriptorType::StorageImage"
                                               : "rhi::EDescriptorType::SampledImage";
@@ -951,6 +959,7 @@ struct GroupBinding {
     std::string KindComment, RhiType, VarName, TypeName;
     std::vector<GroupParam> Params;
     uint32_t StructSize{0};
+    uint32_t ImageDim{0};   // H10-1: CIS 绑定的图像维度(跨阶段合并取首个非零)
 };
 
 struct GroupPush {
@@ -1014,6 +1023,7 @@ GroupResult MergeGroup(std::string Key, std::vector<Module> Stages)
             GB.ArrayCount = std::max(GB.ArrayCount, B.ArrayCount);
             if (GB.TypeName.empty()) GB.TypeName = B.TypeName;
             if (GB.VarName.empty()) GB.VarName = B.VarName;
+            if (GB.ImageDim == 0) GB.ImageDim = B.ImageDim;   // H10-1
             // 修复 H10: 同 (set,binding) 下 OpTypeImage(非存储图像)与
             // OpTypeSampler 并存(HLSL Texture2D + SamplerComparisonState 同槽,
             // 或跨阶段图像/采样器同槽)→ 运行时布局为 CombinedImageSampler。
@@ -1065,6 +1075,9 @@ GroupResult MergeGroup(std::string Key, std::vector<Module> Stages)
 
     // Params = 全部 UBO 成员, 顺序 = 绑定序 + 成员序; 可见阶段 = 使用阶段,
     // 无任何使用的成员回退为声明阶段(与手写 CameraPos 语义一致)。
+    // H10-1: 无成员的 CIS 绑定(纹理/采样器)以变量名登记为纹理参数 —— 材质
+    // 系统据此按名校验模板参数并写入绑定组(此前清单只有 UBO 成员, 材质
+    // 纹理槽无法经清单校验/绑定)。
     for (GroupBinding const& GB : G.Bindings) {
         for (GroupParam const& GP : GB.Params) {
             if (!GP.TypeName.empty()) {
@@ -1073,6 +1086,22 @@ GroupResult MergeGroup(std::string Key, std::vector<Module> Stages)
                 P.DeclaredMask = GP.DeclaredMask;
                 G.Params.push_back(std::move(P));
             }
+        }
+        if (GB.Params.empty() && GB.KindComment == "CombinedImageSampler"
+            && !GB.VarName.empty()) {
+            GroupParam P;
+            P.Name = GB.VarName;
+            // SPIR-V Dim: 1 = 2D, 3 = Cube(其余维度材质系统无对应枚举,
+            // 回退 Texture2D; 场景绑定不按名查参数, 无消费方影响)。
+            P.TypeName = (GB.ImageDim == 3) ? "EParamType::TextureCube"
+                                            : "EParamType::Texture2D";
+            P.Offset = 0;
+            P.Size = 0;
+            P.Set = GB.Set;
+            P.Binding = GB.Binding;
+            P.UsageMask = GB.StageMask;
+            P.DeclaredMask = GB.StageMask;
+            G.Params.push_back(std::move(P));
         }
     }
     return G;

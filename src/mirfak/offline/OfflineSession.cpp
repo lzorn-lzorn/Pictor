@@ -13,6 +13,7 @@
 #include <mirfak/offline/OfflineSession.hpp>
 
 #include <mirfak/core/RenderBackend.hpp>
+#include <mirfak/core/TextureRegistry.hpp>
 #include <mirfak/core/UploadManager.hpp>
 #include <mirfak/rdg/RDG.hpp>
 #include <mirfak/render/SceneRenderGraph.hpp>
@@ -234,6 +235,7 @@ bool OfflineSession::renderFrame(scene::SceneSubmission const& Submission,
         // RDG 瞬态堆槽位 0 + 跨帧别名屏障(上一帧 fence 已 waitForPending)。
         Impl->Backend->ui().setFrameSlot(0);
         Impl->Backend->ui().drainTextureCommands(*Impl->CommandList);
+        Impl->Backend->textures().drain(*Impl->CommandList, 0);
         Impl->Executor->beginFrame(0, *Impl->CommandList);
 
         render::FrameView View;

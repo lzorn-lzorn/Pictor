@@ -13,6 +13,7 @@
 #include <infra/asset/AssetCodec.hpp>
 
 #include <infra/asset/font/FontFile.hpp>
+#include <infra/asset/material/MtlData.hpp>
 #include <infra/asset/mesh/MeshData.hpp>
 #include <infra/asset/scene/SceneData.hpp>
 
@@ -99,6 +100,29 @@ public:
     }
 };
 
+/** @brief 内置材质库解码器: 负载 = PMT1 二进制 → MtlData。 */
+class MtlAssetCodec final : public IAssetCodec {
+public:
+    std::expected<infra::Any, std::string> decode(Asset const& InAsset) override
+    {
+        auto Mtl = MtlData::deserialize(InAsset.bytes());
+        if (!Mtl) {
+            return std::unexpected(std::move(Mtl.error()));
+        }
+        return infra::Any(std::in_place_type_t<MtlData>(), std::move(*Mtl));
+    }
+
+    std::expected<std::vector<std::byte>, std::string>
+    encode(infra::Any const& Native) override
+    {
+        MtlData const* Mtl = Native.castPtr<MtlData>();
+        if (!Mtl) {
+            return std::unexpected("mtl encode: native object is not a MtlData");
+        }
+        return Mtl->serialize();
+    }
+};
+
 } // namespace
 
 AssetCodecRegistry& AssetCodecRegistry::instance() noexcept
@@ -108,6 +132,7 @@ AssetCodecRegistry& AssetCodecRegistry::instance() noexcept
         Registry.registerCodec(EAssetType::Font, std::make_unique<FontAssetCodec>());
         Registry.registerCodec(EAssetType::Mesh, std::make_unique<MeshAssetCodec>());
         Registry.registerCodec(EAssetType::Scene, std::make_unique<SceneAssetCodec>());
+        Registry.registerCodec(EAssetType::MaterialLibrary, std::make_unique<MtlAssetCodec>());
         return true;
     }();
     (void)BuiltinRegistered;

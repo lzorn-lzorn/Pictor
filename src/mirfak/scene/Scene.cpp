@@ -71,6 +71,8 @@ SceneSubmission SceneSubmission::fromScene(Scene const& SceneIn, DebugDrawList D
     Result.Sky = SceneIn.Sky;
     Result.Decals = SceneIn.Decals;
     Result.Probes = SceneIn.Probes;
+    Result.Rain = SceneIn.Rain;
+    Result.Ambient = SceneIn.Ambient;
     Result.DebugLines = std::move(DebugLines); // 评审修复(L7): 原实现丢弃调用方调试线段
     return Result; // Version 保持 0: 由提交方按需写入。
 }

@@ -14,6 +14,7 @@
 
 #include <mirfak/core/RenderBackend.hpp>
 
+#include <mirfak/core/TextureRegistry.hpp>
 #include <mirfak/core/UploadManager.hpp>
 #include <mirfak/material/Material.hpp>
 #include <mirfak/material/MaterialBinder.hpp>
@@ -32,6 +33,7 @@ DECLARE_LOG_CATEGORY(LogRenderBackend, "#2980B9");
 struct RenderBackend::Impl
 {
     UploadManager              Uploads;
+    TextureRegistry            Textures;
     shaders::ShaderLibrary     Shaders;
     material::MaterialLibrary  Materials;
     material::MaterialBinder   Binder;
@@ -40,6 +42,7 @@ struct RenderBackend::Impl
 
     Impl(rhi::RDevice& Device, uint32_t FrameSlots)
         : Uploads(Device, FrameSlots)
+        , Textures(Device, FrameSlots)
         , Binder(Device)
         , Meshes(Device)
         , Ui(Device, FrameSlots)   // UI 几何/UBO/上传按同槽位数 ring(P0-3)
@@ -60,6 +63,11 @@ RenderBackend::~RenderBackend() = default;
 UploadManager& RenderBackend::uploads()
 {
     return Impl->Uploads;
+}
+
+TextureRegistry& RenderBackend::textures()
+{
+    return Impl->Textures;
 }
 
 shaders::ShaderLibrary& RenderBackend::shaders()
@@ -93,6 +101,7 @@ void RenderBackend::invalidateDeviceResources() noexcept
     Impl->Shaders.invalidateDeviceResources();
     Impl->Binder.invalidateDeviceResources();
     Impl->Meshes.invalidateDeviceResources();
+    Impl->Textures.invalidateDeviceResources();
     Impl->Ui.invalidateDeviceResources();
     // Uploads: staging 缓冲为帧内对象, 槽位 fence 语义负责其生命周期,
     // 设备失效时随下一轮 stage 按需重建, 无需在此清空。

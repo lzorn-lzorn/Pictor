@@ -5,6 +5,7 @@
 #include <caelum/AssetBinding.hpp>
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/texture/AssetBinding.hpp>
+#include <infra/asset/translators/MtlTranslator.hpp>
 #include <infra/asset/translators/ObjTranslator.hpp>
 #include <infra/asset/translators/PasTranslator.hpp>
 
@@ -35,10 +36,11 @@ namespace {
 AssetModule::AssetModule()
     : Importer(buildServiceConfig(&Translators, &Cache, &Database))
 {
-    // 显式注册(顺序即询问顺序): 引擎自导入(PAS1 魔数优先) → OBJ → 纹理
-    // (源图 + 容器, 单一集成) → UI。
+    // 显式注册(顺序即询问顺序): 引擎自导入(PAS1 魔数优先) → OBJ → MTL →
+    // 纹理(源图 + 容器, 单一集成) → UI。
     Translators.add(std::make_unique<infra::asset::PasTranslator>());
     Translators.add(std::make_unique<infra::asset::ObjTranslator>());
+    Translators.add(std::make_unique<infra::asset::MtlTranslator>());
     infra::texture::registerAssetIntegration(
         Translators, infra::asset::AssetCodecRegistry::instance());
     caelum::ui::registerAssetIntegration(

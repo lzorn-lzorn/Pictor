@@ -170,6 +170,7 @@ EAssetType Asset::inferTypeFromUrl(infra::url::Url const& InUrl) noexcept
         {"light",    EAssetType::Light},
         {"mat",      EAssetType::Material},
         {"material", EAssetType::Material},
+        {"mtl",      EAssetType::MaterialLibrary},
         {"png",      EAssetType::Texture},
         {"jpg",      EAssetType::Texture},
         {"jpeg",     EAssetType::Texture},

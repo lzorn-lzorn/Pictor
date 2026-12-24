@@ -31,6 +31,8 @@ set(MirfakShaderManifests
     "scene_unlit:scene_unlit.vert,scene_unlit.frag"
     "scene_line:scene_line.vert,scene_line.frag"
     "scene_depth:scene_depth.vert"
+    "sponza:sponza.vert,sponza.frag"
+    "rain:rain.vert,rain.frag"
     "ui_rect:ui_rect.vert,ui_rect.frag"
     "blit:fullscreen.vert,blit.frag"
     "bloom_bright:fullscreen.vert,bloom_bright.frag"

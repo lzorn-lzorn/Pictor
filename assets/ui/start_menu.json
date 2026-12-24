@@ -1,0 +1,205 @@
+{
+  "version": 1,
+  "schema": {
+    "title": "Pictor · Sponza 庭院",
+    "size": [
+      1280,
+      720
+    ],
+    "resizable": true,
+    "moveable": true,
+    "minimizable": true,
+    "maximizable": true,
+    "closable": true,
+    "visible": true,
+    "decorated": true,
+    "min-size": [
+      640,
+      480
+    ]
+  },
+  "root": {
+    "type": "CanvasPanel",
+    "id": "startMenuRoot",
+    "clip-children": true,
+    "children": [
+      {
+        "type": "Panel",
+        "id": "menuPanel",
+        "background": {
+          "r": 10,
+          "g": 14,
+          "b": 22,
+          "a": 152
+        },
+        "corner-radius": 18,
+        "slot": {
+          "type": "CanvasSlot",
+          "layout": "StretchAll",
+          "anchors": {
+            "min": [
+              0.26,
+              0.3
+            ],
+            "max": [
+              0.74,
+              0.72
+            ]
+          }
+        },
+        "children": [
+          {
+            "type": "VerticalBox",
+            "spacing": 18,
+            "justify": "Center",
+            "align": "Center",
+            "slot": {
+              "type": "LeafSlot",
+              "padding": {
+                "left": 40,
+                "top": 30,
+                "right": 40,
+                "bottom": 30
+              },
+              "horizontal-alignment": "Fill",
+              "vertical-alignment": "Center"
+            },
+            "children": [
+              {
+                "type": "TextBlock",
+                "id": "title",
+                "text": "Pictor · Sponza 庭院",
+                "font-size": 46,
+                "font-color": {
+                  "r": 240,
+                  "g": 240,
+                  "b": 246,
+                  "a": 255
+                },
+                "horizontal-alignment": "Center",
+                "slot": {
+                  "type": "FlexibleSlot",
+                  "flex-grow": 0,
+                  "align-self": "Center"
+                }
+              },
+              {
+                "type": "TextBlock",
+                "id": "subtitle",
+                "text": "太阳东升西落 · 实时降雨 · 第一人称漫游",
+                "font-size": 18,
+                "font-color": {
+                  "r": 180,
+                  "g": 190,
+                  "b": 208,
+                  "a": 255
+                },
+                "horizontal-alignment": "Center",
+                "slot": {
+                  "type": "FlexibleSlot",
+                  "flex-grow": 0,
+                  "align-self": "Center"
+                }
+              },
+              {
+                "type": "Button",
+                "id": "startBtn",
+                "text": "进 入 场 景",
+                "icon-size": 28,
+                "font-size": 24,
+                "font-weight": 400,
+                "background-color": {
+                  "r": 34,
+                  "g": 96,
+                  "b": 176,
+                  "a": 235
+                },
+                "text-color": {
+                  "r": 245,
+                  "g": 248,
+                  "b": 252,
+                  "a": 255
+                },
+                "hover-background-color": {
+                  "r": 46,
+                  "g": 118,
+                  "b": 206,
+                  "a": 245
+                },
+                "pressed-background-color": {
+                  "r": 26,
+                  "g": 74,
+                  "b": 138,
+                  "a": 245
+                },
+                "corner-radius": 10,
+                "padding": {
+                  "left": 56,
+                  "top": 18,
+                  "right": 56,
+                  "bottom": 18
+                },
+                "min-height": 64,
+                "on-click": "OnEnterSponza",
+                "slot": {
+                  "type": "FlexibleSlot",
+                  "flex-grow": 0,
+                  "align-self": "Center"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "TextBlock",
+        "id": "hint",
+        "text": "操作: W A S D 移动 · Q E 升降 · 按住鼠标右键旋转视角 · Shift 加速",
+        "font-size": 14,
+        "font-color": {
+          "r": 228,
+          "g": 234,
+          "b": 244,
+          "a": 255
+        },
+        "horizontal-alignment": "Center",
+        "slot": {
+          "type": "CanvasSlot",
+          "layout": "BottomCenter",
+          "position": [
+            0,
+            -34
+          ],
+          "size": [
+            960,
+            64
+          ]
+        }
+      },
+      {
+        "type": "TextBlock",
+        "id": "versionLabel",
+        "text": "mirfak · W6 Sponza 演示",
+        "font-size": 12,
+        "font-color": {
+          "r": 200,
+          "g": 208,
+          "b": 222,
+          "a": 230
+        },
+        "slot": {
+          "type": "CanvasSlot",
+          "layout": "BottomLeft",
+          "position": [
+            22,
+            -16
+          ],
+          "size": [
+            300,
+            36
+          ]
+        }
+      }
+    ]
+  }
+}

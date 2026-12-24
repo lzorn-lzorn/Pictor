@@ -25,7 +25,11 @@
 #include <infra/functions/Handle.hpp>
 #include <mirfak/material/Material.hpp>
 
-namespace pictor::mirfak::material {
+namespace pictor::mirfak {
+
+class TextureRegistry;
+
+namespace material {
 
 class MaterialBinder
 {
@@ -38,12 +42,17 @@ public:
 
     /**
      * @brief 确保实例 uniform/bind group 就绪并返回其 bind group。
+     * @param Textures 场景纹理注册表(可空): 名字绑定的纹理槽(TextureNames
+     *        非空而 Textures 空)在此按名解析落地 —— 纹理创建由渲染线程帧首
+     *        drain 完成, 首次 bind 前名字必已就绪(注册表 find 返回 nullptr
+     *        时跳过该槽, 下一帧重试)。
      * @return 绑定组; 设备创建失败返回 nullptr。H9 契约: 清单无材质专用
      *         UBO(MaterialUboBinding == ~0u)时一次性告警并返回 nullptr ——
      *         实例 UBO 不会被顶替绑定到 Frame/Lights 场景 UBO 槽。
      */
     [[nodiscard]] std::shared_ptr<rhi::RBindGroup> bind(MaterialLibrary& Library,
-                                                        MaterialInstanceHandle InstanceHandle);
+                                                        MaterialInstanceHandle InstanceHandle,
+                                                        TextureRegistry* Textures = nullptr);
 
     /**
      * @brief 按模板清单取(或创建)绑定布局 —— 内容 = 清单 set0 布局(含场景
@@ -62,4 +71,6 @@ private:
     rhi::RDevice* Device{nullptr};
 };
 
-} // namespace pictor::mirfak::material
+} // namespace material
+
+} // namespace pictor::mirfak

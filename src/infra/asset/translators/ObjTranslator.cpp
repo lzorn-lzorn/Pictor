@@ -76,6 +76,7 @@ struct ParseState {
     size_t LineNumber{0};
     size_t LineCount{0};
     std::string LastMaterial;
+    bool HasMaterials{false};   // 是否出现过 usemtl(v2: 材质分组优先于 o/g)
     bool AnyDiagnosticOverflow{false};
 };
 
@@ -506,19 +507,30 @@ ObjTranslator::translate(infra::url::Url Source, std::span<std::byte const> Byte
         } else if (Keyword == "f") {
             parseFace(State, Tokens);
         } else if (Keyword == "o" || Keyword == "g") {
+            // v2: 文件使用 usemtl 时材质分组优先 —— 导出器散布的 o/g 组名
+            // (如 3ds Max 的 sponza_00/…/vasegrp7, 390 个)与材质切分冲突,
+            // 渲染侧按材质分组才有意义; 无 usemtl 的文件保持 v1 的 o/g 分组。
             if (Tokens.size() < 2) {
                 addDiagnostic(State, std::string(Keyword) + " 缺少名称");
                 continue;
             }
-            std::string Error;
-            if (!selectObject(State, std::string(Tokens[1]), Error)) {
-                addDiagnostic(State, std::move(Error));
+            if (!State.HasMaterials) {
+                std::string Error;
+                if (!selectObject(State, std::string(Tokens[1]), Error)) {
+                    addDiagnostic(State, std::move(Error));
+                }
             }
         } else if (Keyword == "usemtl") {
+            // v2: usemtl 成为材质分组边界 —— 按材质名切分/合并对象(同名
+            // 材质跨组合并; 多材质文件产出 SceneData, 每对象名 = 材质名,
+            // 消费方经同名材质库条目接贴图)。
             if (Tokens.size() >= 2 && Tokens[1] != State.LastMaterial) {
                 State.LastMaterial = std::string(Tokens[1]);
-                addDiagnostic(State, "材质引用 '" + State.LastMaterial
-                                     + "'(v1 不展开为依赖)");
+                State.HasMaterials = true;
+                std::string Error;
+                if (!selectObject(State, State.LastMaterial, Error)) {
+                    addDiagnostic(State, std::move(Error));
+                }
             }
         } else if (Keyword == "s" || Keyword == "mtllib") {
             // 平滑组/材质库: v1 记诊断一次

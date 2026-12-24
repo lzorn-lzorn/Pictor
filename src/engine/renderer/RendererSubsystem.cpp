@@ -55,6 +55,12 @@ void RendererSubsystem::captureFrameInput(infra::FrameInputState const& Input) n
     FrameMouse.Pressed  = Input.LeftPressed;
     FrameMouse.Released = Input.LeftReleased;
     FrameMouse.Held     = Input.LeftHeld;
+    // 评审新增 2026-12-24(相机控制): 右键/相对位移/键位掩码透传 gameplay。
+    FrameMouse.RightPressed = Input.RightPressed;
+    FrameMouse.RightHeld    = Input.RightHeld;
+    FrameMouse.RelX         = Input.MouseRelX;
+    FrameMouse.RelY         = Input.MouseRelY;
+    FrameMouse.HeldKeys     = Input.HeldKeys;
 }
 
 std::span<infra::PlatformEvent const> RendererSubsystem::frameEvents() const noexcept {

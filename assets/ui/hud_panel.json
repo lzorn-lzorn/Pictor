@@ -1,0 +1,193 @@
+{
+  "version": 1,
+  "schema": {
+    "title": "Pictor · Sponza 庭院"
+  },
+  "root": {
+    "type": "CanvasPanel",
+    "id": "hudRoot",
+    "clip-children": true,
+    "children": [
+      {
+        "type": "Panel",
+        "id": "controlPanel",
+        "background": { "r": 12, "g": 16, "b": 24, "a": 208 },
+        "corner-radius": 12,
+        "slot": {
+          "type": "CanvasSlot",
+          "anchors": { "min": [0.012, 0.012], "max": [0.012, 0.012] },
+          "position": [0, 0],
+          "size": [300, 332]
+        },
+        "children": [
+          {
+            "type": "VerticalBox",
+            "spacing": 8,
+            "justify": "Start",
+            "align": "Stretch",
+            "slot": {
+              "type": "LeafSlot",
+              "padding": { "left": 14, "top": 12, "right": 14, "bottom": 12 },
+              "horizontal-alignment": "Fill",
+              "vertical-alignment": "Top"
+            },
+            "children": [
+              {
+                "type": "TextBlock",
+                "id": "panelTitle",
+                "text": "环境控制",
+                "font-size": 17,
+                "font-color": { "r": 235, "g": 240, "b": 248, "a": 255 },
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Start" }
+              },
+              {
+                "type": "TextBlock",
+                "text": "时间 (Time of Day)",
+                "font-size": 12,
+                "font-color": { "r": 158, "g": 170, "b": 190, "a": 255 },
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Start" }
+              },
+              {
+                "type": "HorizontalBox",
+                "spacing": 10,
+                "align": "Center",
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Stretch" },
+                "children": [
+                  {
+                    "type": "Checkbox",
+                    "id": "autoTimeToggle",
+                    "checked": false,
+                    "label": "自动流动",
+                    "on-change": "OnAutoTimeChange",
+                    "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Center" }
+                  },
+                  {
+                    "type": "TextBlock",
+                    "id": "timeLabel",
+                    "text": "09:00",
+                    "font-size": 15,
+                    "font-color": { "r": 255, "g": 214, "b": 130, "a": 255 },
+                    "slot": { "type": "FlexibleSlot", "flex-grow": 1, "align-self": "Center" }
+                  }
+                ]
+              },
+              {
+                "type": "Slider",
+                "id": "timeSlider",
+                "min": 0,
+                "max": 24,
+                "value": 9,
+                "step": 0.05,
+                "continuous": true,
+                "show-value": false,
+                "on-change": "OnTimeOfDayChange",
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Stretch" }
+              },
+              {
+                "type": "TextBlock",
+                "text": "天气 (Weather)",
+                "font-size": 12,
+                "font-color": { "r": 158, "g": 170, "b": 190, "a": 255 },
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Start" }
+              },
+              {
+                "type": "Checkbox",
+                "id": "rainToggle",
+                "checked": false,
+                "label": "下雨",
+                "on-change": "OnRainToggle",
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Start" }
+              },
+              {
+                "type": "HorizontalBox",
+                "spacing": 10,
+                "align": "Center",
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Stretch" },
+                "children": [
+                  {
+                    "type": "TextBlock",
+                    "text": "雨量",
+                    "font-size": 12,
+                    "font-color": { "r": 158, "g": 170, "b": 190, "a": 255 },
+                    "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Center" }
+                  },
+                  {
+                    "type": "Slider",
+                    "id": "rainSlider",
+                    "min": 0,
+                    "max": 1,
+                    "value": 0.5,
+                    "step": 0.01,
+                    "continuous": true,
+                    "show-value": false,
+                    "on-change": "OnRainIntensity",
+                    "slot": { "type": "FlexibleSlot", "flex-grow": 1, "align-self": "Center" }
+                  }
+                ]
+              },
+              {
+                "type": "TextBlock",
+                "text": "相机 (Camera)",
+                "font-size": 12,
+                "font-color": { "r": 158, "g": 170, "b": 190, "a": 255 },
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Start" }
+              },
+              {
+                "type": "HorizontalBox",
+                "spacing": 10,
+                "align": "Center",
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Stretch" },
+                "children": [
+                  {
+                    "type": "TextBlock",
+                    "text": "速度",
+                    "font-size": 12,
+                    "font-color": { "r": 158, "g": 170, "b": 190, "a": 255 },
+                    "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Center" }
+                  },
+                  {
+                    "type": "Slider",
+                    "id": "speedSlider",
+                    "min": 0.5,
+                    "max": 20,
+                    "value": 5,
+                    "step": 0.1,
+                    "continuous": true,
+                    "show-value": false,
+                    "on-change": "OnCameraSpeed",
+                    "slot": { "type": "FlexibleSlot", "flex-grow": 1, "align-self": "Center" }
+                  }
+                ]
+              },
+              {
+                "type": "Button",
+                "id": "backBtn",
+                "text": "返回主菜单",
+                "font-size": 13,
+                "background-color": { "r": 62, "g": 68, "b": 84, "a": 220 },
+                "text-color": { "r": 220, "g": 226, "b": 236, "a": 255 },
+                "hover-background-color": { "r": 82, "g": 90, "b": 108, "a": 235 },
+                "pressed-background-color": { "r": 46, "g": 52, "b": 64, "a": 235 },
+                "corner-radius": 6,
+                "on-click": "OnBackToMenu",
+                "slot": { "type": "FlexibleSlot", "flex-grow": 0, "align-self": "Stretch" }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "TextBlock",
+        "id": "fpsLabel",
+        "text": "FPS --",
+        "font-size": 15,
+        "font-color": { "r": 235, "g": 240, "b": 248, "a": 220 },
+        "slot": {
+          "type": "CanvasSlot",
+          "anchors": { "min": [0.02, 0.93], "max": [0.3, 0.97] },
+          "layout": "StretchAll"
+        }
+      }
+    ]
+  }
+}

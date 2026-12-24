@@ -100,6 +100,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -244,6 +245,25 @@ struct SceneRenderGraph::Impl
     };
     std::vector<FrameUboSlot> FrameUboRing;
 
+    // ---- W6-2 降雨: 每槽位液滴 SSBO + 参数 UBO(槽位 fence 退休保证覆写
+    //      安全; 液滴位置为槽位内的跨帧持久状态, 帧内按 DeltaSeconds 推进) ----
+    struct RainSlot
+    {
+        std::shared_ptr<rhi::RBuffer> Drops;         // 32B × Capacity(Storage, CPUToGPU)
+        uint8_t* DropsMapped{nullptr};
+        uint64_t DropCapacity{0};                    // 已分配液滴数
+        std::shared_ptr<rhi::RBuffer> Uniforms;      // 48B(RainUniforms 布局)
+        uint8_t* UniformsMapped{nullptr};
+        std::shared_ptr<rhi::RBindGroup> Set0;       // {帧 UBO, RainUniforms, Drops}
+    };
+    std::vector<RainSlot> RainRing;
+    std::chrono::steady_clock::time_point RainLastFrameTime{};
+    bool RainLastFrameTimeValid{false};
+    std::shared_ptr<rhi::RBindGroupLayout> RainSet0Layout;
+    std::shared_ptr<rhi::RPipelineLayout>  RainPipelineLayout;
+    std::shared_ptr<rhi::RPipeline>        RainPipeline;
+    std::shared_ptr<rhi::RBindGroup>       RainLastSet0;   // 缓存键(帧 UBO 视图指针)
+
     struct DebugVbSlot
     {
         std::shared_ptr<rhi::RBuffer> Buffer;
@@ -284,6 +304,11 @@ struct SceneRenderGraph::Impl
     std::shared_ptr<rhi::RPipeline> DepthPrepassPipeline;
     // 透明 pass 管线(alpha 混合, 深度测试开/写入关)。
     std::shared_ptr<rhi::RPipeline> TransparentPipeline;
+
+    // H9-1 材质化管线缓存: 键 = 材质模板着色器名(scene_unlit 走 ScenePipeline,
+    // 其余内建材质着色器如 sponza 按名惰性创建; 布局与几何管线同一对象,
+    // 渲染状态与 ScenePipeline 一致 —— 深度预 pass 后 Equal 比较)。
+    std::unordered_map<std::string, std::shared_ptr<rhi::RPipeline>> MaterialPipelineCache;
 
     // 几何/调试/阴影管线共享的布局(set0 = 帧 UBO 256B + 灯光 UBO 7184B +
     // 阴影 CIS, push = 顶点 80B); 调试与阴影管线用同一布局对象, 槽位 bind
@@ -521,6 +546,14 @@ struct SceneRenderGraph::Impl
         std::string_view name() const override { return "TransparentPass"; }
         void declare(ScenePassDeclare& D) override { Owner->declareTransparent(D); }
     };
+    // W6-2 降雨 pass(雨滴实例化绘制; 模拟/上传在录制线程帧内完成)。
+    struct RainPass final : IScenePass
+    {
+        Impl* Owner{nullptr};
+        explicit RainPass(Impl* InOwner) : Owner(InOwner) {}
+        std::string_view name() const override { return "RainPass"; }
+        void declare(ScenePassDeclare& D) override { Owner->declareRain(D); }
+    };
     // #10 SSAO(半分辨率 compute)。
     struct SsaoPass final : IScenePass
     {
@@ -603,6 +636,9 @@ struct SceneRenderGraph::Impl
         Passes.push_back(std::make_unique<GeometryPass>(this));
         Passes.push_back(std::make_unique<TransparentPass>(this));
         Passes.push_back(std::make_unique<DebugLinesPass>(this));
+        // W6-2 降雨: 在调试线之后、后处理之前 —— 深度只读 + alpha 混合叠加,
+        // Bloom/TAA 能把雨丝纳入后处理链。
+        Passes.push_back(std::make_unique<RainPass>(this));
         Passes.push_back(std::make_unique<SsaoPass>(this));
         Passes.push_back(std::make_unique<SsaoBlurPass>(this));
         Passes.push_back(std::make_unique<SsrPass>(this));
@@ -695,10 +731,13 @@ struct SceneRenderGraph::Impl
 
         rhi::PipelineLayoutDescriptor LayoutDesc;
         LayoutDesc.BindGroupLayouts = {Bgl};
+        // 模型矩阵(0..80)与级联索引(ShadowPushCascadeOffset..+4)同属 Vertex
+        // 阶段: Vulkan 要求同一 stageFlags 只能出现一段(push constant 区间
+        // VUID-...-pPushConstantRanges-00292), 合并为单段 [0, 偏移+4)。
         LayoutDesc.PushConstantRanges.push_back(rhi::PushConstantRange{
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
             0,
-            static_cast<uint32_t>(sizeof(SceneObjectPush)),
+            ShadowPushCascadeOffset + static_cast<uint32_t>(sizeof(uint32_t)),
         });
         LayoutDesc.DebugName = "scene_pipeline_layout";
         auto Layout = Device.createPipelineLayout(LayoutDesc);
@@ -738,16 +777,15 @@ struct SceneRenderGraph::Impl
 
         rhi::PipelineLayoutDescriptor LayoutDesc;
         LayoutDesc.BindGroupLayouts = {Bgl};
+        // 模型矩阵(0..80)与级联索引(ShadowPushCascadeOffset..+4)同属 Vertex
+        // 阶段: Vulkan 要求同一 stageFlags 只能出现一段(push constant 区间
+        // VUID-...-pPushConstantRanges-00292), 合并为单段 [0, 偏移+4)。
         LayoutDesc.PushConstantRanges.push_back(rhi::PushConstantRange{
             infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
             0,
-            static_cast<uint32_t>(sizeof(SceneObjectPush)),
+            ShadowPushCascadeOffset + static_cast<uint32_t>(sizeof(uint32_t)),
         });
-        LayoutDesc.PushConstantRanges.push_back(rhi::PushConstantRange{
-            infra::Flags<rhi::EShaderStage_t>(rhi::EShaderStage_t::Vertex),
-            ShadowPushCascadeOffset,
-            static_cast<uint32_t>(sizeof(uint32_t)),
-        });
+
         LayoutDesc.DebugName = "scene_shadow_pipeline_layout";
         auto Layout = Device.createPipelineLayout(LayoutDesc);
         if (!Layout) {
@@ -1115,6 +1153,60 @@ struct SceneRenderGraph::Impl
         return ScenePipeline;
     }
 
+    /**
+     * @brief 材质化管线(按着色器名缓存; H9-1): 与 ScenePipeline 同一布局/
+     *        渲染状态, 仅替换着色器模块 —— 供材质模板使用内建材质着色器
+     *        (如自 GLSL 翻译的 sponza)的实例按着色器分组直绘。
+     * @note 深度预 pass 与几何 pass 的顶点变换公式一致(同一 SSBO 实例路径),
+     *       深度 Equal 比较对任意材质着色器同样成立。
+     */
+    std::shared_ptr<rhi::RPipeline> ensureMaterialPipeline(std::string_view ShaderName)
+    {
+        std::string const Key(ShaderName);
+        auto const It = MaterialPipelineCache.find(Key);
+        if (It != MaterialPipelineCache.end()) {
+            return It->second;
+        }
+        if (!ensureGeometryPipelineLayout()) {
+            return nullptr;
+        }
+        rhi::RDevice& Device = Backend->device();
+
+        auto Vs = Backend->shaders().get(Device, ShaderName, rhi::EShaderStage_t::Vertex);
+        auto Ps = Backend->shaders().get(Device, ShaderName, rhi::EShaderStage_t::Pixel);
+        if (!Vs || !Ps) {
+            LOG_ERROR(LogSceneGraph, "材质着色器 '{}' 缺失, 管线创建中止", Key);
+            return nullptr;
+        }
+
+        rhi::GraphicsPipelineDescriptor Desc;
+        Desc.Layout = GeometryPipelineLayout;
+        Desc.Rendering.ColorFormats[0] = rhi::EFormat::RGBA16_Float;
+        Desc.Rendering.ColorAttachmentCount = 1;
+        Desc.Rendering.DepthFormat = rhi::EFormat::D32_Float;
+        Desc.Rendering.Samples = rhi::ESampleCount::Count1;
+        Desc.Vertex = {Vs, {}};
+        Desc.Pixel = {Ps, {}};
+        SceneVertexInput{}.apply(Desc);
+        Desc.InputAssembly.Topology = rhi::EPrimitiveTopology::TriangleList;
+        Desc.Rasterizer.Cull = rhi::ECullMode::Back;
+        Desc.Rasterizer.FrontFace = rhi::EFrontFace::CounterClockwise;
+        // 材质化实例不进深度预 pass(其片元可能 alpha discard, 预 pass 无法
+        // 裁剪): 本管线自行 Less 测试并写深度, 几何 pass 前不预填这些实例的
+        // 深度, 裁掉的部分才能露出后面的几何体(否则 Equal 比较会把背景盖成清屏色)。
+        Desc.DepthStencil.DepthTest = true;
+        Desc.DepthStencil.DepthWrite = true;
+        Desc.DepthStencil.DepthCompare = rhi::ECompareOp::Less;
+        Desc.DebugName = Key + "_material_pipeline";
+        auto Pipeline = Device.createGraphicsPipeline(Desc);
+        if (!Pipeline) {
+            LOG_ERROR(LogSceneGraph, "材质管线 '{}' 创建失败", Key);
+            return nullptr;
+        }
+        MaterialPipelineCache.emplace(Key, Pipeline);
+        return Pipeline;
+    }
+
     /** @brief 深度预 pass 管线: scene_unlit.vert 无片元, D32, Less + 写入。 */
     std::shared_ptr<rhi::RPipeline> ensureDepthPrepassPipeline()
     {
@@ -1138,11 +1230,9 @@ struct SceneRenderGraph::Impl
         Desc.Rendering.DepthFormat = rhi::EFormat::D32_Float;
         Desc.Rendering.Samples = rhi::ESampleCount::Count1;
         Desc.Vertex = {Vs, {}};
-        // 仅位置(location0)消费; 全属性布局会触发"attribute not consumed"警告。
-        Desc.VertexInput.Buffers = {rhi::VertexBufferLayout{0, SceneVertexStride, rhi::EVertexInputRate::PerVertex}};
-        Desc.VertexInput.Attributes = {
-            rhi::VertexAttribute{0, 0, 0, rhi::EVertexFormat::Float3},
-        };
+        // 着色器静态声明 ATTRIBUTE0..3(仅位置被使用) —— 顶点输入布局必须覆盖
+        // 全部 Location, 否则校验层报 VUID-VkGraphicsPipelineCreateInfo-Input-07904。
+        SceneVertexInput{}.apply(Desc);
         Desc.InputAssembly.Topology = rhi::EPrimitiveTopology::TriangleList;
         Desc.Rasterizer.Cull = rhi::ECullMode::Back;
         Desc.Rasterizer.FrontFace = rhi::EFrontFace::CounterClockwise;
@@ -1328,8 +1418,8 @@ struct SceneRenderGraph::Impl
         Desc.Rendering.DepthFormat = rhi::EFormat::D16_UNorm;
         Desc.Rendering.Samples = rhi::ESampleCount::Count1;
         Desc.Vertex = {Vs, {}};
-        // 深度前级只消费位置(location 0): 若沿用全属性布局, 校验层会报
-        // "attribute not consumed" VUID 警告; 其余属性对深度无贡献。
+        // scene_depth 着色器的 SPIR-V 经 DCE 只保留 ATTRIBUTE0(其余输入未被
+        // 使用被裁掉): 输入布局只声明位置, 避免"attribute not consumed"警告。
         Desc.VertexInput.Buffers = {rhi::VertexBufferLayout{0, SceneVertexStride, rhi::EVertexInputRate::PerVertex}};
         Desc.VertexInput.Attributes = {
             rhi::VertexAttribute{0, 0, 0, rhi::EVertexFormat::Float3},
@@ -2873,13 +2963,26 @@ struct SceneRenderGraph::Impl
                                       reinterpret_cast<std::byte const*>(&Push), sizeof(Push)});
                     CommandList.dispatch((64 + 7) / 8, (64 + 7) / 8, 1);
                 }
-                rhi::ImageBarrier ToGeneral{EnvCubeImage, rhi::EResourceState::ShaderStorage,
-                                            rhi::EResourceState::General,
-                                            {rhi::EImageAspect::Color, 0, 4, 0, 6},
-                                            std::nullopt, std::nullopt};
-                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToGeneral, 1));
-                // mip N → N+1 降采样(线性过滤; 64→32→16→8)。
+                // mip N → N+1 降采样。RHI 的 blitImage 固定按
+                // TRANSFER_SRC/TRANSFER_DST 布局访问(见 VulkanCommandList::
+                // blitImage), 因此这里必须逐 mip 做 CopySrc/CopyDst 转换 ——
+                // 不能像旧实现那样整体切到 GENERAL(校验层会报
+                // vkCmdBlitImage srcImageLayout 不匹配 + 下一 mip 仍是 UNDEFINED)。
+                // 逐个 mip 状态:
+                //   mip0: compute 写完在 GENERAL(ShaderStorage)
+                //   mip1..3: 先 Undefined→CopyDst 再被 blit 写
+                rhi::ImageBarrier ToSrc{EnvCubeImage, rhi::EResourceState::ShaderStorage,
+                                        rhi::EResourceState::CopySrc,
+                                        {rhi::EImageAspect::Color, 0, 1, 0, 6},
+                                        std::nullopt, std::nullopt};
+                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToSrc, 1));
                 for (uint32_t Mip = 0; Mip + 1 < 4; ++Mip) {
+                    // 目标 mip: Undefined → CopyDst(内容由本次 blit 写入)。
+                    rhi::ImageBarrier DstInit{EnvCubeImage, rhi::EResourceState::Undefined,
+                                              rhi::EResourceState::CopyDst,
+                                              {rhi::EImageAspect::Color, Mip + 1, 1, 0, 6},
+                                              std::nullopt, std::nullopt};
+                    CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&DstInit, 1));
                     uint32_t const SrcW = 64u >> Mip;
                     uint32_t const DstW = SrcW / 2;
                     rhi::ImageBlitRegion Region;
@@ -2894,12 +2997,31 @@ struct SceneRenderGraph::Impl
                     CommandList.blitImage(EnvCubeImage, EnvCubeImage,
                                           std::span<rhi::ImageBlitRegion const>(&Region, 1),
                                           rhi::EFilterMode::Linear);
+                    // 被写的 mip 成为下一个 mip 的 CopySrc 源(最后一个 mip 不进
+                    // 此转换, 最终由 ToRead 收尾)。
+                    if (Mip + 2 < 4) {
+                        rhi::ImageBarrier DstToSrc{EnvCubeImage, rhi::EResourceState::CopyDst,
+                                                   rhi::EResourceState::CopySrc,
+                                                   {rhi::EImageAspect::Color, Mip + 1, 1, 0, 6},
+                                                   std::nullopt, std::nullopt};
+                        CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&DstToSrc, 1));
+                    }
                 }
-                rhi::ImageBarrier ToRead{EnvCubeImage, rhi::EResourceState::General,
-                                         rhi::EResourceState::ShaderReadOnly,
-                                         {rhi::EImageAspect::Color, 0, 4, 0, 6},
-                                         std::nullopt, std::nullopt};
-                CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+                // 收尾: mip0..2 处于 CopySrc, mip3 处于 CopyDst → 采样读态。
+                for (uint32_t Mip = 0; Mip < 3; ++Mip) {
+                    rhi::ImageBarrier ToRead{EnvCubeImage, rhi::EResourceState::CopySrc,
+                                             rhi::EResourceState::ShaderReadOnly,
+                                             {rhi::EImageAspect::Color, Mip, 1, 0, 6},
+                                             std::nullopt, std::nullopt};
+                    CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+                }
+                {
+                    rhi::ImageBarrier ToRead{EnvCubeImage, rhi::EResourceState::CopyDst,
+                                             rhi::EResourceState::ShaderReadOnly,
+                                             {rhi::EImageAspect::Color, 3, 1, 0, 6},
+                                             std::nullopt, std::nullopt};
+                    CommandList.imageBarriers(std::span<rhi::ImageBarrier const>(&ToRead, 1));
+                }
                 EnvPending = false;
             }
         }
@@ -2999,14 +3121,21 @@ struct SceneRenderGraph::Impl
                        Camera.Position.z(), 1.0f};
         U.ViewParams = {Camera.Near, Camera.Far,
                         static_cast<float>(View.Width), static_cast<float>(View.Height)};
-        // 评审修复: time 原恒 0(与布局契约注释不符)。当前帧级上下文无
-        // DeltaSeconds 通道, 以帧号作单调时间代理; 接入真实时钟后再替换。
+        // W6-1 时间通道: FrameParams.y = 游戏线程传入的累计时间(太阳等动画
+        // 时间源; 未接入时钟的路径传 0, 以帧号作单调代理)。
         U.FrameParams = {static_cast<float>(View.FrameIndex),
-                         static_cast<float>(View.FrameIndex),
+                         View.TimeSeconds > 0.0f ? View.TimeSeconds
+                                                 : static_cast<float>(View.FrameIndex),
                          Build.ShadowEnabled ? 1.0f : 0.0f,
                          static_cast<float>(Build.ShadowMapSize)};   // w = 阴影图分辨率(PCF 步进)
-        U.Ambient = {0.15f, 0.15f, 0.18f, 0.0f};
-
+        // W6-1 时间系统: 环境光取自场景(游戏层按太阳高度驱动昼夜亮度);
+        // 无场景数据时保持旧硬编码默认。
+        if (Build.Scene) {
+            infra::LinearColor3D const AmbientColor = Build.Scene->ambient();
+            U.Ambient = {AmbientColor.r(), AmbientColor.g(), AmbientColor.b(), 0.0f};
+        } else {
+            U.Ambient = {0.15f, 0.15f, 0.18f, 0.0f};
+        }
         // ---- W6: 后处理数值级参数(每帧快照 → 帧 UBO PostProcess 段) ----
         // 开关级(Settings.Post)变化经 setSettings/bump 使版本失效并重编 RDG;
         // 数值级(Settings.PostProcess)只改帧 UBO 内容 —— 同一 256B 缓冲,
@@ -3366,7 +3495,10 @@ struct SceneRenderGraph::Impl
         bool const HasTransparent = !Build.TransparentSorted.empty();
         // #10: SSAO/TAA 在几何后采样深度 → 内容必须保留。
         bool const PostReadsDepth = Build.SsaoEnabled || Build.TaaEnabled;
-        Depth.Store = (HasDebug || HasTransparent || PostReadsDepth)
+        // 材质化实例在几何 pass 内写深度(见 ensureMaterialPipeline), 后续透明/
+        // 雨/调试 pass 的深度测试需要它 → 有材质化实例时必须 Store。
+        bool const HasMaterialized = !Build.MaterializedInstances.empty();
+        Depth.Store = (HasDebug || HasTransparent || PostReadsDepth || HasMaterialized)
                           ? rhi::EStoreOp::Store
                           : rhi::EStoreOp::DontCare;
         [[maybe_unused]] rdg::PassId const GeometryPassId = D.Graph.addRenderPass(
@@ -3473,6 +3605,267 @@ struct SceneRenderGraph::Impl
             "debug_lines", Colors, Depth, [this](rdg::PassContext& Ctx) { recordDebugLines(Ctx); });
     }
 
+    // ========================================================================
+    // W6-2 降雨 pass: 雨滴模拟 + 实例化绘制
+    // ========================================================================
+
+    /** @brief 降雨 set0 布局 + 管线布局(取自 rain 清单 LayoutEntries)。 */
+    bool ensureRainLayouts()
+    {
+        if (RainSet0Layout && RainPipelineLayout) {
+            return true;
+        }
+        shaders::ShaderManifest const* Manifest = shaders::findBuiltinManifest(shaders::RainShader);
+        if (!Manifest) {
+            LOG_ERROR(LogSceneGraph, "rain 着色器清单缺失, 降雨管线创建中止");
+            return false;
+        }
+        rhi::RDevice& Device = Backend->device();
+
+        rhi::BindGroupLayoutDescriptor BglDesc;
+        BglDesc.Entries = Manifest->LayoutEntries;
+        BglDesc.DebugName = "rain_set0";
+        RainSet0Layout = Device.createBindGroupLayout(BglDesc);
+        if (!RainSet0Layout) {
+            LOG_ERROR(LogSceneGraph, "降雨 set0 布局创建失败");
+            return false;
+        }
+
+        rhi::PipelineLayoutDescriptor LayoutDesc;
+        LayoutDesc.BindGroupLayouts = {RainSet0Layout};
+        LayoutDesc.DebugName = "rain_pipeline_layout";
+        RainPipelineLayout = Device.createPipelineLayout(LayoutDesc);
+        if (!RainPipelineLayout) {
+            LOG_ERROR(LogSceneGraph, "降雨管线布局创建失败");
+            return false;
+        }
+        return true;
+    }
+
+    /** @brief 降雨管线: rain 着色器, 无顶点输入(SV_VertexID 展开), alpha 混合,
+     *        深度测试开/写入关(雨不遮几何, 亦不被雨自遮挡)。 */
+    std::shared_ptr<rhi::RPipeline> ensureRainPipeline()
+    {
+        if (RainPipeline) {
+            return RainPipeline;
+        }
+        if (!ensureRainLayouts()) {
+            return nullptr;
+        }
+        rhi::RDevice& Device = Backend->device();
+
+        auto Vs = Backend->shaders().get(Device, shaders::RainShader, rhi::EShaderStage_t::Vertex);
+        auto Ps = Backend->shaders().get(Device, shaders::RainShader, rhi::EShaderStage_t::Pixel);
+        if (!Vs || !Ps) {
+            LOG_ERROR(LogSceneGraph, "rain 着色器缺失, 降雨管线创建中止");
+            return nullptr;
+        }
+
+        rhi::GraphicsPipelineDescriptor Desc;
+        Desc.Layout = RainPipelineLayout;
+        Desc.Rendering.ColorFormats[0] = rhi::EFormat::RGBA16_Float;
+        Desc.Rendering.ColorAttachmentCount = 1;
+        Desc.Rendering.DepthFormat = rhi::EFormat::D32_Float;
+        Desc.Rendering.Samples = rhi::ESampleCount::Count1;
+        Desc.Vertex = {Vs, {}};      // 无顶点输入: SV_VertexID 展开四边形
+        Desc.Pixel = {Ps, {}};
+        Desc.InputAssembly.Topology = rhi::EPrimitiveTopology::TriangleStrip;
+        Desc.Rasterizer.Cull = rhi::ECullMode::None;
+        Desc.Rasterizer.FrontFace = rhi::EFrontFace::CounterClockwise;
+        Desc.DepthStencil.DepthTest = true;
+        Desc.DepthStencil.DepthWrite = false;
+        Desc.DepthStencil.DepthCompare = rhi::ECompareOp::Less;
+        Desc.Blend.Attachments[0].Enable = true;
+        Desc.Blend.Attachments[0].Color = {rhi::EBlendFactor::SrcAlpha, rhi::EBlendFactor::OneMinusSrcAlpha};
+        Desc.Blend.Attachments[0].Alpha = {rhi::EBlendFactor::One, rhi::EBlendFactor::OneMinusSrcAlpha};
+        Desc.DebugName = "rain_pipeline";
+        RainPipeline = Device.createGraphicsPipeline(Desc);
+        if (!RainPipeline) {
+            LOG_ERROR(LogSceneGraph, "降雨管线创建失败");
+        }
+        return RainPipeline;
+    }
+
+    /** @brief 每槽位液滴/参数缓冲(容量不足时扩容; 旧缓冲 deferRelease 语义)。 */
+    RainSlot& ensureRainSlot(uint32_t Slot, uint64_t DropCapacity)
+    {
+        if (Slot >= RainRing.size()) {
+            RainRing.resize(Slot + 1);
+        }
+        RainSlot& S = RainRing[Slot];
+        rhi::RDevice& Device = Backend->device();
+        if (!S.Drops || S.DropCapacity < DropCapacity) {
+            rhi::BufferDescriptor Desc;
+            Desc.Size = DropCapacity * 32;   // RainDrop = Pos(16B) + Vel(16B)
+            Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Storage);
+            Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName = "rain_drops";
+            std::shared_ptr<rhi::RBuffer> NewBuffer = Device.createBuffer(Desc);
+            if (!NewBuffer) {
+                LOG_ERROR(LogSceneGraph, "降雨液滴缓冲创建失败(槽位 {})", Slot);
+                return S;
+            }
+            S.Drops = std::move(NewBuffer);
+            S.DropsMapped = static_cast<uint8_t*>(S.Drops->map(0, Desc.Size));
+            S.DropCapacity = DropCapacity;
+            S.Set0 = nullptr;   // 缓冲更换 → 绑定组失效
+        }
+        if (!S.Uniforms) {
+            rhi::BufferDescriptor Desc;
+            Desc.Size = 48;   // RainUniforms 布局(Color + Params + Count + 3×pad)
+            Desc.Usage = infra::Flags<rhi::EBufferUsage_t>(rhi::EBufferUsage_t::Uniform);
+            Desc.MemoryUsage = rhi::EMemoryUsage::CPUToGPU;
+            Desc.PersistentlyMapped = true;
+            Desc.DebugName = "rain_uniforms";
+            S.Uniforms = Device.createBuffer(Desc);
+            if (S.Uniforms) {
+                S.UniformsMapped = static_cast<uint8_t*>(S.Uniforms->map(0, Desc.Size));
+            } else {
+                LOG_ERROR(LogSceneGraph, "降雨参数 UBO 创建失败(槽位 {})", Slot);
+            }
+            S.Set0 = nullptr;
+        }
+        return S;
+    }
+
+    void declareRain(ScenePassDeclare& D)
+    {
+        scene::RainComponent const& Rain = Build.Scene ? Build.Scene->rain() : scene::RainComponent{};
+        if (!Rain.Enabled || Rain.Intensity <= 0.0f) {
+            return;
+        }
+        // 叠加绘制: SceneColor Load=Load, 深度 Load=Load(测试用, 不写)。
+        std::array<rdg::RenderTargetDesc, 1> const Colors{
+            rdg::RenderTargetDesc{D.SceneColor, rhi::ELoadOp::Load, rhi::EStoreOp::Store, std::nullopt},
+        };
+        rdg::DepthTargetDesc Depth;
+        Depth.Resource = D.Depth;
+        Depth.ReadOnly = true;
+        Depth.Load = rhi::ELoadOp::Load;
+        Depth.Store = rhi::EStoreOp::DontCare;
+        [[maybe_unused]] rdg::PassId const RainPassId = D.Graph.addRenderPass(
+            "rain", Colors, Depth, [this](rdg::PassContext& Ctx) { recordRain(Ctx); });
+    }
+
+    /** @brief 确定性液滴伪随机(LCG; 索引稳定 → 帧间一致)。 */
+    static uint32_t RainHash(uint32_t Seed) noexcept
+    {
+        uint32_t X = Seed * 0x9E3779B9u + 0x7F4A7C15u;
+        X ^= X >> 16;
+        X *= 0x85EBCA6Bu;
+        X ^= X >> 13;
+        return X;
+    }
+
+    void recordRain(rdg::PassContext& Ctx)
+    {
+        BuildContext const& B = Build;
+        if (!B.Scene) {
+            return;
+        }
+        scene::RainComponent const& Rain = B.Scene->rain();
+        if (!Rain.Enabled || Rain.Intensity <= 0.0f) {
+            return;
+        }
+        float const Intensity = std::clamp(Rain.Intensity, 0.0f, 1.0f);
+        uint32_t const DropCount =
+            static_cast<uint32_t>(static_cast<float>(std::max(Rain.MaxDrops, 1u)) * Intensity);
+        if (DropCount == 0) {
+            return;
+        }
+
+        FrameUboSlot& Ubo = ensureFrameUbo(B.View.FrameSlot);
+        RainSlot& Slot = ensureRainSlot(B.View.FrameSlot, DropCount);
+        std::shared_ptr<rhi::RPipeline> const Pipeline = ensureRainPipeline();
+        if (!Ubo.FrameMapped || !Slot.DropsMapped || !Slot.UniformsMapped || !Pipeline || !Slot.Drops) {
+            return;
+        }
+
+        // ---- 模拟推进(帧率无关: dt 钳制防后台恢复跳变) ----
+        // dt 取渲染线程自身墙钟间隔(游戏 tick 可能是数千 Hz 的忙等循环, 其
+        // DeltaSeconds 远小于渲染帧间隔 —— 直接采用会让雨滴慢上百倍); 钳制
+        // 防后台恢复/窗口拖拽跳变。
+        auto const Now = std::chrono::steady_clock::now();
+        float Dt = 0.0f;
+        if (RainLastFrameTimeValid) {
+            Dt = std::chrono::duration<float>(Now - RainLastFrameTime).count();
+        }
+        RainLastFrameTime = Now;
+        RainLastFrameTimeValid = true;
+        Dt = std::clamp(Dt, 0.0f, 0.05f);
+        infra::Vec3f const Min = Rain.AreaCenter - Rain.AreaHalfExtent;
+        infra::Vec3f const Max = Rain.AreaCenter + Rain.AreaHalfExtent;
+        float const RangeX = std::max(Max.x() - Min.x(), 0.001f);
+        float const RangeZ = std::max(Max.z() - Min.z(), 0.001f);
+        for (uint32_t I = 0; I < DropCount; ++I) {
+            float* Pos = reinterpret_cast<float*>(Slot.DropsMapped + static_cast<uint64_t>(I) * 32);
+            float* Vel = Pos + 4;
+            uint32_t const Hash = RainHash(I * 2u + 1u);
+            float const SpeedFactor = 0.75f + 0.5f * static_cast<float>(Hash & 0xFFFFu) / 65535.0f;
+            float const Fall = Rain.FallSpeed * SpeedFactor;
+            Pos[0] += Rain.WindX * Dt;
+            Pos[1] -= Fall * Dt;
+            Pos[2] += Rain.WindZ * Dt;
+            if (Pos[1] < Min.y()) {
+                // 越界重生: 顶部随机 XZ(确定性哈希 → 无跨帧闪烁)。
+                uint32_t const XHash = RainHash(I * 2u + 3u);
+                uint32_t const ZHash = RainHash(I * 2u + 5u);
+                float const Rx = static_cast<float>(XHash & 0xFFFFu) / 65535.0f;
+                float const Rz = static_cast<float>(ZHash & 0xFFFFu) / 65535.0f;
+                Pos[0] = Min.x() + Rx * RangeX;
+                Pos[1] = Max.y();
+                Pos[2] = Min.z() + Rz * RangeZ;
+            }
+            Vel[0] = Rain.WindX;
+            Vel[1] = -Fall;
+            Vel[2] = Rain.WindZ;
+            Vel[3] = 0.0f;
+        }
+
+        // ---- 参数 UBO(48B: Color + Params + Count + pad) ----
+        {
+            float* U = reinterpret_cast<float*>(Slot.UniformsMapped);
+            U[0] = Rain.Color.r();
+            U[1] = Rain.Color.g();
+            U[2] = Rain.Color.b();
+            U[3] = Rain.Color.a();
+            U[4] = Intensity;                       // Params.x
+            U[5] = 0.010f + 0.018f * Intensity;     // Params.y = 丝宽(米; 5m 处约 4-8px)
+            U[6] = 0.55f + 0.55f * Intensity;       // Params.z = 丝长(米)
+            U[7] = 1.0f;                            // Params.w = 开关
+            uint32_t* UInt = reinterpret_cast<uint32_t*>(U + 8);
+            UInt[0] = DropCount;
+            UInt[1] = 0;
+            UInt[2] = 0;
+            UInt[3] = 0;
+            Slot.Uniforms->flush(0, 48);
+            Slot.Drops->flush(0, DropCount * 32);
+        }
+
+        // ---- set0 绑定组(帧 UBO + 参数 + 液滴; 液滴缓冲更换后重建) ----
+        if (!Slot.Set0) {
+            rhi::BindGroupDescriptor Desc;
+            Desc.Layout = RainSet0Layout;
+            Desc.Entries.push_back(rhi::BindGroupEntry{0, 0, rhi::BufferBinding{Ubo.FrameBuffer, 0, FrameUboBytes}});
+            Desc.Entries.push_back(rhi::BindGroupEntry{1, 0, rhi::BufferBinding{Slot.Uniforms, 0, 48}});
+            Desc.Entries.push_back(rhi::BindGroupEntry{2, 0, rhi::BufferBinding{Slot.Drops, 0, Slot.DropCapacity * 32}});
+            Desc.DebugName = "rain_set0_group";
+            Slot.Set0 = Backend->device().createBindGroup(Desc);
+            if (!Slot.Set0) {
+                LOG_ERROR(LogSceneGraph, "降雨绑定组创建失败");
+                return;
+            }
+        }
+
+        rhi::RCommandList& CommandList = Ctx.CommandList;
+        CommandList.bindPipeline(Pipeline);
+        std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Groups{Slot.Set0};
+        CommandList.bindBindGroups(RainPipelineLayout, 0, Groups);
+        // 无顶点缓冲: 4 顶点 TriangleStrip × DropCount 实例(SV_InstanceID)。
+        CommandList.draw(4, DropCount, 0, 0);
+    }
+
     void declareBloom(ScenePassDeclare& D)
     {
         if (D.BloomEnabled) {
@@ -3511,6 +3904,11 @@ struct SceneRenderGraph::Impl
         if (!Build.TaaOutputUsed) {
             D.Graph.read(D.SceneColor, rdg::ERdgState::ShaderReadOnly);
         }
+        // composite 采样深度做高度雾(bloom_composite.frag set0/binding3 DepthTex):
+        // 必须在此声明读, RDG 才会把深度图从附件布局切到 SHADER_READ_ONLY ——
+        // 否则 SSAO/TAA/SSR 关闭时深度停留在 DEPTH_STENCIL_ATTACHMENT, 每次
+        // composite draw 触发校验错误(VUID-vkCmdDraw-imageLayout-00344)。
+        D.Graph.read(D.Depth, rdg::ERdgState::ShaderReadOnly);
         // 后处理链顺序: ssao → blur → taa → composite(经 PostSync token)。
         if (Build.PostSync.isValid()) {
             D.Graph.read(Build.PostSync, rdg::ERdgState::CopyDst);
@@ -3799,19 +4197,55 @@ struct SceneRenderGraph::Impl
             CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
         }
 
-        // ---- H9 材质接线: 材质化实例按材质句柄分组 CPU 直绘(set2 每材质
-        //      绑定一次; 绑定失败回落默认材质组; 默认组不可用则跳过) ----
+        // ---- H9 材质接线: 材质化实例按 (着色器, 材质句柄) 分组 CPU 直绘
+        //      (管线按模板着色器名切换 —— H9-1; set2 每材质绑定一次; 绑定
+        //      失败回落默认材质组; 默认组不可用则跳过) ----
         if (!B.MaterializedInstances.empty()) {
             material::MaterialInstanceHandle BoundMaterial{};
+            std::string_view BoundShader{};
             std::shared_ptr<rhi::RBindGroup> BoundGroup;
+            std::shared_ptr<rhi::RPipeline> CurrentPipeline = Pipeline;
+            material::MaterialLibrary& MaterialLibrary = Backend->materials();
             for (uint32_t Idx : B.MaterializedInstances) {
                 BuildContext::CpuInstance const& Inst = B.Instances[Idx];
                 if (Inst.Transparent) {
                     continue;   // #3: 透明实例走透明 pass
                 }
+                // H9-1: 材质模板的着色器决定管线; 无效/缺省 → scene_unlit。
+                std::string_view ShaderName = shaders::SceneUnlitShader;
+                if (material::MaterialInstance const* MatInst = MaterialLibrary.get(Inst.Material)) {
+                    if (material::MaterialTemplate const* MatTpl = MaterialLibrary.get(MatInst->Template)) {
+                        if (!MatTpl->Desc.Shader.empty()) {
+                            ShaderName = MatTpl->Desc.Shader;
+                        }
+                    }
+                }
+                if (ShaderName != BoundShader) {
+                    BoundShader = ShaderName;
+                    CurrentPipeline = ShaderName == shaders::SceneUnlitShader
+                                          ? Pipeline
+                                          : ensureMaterialPipeline(ShaderName);
+                    if (!CurrentPipeline) {
+                        continue;
+                    }
+                    CommandList.bindPipeline(CurrentPipeline);
+                    // 管线切换后重绑 set0/set1(布局对象一致, 绑定组可复用;
+                    // 每次着色器切换一次, 代价可忽略)。
+                    CommandList.bindBindGroups(GeometryPipelineLayout, 0, Groups);
+                    if (MaterialSet2Layout) {
+                        std::shared_ptr<rhi::RBindGroup> DefaultGroup = ensureDefaultMaterialGroup();
+                        if (DefaultGroup) {
+                            std::array<std::shared_ptr<rhi::RBindGroup>, 1> const Set2{DefaultGroup};
+                            CommandList.bindBindGroups(GeometryPipelineLayout, 2, Set2);
+                        }
+                    }
+                    BoundMaterial = {};
+                    BoundGroup = nullptr;   // 强制重绑材质
+                }
                 if (Inst.Material != BoundMaterial || !BoundGroup) {
                     BoundMaterial = Inst.Material;
-                    BoundGroup = Backend->binder().bind(Backend->materials(), Inst.Material);
+                    BoundGroup = Backend->binder().bind(MaterialLibrary, Inst.Material,
+                                                        &Backend->textures());
                     if (!BoundGroup) {
                         BoundGroup = ensureDefaultMaterialGroup();   // 默认材质兜底
                     }
@@ -3892,22 +4326,9 @@ struct SceneRenderGraph::Impl
             }
             CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
         }
-        for (uint32_t Idx : B.MaterializedInstances) {
-            BuildContext::CpuInstance const& Inst = B.Instances[Idx];
-            if (Inst.Transparent) {
-                continue;
-            }
-            if (Inst.Indexed) {
-                if (!B.SharedIndexBuffer) {
-                    continue;
-                }
-                CommandList.bindIndexBuffer(B.SharedIndexBuffer, 0, rhi::EIndexFormat::UInt32);
-                CommandList.drawIndexed(Inst.IndexCount, 1, Inst.FirstIndex,
-                                        static_cast<int32_t>(Inst.VertexOffset), Inst.SsboIndex);
-            } else {
-                CommandList.draw(Inst.VertexCount, 1, Inst.VertexOffset, Inst.SsboIndex);
-            }
-        }
+        // 材质化实例(每材质着色器)不进深度预 pass: 材质片元可 alpha discard,
+        // 无片元的预 pass 会把整张卡片写深度, 裁掉区域会遮住后面的几何体;
+        // 它们由几何 pass 的材质管线自行 Less 测试 + 写深度。
     }
 
     void recordTransparent(rdg::PassContext& Ctx)
@@ -3939,7 +4360,8 @@ struct SceneRenderGraph::Impl
             if (Inst.Material != BoundMaterial || !BoundGroup) {
                 BoundMaterial = Inst.Material;
                 BoundGroup = Inst.Material.isValid()
-                                 ? Backend->binder().bind(Backend->materials(), Inst.Material)
+                                 ? Backend->binder().bind(Backend->materials(), Inst.Material,
+                                                          &Backend->textures())
                                  : nullptr;
                 if (!BoundGroup) {
                     BoundGroup = ensureDefaultMaterialGroup();
@@ -4526,6 +4948,17 @@ struct SceneRenderGraph::Impl
         CullPipeline.reset();
         ClusterPipeline.reset();
         CompositePipelineCache.clear();
+        // H9-1 材质化管线缓存(键 = 着色器名)随缓存整体失效。
+        MaterialPipelineCache.clear();
+        // W6-2 降雨: 布局/管线/绑定组失效(液滴/参数缓冲为帧 ring 资源,
+        // 槽位 fence 退休语义下可保留 —— 内容重新初始化于 ensureRainSlot)。
+        RainPipeline.reset();
+        RainPipelineLayout.reset();
+        RainSet0Layout.reset();
+        RainLastSet0.reset();
+        for (RainSlot& Slot : RainRing) {
+            Slot.Set0.reset();
+        }
         Set0Layout.reset();
         PipelineLayout.reset();
         SceneSet1Layout.reset();
@@ -4808,6 +5241,9 @@ void SceneRenderGraph::build(rdg::RDG& Graph, FrameView const& View,
     Impl->ensureEnvResources(Scene);
     Impl->ensureBrdfLutResources();
     Impl->ensureIblDefaults();
+    // 默认材质纹理(白/法线/ORM)在声明前就绪: 上传 pass 才排在本帧几何之前
+    // (否则首次采样时布局仍为 UNDEFINED, 校验层报 imageLayout 错误)。
+    Impl->ensureDefaultMaterialResources();
 
     // ---- B2: 实例拍平 + 实例 SSBO 填充(构建期写入, 执行回调只读) ----
     // 相机前向(#3 透明排序的视深轴; W4 相机取自帧视图)。
@@ -5089,6 +5525,8 @@ void SceneRenderGraph::invalidateDeviceResources() noexcept
     // 管线/布局/绑定组缓存重置(评审修复 2026-12-24: 抽出共享函数, 热重载
     // 路径复用); 随后清设备级资源。
     Impl->resetPipelineCaches();
+    // W6-2 降雨: 液滴/参数缓冲随设备失效一并作废(下一帧按需重建)。
+    Impl->RainRing.clear();
     Impl->BloomLinearSampler.reset();
     Impl->ShadowWhiteImage.reset();
     Impl->ShadowWhiteView.reset();

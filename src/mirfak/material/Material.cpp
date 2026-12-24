@@ -156,6 +156,19 @@ void LandPendingCommand(MaterialInstance& Instance, PendingParamCommand& Command
         Instance.TexturesDirty = true;
         ++Instance.Version;
         break;
+    case EPendingParamKind::TextureName:
+        if (Command.ParamIndex >= Instance.Textures.size()) {
+            return;
+        }
+        // 惰性绑定: 槽位转名字解析(纹理对象由渲染线程 bind 时落地)。
+        Instance.Textures[Command.ParamIndex].reset();
+        if (Command.ParamIndex >= Instance.TextureNames.size()) {
+            Instance.TextureNames.resize(Command.ParamIndex + 1);
+        }
+        Instance.TextureNames[Command.ParamIndex] = std::move(Command.Name);
+        Instance.TexturesDirty = true;
+        ++Instance.Version;
+        break;
     }
 }
 
@@ -226,9 +239,10 @@ MaterialTemplateHandle MaterialLibrary::createTemplate(MaterialTemplateDesc cons
     Tmpl.Manifest = Manifest;
     Tmpl.ParamOffset.reserve(Desc.Params.size());
 
-    // 绑定类参数的布局覆盖检查(契约: P1 仅管理 set0; LayoutEntries 无 Set 字段)。
+    // 绑定类参数的布局覆盖检查(契约: 材质纹理槽须被材质集合布局
+    // MaterialLayoutEntries 覆盖; H9/v2)。
     auto HasLayoutEntry = [Manifest](uint32_t Binding) {
-        for (rhi::BindGroupLayoutEntry const& Entry : Manifest->LayoutEntries) {
+        for (rhi::BindGroupLayoutEntry const& Entry : Manifest->MaterialLayoutEntries) {
             if (Entry.Binding == Binding) {
                 return true;
             }
@@ -255,17 +269,18 @@ MaterialTemplateHandle MaterialLibrary::createTemplate(MaterialTemplateDesc cons
             continue;
         }
         if (shaders::isBindingParam(Param.Type)) {
-            // 绑定类参数: 不进 UBO(记哨兵); 校验其绑定点覆盖, 否则 Binder 无法写入。
-            if (ManifestParam->Set != 0) {
+            // 绑定类参数: 不进 UBO(记哨兵); 校验其位于材质集合(set = MaterialSet,
+            // H9/v2)且绑定点被材质集合布局覆盖, 否则 Binder 无法写入。
+            if (ManifestParam->Set != Manifest->MaterialSet) {
                 std::fprintf(stderr,
                              "[MaterialLibrary] 模板 '%s': 纹理/绑定参数 '%s' 位于 set%u"
-                             "(binding %u), P1 Binder 仅管理 set0, 该槽不会被写入\n",
+                             "(binding %u), 材质集合为 set%u, 该槽不会被写入\n",
                              Desc.Name.c_str(), Param.Name.c_str(),
-                             ManifestParam->Set, ManifestParam->Binding);
+                             ManifestParam->Set, ManifestParam->Binding, Manifest->MaterialSet);
             } else if (!HasLayoutEntry(ManifestParam->Binding)) {
                 std::fprintf(stderr,
                              "[MaterialLibrary] 模板 '%s': 纹理/绑定参数 '%s' 的 binding %u"
-                             "未被清单 LayoutEntries 覆盖, 该槽不会被写入\n",
+                             "未被清单材质集合布局覆盖, 该槽不会被写入\n",
                              Desc.Name.c_str(), Param.Name.c_str(), ManifestParam->Binding);
             }
             Tmpl.ParamOffset.push_back(ParamOffsetInvalid);
@@ -310,9 +325,11 @@ MaterialInstanceHandle MaterialLibrary::createInstance(MaterialTemplateHandle Te
     Inst.Template = Template;
     Inst.Values.reserve(Tmpl->Desc.Params.size());
     Inst.Textures.reserve(Tmpl->Desc.Params.size());
+    Inst.TextureNames.reserve(Tmpl->Desc.Params.size());
     for (ParamDefault const& Param : Tmpl->Desc.Params) {
         Inst.Values.push_back(Param.Value);      // 复制值槽默认(64B 槽)
         Inst.Textures.push_back(Param.Texture);  // 复制纹理槽默认(可能 nullptr)
+        Inst.TextureNames.emplace_back();        // 纹理名槽(惰性绑定; 空 = 无)
     }
     Inst.Dirty = true;
     // 待定参数通道(报告 §5.2 方案 A): 通道启用时装配期一次性创建队列,
@@ -523,6 +540,43 @@ std::shared_ptr<rhi::RTexture> MaterialLibrary::getTexture(MaterialInstanceHandl
         return nullptr;
     }
     return Instance->Textures[Index];
+}
+
+bool MaterialLibrary::setTextureName(MaterialInstanceHandle InstanceHandle,
+                                     std::string_view Name, std::string TextureName)
+{
+    uint32_t const Index = paramIndex(InstanceHandle, Name);
+    if (Index == infra::HandleInvalidIndex) {
+        return false;
+    }
+    MaterialInstance* Instance = Instances.get(InstanceHandle);
+    MaterialTemplate* Template = Templates.get(Instance->Template);
+    if (!Instance || !Template || Index >= Template->ParamOffset.size()) {
+        return false;
+    }
+    if (!shaders::isTextureParam(Template->Desc.Params[Index].Type)) {
+        return false;                    // 仅 Texture2D/TextureCube 参数接受纹理名
+    }
+    if (Instance->Pending) {
+        // 待定通道: 仅入队(纹理名载荷所有权随队列槽位移交)。
+        PendingParamCommand Command;
+        Command.ParamIndex = Index;
+        Command.Kind = EPendingParamKind::TextureName;
+        Command.Name = std::move(TextureName);
+        return Instance->Pending->tryEnqueue(Command);
+    }
+    // 同步落地(离线/单线程路径): 槽位转名字解析, 纹理对象由 binder 落地。
+    if (Index >= Instance->Textures.size()) {
+        return false;
+    }
+    Instance->Textures[Index].reset();
+    if (Index >= Instance->TextureNames.size()) {
+        Instance->TextureNames.resize(Index + 1);
+    }
+    Instance->TextureNames[Index] = std::move(TextureName);
+    Instance->TexturesDirty = true;
+    ++Instance->Version;
+    return true;
 }
 
 void MaterialLibrary::enablePendingChannel() noexcept

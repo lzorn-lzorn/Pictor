@@ -86,11 +86,15 @@ public:
      * @param Submission 场景帧交换包(move 进帧包, 渲染线程独占)
      * @param Ui         本帧 UI 提交(move 进帧包; 须为游戏线程构建的拷贝)
      * @param FrameNumber 全局帧号(上传槽位取模)
+     * @param TimeSeconds 累计时间, 秒(帧级 UBO FrameParams.y; 太阳等动画时间源)
+     * @param DeltaSeconds 本帧时长, 秒(雨滴等帧率无关模拟)
      * @return true = 已入队; false = 帧包队列满(丢帧)或渲染线程未运行
      */
     [[nodiscard]] bool submitFrame(scene::SceneSubmission Submission,
                                    ui::UISubmission Ui,
-                                   uint64_t FrameNumber);
+                                   uint64_t FrameNumber,
+                                   float TimeSeconds = 0.0f,
+                                   float DeltaSeconds = 0.0f);
 
     /**
      * @brief 帧包环是否有空槽(评审 2026-12-22 实机优化): 游戏线程构建帧包

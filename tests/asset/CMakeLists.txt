@@ -8,6 +8,7 @@ add_executable(AssetTests
     AssetEnvelopeTests.cpp
     MeshDataTests.cpp
     ObjTranslatorTests.cpp
+    MtlTranslatorTests.cpp
     PipelineTests.cpp
     ImportServiceTests.cpp
     AssetDatabaseTests.cpp

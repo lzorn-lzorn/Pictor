@@ -32,6 +32,39 @@ namespace infra::platform {
 
 namespace {
 
+// ---- 键位映射(SDL 键码 → 平台无关键位 EKey; 引擎/游戏只消费 EKey) ----
+
+[[nodiscard]] EKey mapSdlKey(uint32_t Key) noexcept {
+    // 字母/数字键: SDLK_a..z = 'a'..'z', SDLK_0..9 = '0'..'9'(ASCII 值)。
+    if (Key >= 'a' && Key <= 'z') {
+        return static_cast<EKey>(static_cast<uint8_t>(EKey::A) + (Key - 'a'));
+    }
+    if (Key >= 'A' && Key <= 'Z') {
+        return static_cast<EKey>(static_cast<uint8_t>(EKey::A) + (Key - 'A'));
+    }
+    if (Key >= '0' && Key <= '9') {
+        return static_cast<EKey>(static_cast<uint8_t>(EKey::Num0) + (Key - '0'));
+    }
+    switch (Key) {
+        case SDLK_SPACE:     return EKey::Space;
+        case SDLK_RETURN:    return EKey::Enter;
+        case SDLK_ESCAPE:    return EKey::Escape;
+        case SDLK_TAB:       return EKey::Tab;
+        case SDLK_BACKSPACE: return EKey::Backspace;
+        case SDLK_LSHIFT:    return EKey::ShiftLeft;
+        case SDLK_RSHIFT:    return EKey::ShiftRight;
+        case SDLK_LCTRL:     return EKey::ControlLeft;
+        case SDLK_RCTRL:     return EKey::ControlRight;
+        case SDLK_LALT:      return EKey::AltLeft;
+        case SDLK_RALT:      return EKey::AltRight;
+        case SDLK_UP:        return EKey::Up;
+        case SDLK_DOWN:      return EKey::Down;
+        case SDLK_LEFT:      return EKey::Left;
+        case SDLK_RIGHT:     return EKey::Right;
+        default:             return EKey::None;
+    }
+}
+
 // ---- 游标形状映射(ECursorShape → SDL_SystemCursor) ----
 
 [[nodiscard]] SDL_SystemCursor toSdlCursor(ECursorShape Shape) noexcept {
@@ -1049,6 +1082,7 @@ private:
                 Payload.Device    = static_cast<DeviceId>(Event.key.which);
                 Payload.ScanCode  = static_cast<uint32_t>(Event.key.scancode);
                 Payload.KeyCode   = static_cast<uint32_t>(Event.key.key);
+                Payload.Key       = mapSdlKey(Event.key.key);   // 平台无关键位(引擎/游戏消费)
                 Payload.Modifiers = static_cast<uint16_t>(Event.key.mod);
                 Payload.Repeat    = Event.key.repeat;
                 Out.Payload = Payload;

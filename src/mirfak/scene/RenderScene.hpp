@@ -56,6 +56,8 @@ public:
     [[nodiscard]] SkyComponent const& sky() const noexcept { return Sky; }
     [[nodiscard]] std::span<DecalComponent const> decals() const noexcept { return Decals; }
     [[nodiscard]] std::span<ReflectionProbeComponent const> probes() const noexcept { return Probes; }
+    [[nodiscard]] RainComponent const& rain() const noexcept { return Rain; }
+    [[nodiscard]] infra::LinearColor3D const& ambient() const noexcept { return Ambient; }
     [[nodiscard]] DebugDrawList const& debugLines() const noexcept { return DebugLines; }
 
     [[nodiscard]] uint64_t version() const noexcept { return Version; }
@@ -132,6 +134,8 @@ private:
     SkyComponent Sky;
     std::vector<DecalComponent> Decals;
     std::vector<ReflectionProbeComponent> Probes;
+    RainComponent Rain;
+    infra::LinearColor3D Ambient{0.15f, 0.15f, 0.18f};
     DebugDrawList DebugLines;
     uint64_t Version{0};
 

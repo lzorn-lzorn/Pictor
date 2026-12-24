@@ -91,6 +91,11 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
             .LeftHeld    = Input.LeftHeld,
             .ScreenWidth  = static_cast<float>(WindowState.Bounds.Width > 0 ? WindowState.Bounds.Width : 1280),
             .ScreenHeight = static_cast<float>(WindowState.Bounds.Height > 0 ? WindowState.Bounds.Height : 720),
+            .RightPressed = Input.RightPressed,
+            .RightHeld    = Input.RightHeld,
+            .RelX         = Input.MouseRelX,
+            .RelY         = Input.MouseRelY,
+            .HeldKeys     = Input.HeldKeys,
         });
     }
 

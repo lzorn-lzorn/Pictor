@@ -506,6 +506,42 @@ TEST_CASE(PendingSetTextureEnqueuedAndLanded)
     CHECK(Read.get() == Token.get());
 }
 
+TEST_CASE(SetTextureNameLandsNameSlot)
+{
+    // 惰性绑定: setTextureName 写名字槽(TextureNames), 纹理槽清空; 待定通道
+    // 下经队列落地(applyPending 后名字可见), 同步路径直接落地。
+    MaterialLibrary Library;
+    Library.enablePendingChannel();
+    MaterialTemplateHandle const Template = Library.createTemplate(makeTextureTemplateDesc());
+    MaterialInstanceHandle const Instance = Library.createInstance(Template);
+    uint32_t const TexIdx = findParamIndex(Library, Template, ParamNames::TextureParam);
+    REQUIRE(TexIdx != infra::HandleInvalidIndex);
+
+    REQUIRE(Library.setTextureName(Instance, ParamNames::TextureParam, "assets/textures/foo.png"));
+    // 未落地: 名字槽仍为空。
+    MaterialInstance const* I = Library.get(Instance);
+    REQUIRE(I != nullptr);
+    CHECK_EQ(I->TextureNames[TexIdx], "");
+
+    CHECK_EQ(Library.applyPending(), 1u);
+    I = Library.get(Instance);
+    CHECK_EQ(I->TextureNames[TexIdx], "assets/textures/foo.png");
+    CHECK(I->Textures[TexIdx] == nullptr);   // 纹理对象由 binder 按名落地
+    CHECK(I->TexturesDirty);
+
+    // 同步路径(通道未启用实例): 直接落地。
+    MaterialLibrary SyncLibrary;
+    MaterialTemplateHandle const SyncTemplate = SyncLibrary.createTemplate(makeTextureTemplateDesc());
+    MaterialInstanceHandle const SyncInstance = SyncLibrary.createInstance(SyncTemplate);
+    uint32_t const SyncIdx = findParamIndex(SyncLibrary, SyncTemplate, ParamNames::TextureParam);
+    REQUIRE(SyncIdx != infra::HandleInvalidIndex);
+    CHECK(SyncLibrary.setTextureName(SyncInstance, ParamNames::TextureParam, "bar.png"));
+    CHECK_EQ(SyncLibrary.get(SyncInstance)->TextureNames[SyncIdx], "bar.png");
+
+    // 类型拒绝: 值类参数不接受纹理名。
+    CHECK(!SyncLibrary.setTextureName(SyncInstance, ParamNames::Vec4ParamA, "x.png"));
+}
+
 TEST_CASE(PendingQueueFullDropsNewestCommand)
 {
     MaterialLibrary Library;

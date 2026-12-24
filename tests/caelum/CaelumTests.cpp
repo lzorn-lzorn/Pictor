@@ -1070,6 +1070,60 @@ TEST_CASE(P0SegmentCacheReplayPreservesWidgetSpaceAfterMove)
     CHECK(hasClipNear(batchClips(Root.drawList()), {300, 100, 200, 40}));
 }
 
+// 分段缓存必须保留 onPaint 内部的变换(文字对齐偏移/复选框标签缩进等):
+// 干净控件重放缓存时若丢掉内部 pushTransform, 文字会被画到控件原点(表现为
+// 首帧正常、之后标签消失/文字左移被裁, 悬停触发重绘时又会闪回)。
+class OffsetPaintPanel final : public Panel
+{
+public:
+    using Panel::Panel;
+    void onPaint(PaintContext& Context) const override
+    {
+        ++PaintCount;
+        // 模拟 Checkbox 标签/TextBlock 对齐: onPaint 内部推一个平移再绘制.
+        Context.pushTransform(Transform{1, 0, 0, 1, 28.0f, 3.0f});
+        Context.fillRect({0, 0, 40, 10}, {1, 1, 1, 1});
+        Context.popTransform();
+    }
+    mutable int PaintCount{0};
+};
+
+TEST_CASE(P2SegmentCacheReplayPreservesInnerPaintTransform)
+{
+    UIRoot Root;
+    Root.setLogicalSize({800, 600});
+
+    auto A = std::make_unique<OffsetPaintPanel>();
+    OffsetPaintPanel* APtr = A.get();
+    REQUIRE(Root.attachChild(std::move(A)));
+    placeCanvasChild(*APtr, 100, 50, 200, 40);
+
+    // 第 1 帧(onPaint 重绘): 内部平移 (28,3) 生效 → 矩形 (128,53)-(168,63).
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {128, 53}));
+    CHECK(hasVertexAt(Root.drawList(), {168, 63}));
+    CHECK(!hasVertexAt(Root.drawList(), {100, 50}));
+
+    // 根级重绘(不触及 A) → A 干净重放: 内部平移必须仍在, 顶点不得回到原点.
+    Root.setOpacity(0.999f);
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {128, 53}));
+    CHECK(hasVertexAt(Root.drawList(), {168, 63}));
+    CHECK(!hasVertexAt(Root.drawList(), {100, 50}));
+
+    // 祖先变换变化(根平移)后再重放: 内部平移只叠加一次, 不重复烘焙.
+    RenderTransform RT;
+    RT.Translation = {50, 25};
+    Root.setRenderTransform(RT);
+    CHECK(Root.frame());
+    CHECK_EQ(APtr->PaintCount, 1);
+    CHECK(hasVertexAt(Root.drawList(), {178, 78}));
+    CHECK(hasVertexAt(Root.drawList(), {218, 88}));
+    CHECK(!hasVertexAt(Root.drawList(), {150, 75}));
+}
+
 TEST_CASE(P0ResizeInvalidatesPaintOnBoundsSizeChange)
 {
     // 评审 2026-12-23 实机: 窗口 resize 后背景图不缩放/按钮被裁切 —— 根因

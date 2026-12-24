@@ -105,17 +105,25 @@ public:
     void popOpacity();
 
     // ---- 分段缓存(评审 P2-9) ----
-    // 开始记录本控件的绘制分段(局部空间); 须在控件推入自身变换/裁剪前调用;
-    // 下一批次强制开新批(段边界不跨批合并).
+    // 开始记录本控件的绘制分段(须在控件推入自身变换/裁剪前调用); 下一批次
+    // 强制开新批(段边界不跨批合并).
     void beginSegment();
     // 结束并移交分段(空绘制 → Out.Valid = false).
     void endSegment(PaintSegment& Out);
     // 以当前(含自身 wrapper 与祖先)变换/透明度/裁剪重发射缓存分段 ——
     // 调用方须已推入自身包装变换与裁剪(与记录时同栈形).
+    // 分段顶点/裁剪记录在"wrapper 局部空间"(见 markSegmentWrapperPushed),
+    // 已包含 onPaint 内部的 pushTransform(文字对齐偏移/复选框标签缩进) ——
+    // 干净帧重放时内部变换不丢失、wrapper 也不重复烘焙。
     void appendCachedSegment(PaintSegment const& Segment);
+    // 记录"本控件 wrapper 刚推入"(须在 beginSegment 之后、pushTransform
+    // (Wrapper) 之后立即调用): 此后 onPaint 内的变换作为相对偏移进入缓存.
+    void markSegmentWrapperPushed();
 
     // 当前生效裁剪(根空间; 测试/调试用).
     [[nodiscard]] std::optional<Rect> effectiveClip() const noexcept;
+    // 当前生效变换(最近一次 pushTransform 后的累计变换; 分段缓存重放用).
+    [[nodiscard]] Transform const& transform() const noexcept;
 
 private:
     struct ClipEntry
@@ -142,6 +150,9 @@ private:
     PaintSegment Segment;       // 当前分段积累(复用缓冲)
     bool SegmentOpen{false};
     bool ForceBatchBreak{false};
+    Transform SegmentBase{};    // beginSegment 时的累计变换(兜底基点)
+    Transform SegmentWrapperBase{};   // wrapper 推入后的累计变换(缓存记录空间)
+    bool SegmentWrapperKnown{false};
 
     // ---- 图元 scratch(评审 P2-10: 逐图元零分配) ----
     std::vector<Point> ScratchOutline;

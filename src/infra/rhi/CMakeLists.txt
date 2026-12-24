@@ -111,7 +111,8 @@ endif()
 # ---------------------------------------------------------------------------
 # Shaders: compile HLSL -> SPIR-V -> embed as C++ headers
 # ---------------------------------------------------------------------------
-set(SHADER_SOURCE_DIR ${CMAKE_SOURCE_DIR}/shaders)
+# 评审修复 2026-12-24: 三角形示例着色器已随资产重组迁至 assets/shaders/。
+set(SHADER_SOURCE_DIR ${CMAKE_SOURCE_DIR}/assets/shaders)
 set(SHADER_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated/shaders)
 file(MAKE_DIRECTORY ${SHADER_GENERATED_DIR})
 

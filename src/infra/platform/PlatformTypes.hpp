@@ -2,11 +2,56 @@
 
 #include <infra/math/Geometry.hpp>   // Rectangle(WindowHitTestArea)
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace infra {
+
+// ============================ 键盘键位 =====================================
+// 平台无关的逻辑键位词汇(游戏相机控制等"按住的键"状态查询用)。后端在翻译
+// 原始键事件时把平台键码映射为本枚举(见各后端实现); 引擎/游戏层只消费
+// EKey, 不感知 SDL/Win32/Cocoa 键码。键值恒 < 128, 可用 KeyMask 位掩码
+// 高效表达"按住的键集合"(见 launcher/driver/InfraDriver.hpp::FrameInputState)。
+
+enum class EKey : uint8_t {
+    None = 0,
+    A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
+    Space, Enter, Escape, Tab, Backspace,
+    ShiftLeft, ShiftRight, ControlLeft, ControlRight, AltLeft, AltRight,
+    Up, Down, Left, Right,
+    Count,
+};
+
+/** @brief "按住的键"位掩码(≤128 键; 位 = static_cast<uint8_t>(EKey))。 */
+using KeyMask = std::array<uint64_t, 2>;
+
+/** @brief 位掩码按键查询(掩码位未置 → false)。 */
+[[nodiscard]] constexpr bool hasKey(KeyMask const& Mask, EKey Key) noexcept
+{
+    uint8_t const Bit = static_cast<uint8_t>(Key);
+    if (Bit >= 128) {
+        return false;
+    }
+    uint64_t const Word = Mask[Bit / 64];
+    return (Word & (uint64_t{1} << (Bit % 64))) != 0;
+}
+
+/** @brief 位掩码置位/清除(后端翻译器内部使用)。 */
+constexpr void setKey(KeyMask& Mask, EKey Key, bool Held) noexcept
+{
+    uint8_t const Bit = static_cast<uint8_t>(Key);
+    if (Bit >= 128) {
+        return;
+    }
+    if (Held) {
+        Mask[Bit / 64] |= uint64_t{1} << (Bit % 64);
+    } else {
+        Mask[Bit / 64] &= ~(uint64_t{1} << (Bit % 64));
+    }
+}
 
 // ============================ 不透明句柄 ===================================
 // 全部为前端(平台无关实现)分配的值语义句柄, 后端不感知其含义;

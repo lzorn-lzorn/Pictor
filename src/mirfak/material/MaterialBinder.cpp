@@ -19,6 +19,11 @@
 // 设备失效: invalidateDeviceResources() 清布局缓存并递增世代;
 // 实例 GPU 字段由后续 bind() 按世代惰性重建(CPU 值保留)。
 
+// 注: TextureRegistry.hpp 必须先于 MaterialBinder.hpp 包含 —— 其链上
+// (Export.hpp/Rhi.hpp)先于后续标准头展开, 避免模块扫描下 std::hash 主模板
+// 在 <unordered_set> 展开前被隐式声明的包含序问题。
+#include <mirfak/core/TextureRegistry.hpp>
+
 #include <mirfak/material/MaterialBinder.hpp>
 
 #include <cstdio>
@@ -95,9 +100,17 @@ bool FindMaterialUniformBufferBinding(shaders::ShaderManifest const& Manifest, u
 }
 
 // 把实例纹理槽写进绑定组条目(材质集合内组合图像采样器; v2 任意 set);
-// 不可写入的槽警告并跳过。
-void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance const& Instance,
-                           std::vector<rhi::BindGroupEntry>& Entries) noexcept
+// 不可写入的槽警告并跳过。名字绑定的槽(TextureNames 非空、Textures 空)
+// 经纹理注册表按名解析落地(惰性绑定; 解析失败跳过, 下帧重试)。
+// 缺省纹理名(1x1 白图; 注册进 TextureRegistry, 渲染线程 find 解析)。
+// 材质模板声明了纹理参数但实例未绑定纹理时用它占位 —— 描述符必须有效
+// (Vulkan: 着色器静态声明的采样器即使动态分支不采样, 绑定组也必须有
+// 有效描述符, 否则校验层每 draw 报错且驱动行为未定义)。
+inline constexpr std::string_view DefaultTextureName = "__pictor_default_white";
+
+void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance& Instance,
+                           TextureRegistry* Textures,
+                           std::vector<rhi::BindGroupEntry>& Entries, bool& AllResolved) noexcept
 {
     shaders::ShaderManifest const* Manifest = Template.Manifest;
     if (!Manifest || Manifest->MaterialSet == ~0u) {
@@ -110,6 +123,18 @@ void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance co
         ParamDefault const& Param = Template.Desc.Params[I];
         if (!shaders::isTextureParam(Param.Type)) {
             continue;
+        }
+        // 惰性绑定: 纹理槽空 → 经注册表按名解析(仅渲染线程; 注册表 find
+        // 互斥保护, 与帧首 drain 串行于同一线程)。名字槽为空(材质本身没有
+        // 该贴图) → 退到缺省白图, 保证描述符有效。
+        if (!Instance.Textures[I] && Textures) {
+            if (I >= Instance.TextureNames.size()) {
+                Instance.TextureNames.resize(I + 1);
+            }
+            if (Instance.TextureNames[I].empty()) {
+                Instance.TextureNames[I] = std::string(DefaultTextureName);
+            }
+            Instance.Textures[I] = Textures->find(Instance.TextureNames[I]);
         }
         shaders::ManifestParam const* ManifestParam = Manifest->findParam(Param.Name);
         if (!ManifestParam) {
@@ -139,9 +164,9 @@ void AppendTextureBindings(MaterialTemplate const& Template, MaterialInstance co
         }
         std::shared_ptr<rhi::RTexture> const& Texture = Instance.Textures[I];
         if (!Texture || !Texture->getImageView() || !Texture->getSampler()) {
-            std::fprintf(stderr, "[MaterialBinder] 模板 '%s': 纹理参数 '%s' 未绑定纹理, "
-                                 "跳过该绑定写入(当前 HLSL 未采样, 安全)\n",
-                         Template.Desc.Name.c_str(), Param.Name.c_str());
+            // 纹理尚未就绪(缺省白图等注册表 drain 创建): 标记未就绪, 本帧
+            // 不构建该绑定组(调用方回落默认材质组), 下一帧重试。
+            AllResolved = false;
             continue;
         }
         Entries.push_back({ ManifestParam->Binding, 0,
@@ -162,6 +187,8 @@ struct MaterialBinder::Impl
         WarnedNoMaterialUbo;
     // 世代计数器: 设备失效时递增; 实例 BindGeneration 与它不符 → 重建 GPU 缓存。
     uint64_t Generation{1};
+    // 缺省白图是否已投递给注册表(设备失效后需重新投递)。
+    bool DefaultTextureRegistered{false};
 };
 
 // 嵌套类型 MaterialBinder::Impl 与同名数据成员(unique_ptr)发生名称隐藏:
@@ -228,7 +255,8 @@ std::shared_ptr<rhi::RBindGroupLayout> MaterialBinder::layout(MaterialLibrary& L
 }
 
 std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
-                                                       MaterialInstanceHandle InstanceHandle)
+                                                       MaterialInstanceHandle InstanceHandle,
+                                                       TextureRegistry* Textures)
 {
     MaterialInstance* Instance = Library.get(InstanceHandle);
     if (!Instance) {
@@ -237,6 +265,16 @@ std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
     MaterialTemplate* Template = Library.get(Instance->Template);
     if (!Template || !Template->Manifest) {
         return nullptr;                  // 模板/清单失效
+    }
+
+    // 世代不符(设备失效)时名字绑定的纹理槽须重新解析(旧设备纹理对象作废;
+    // 注册表已清空则 find 返回 nullptr → 该槽跳过绑定, 由调用方兜底默认图)。
+    if (Instance->BindGeneration != Impl->Generation) {
+        for (size_t I = 0; I < Instance->TextureNames.size() && I < Instance->Textures.size(); ++I) {
+            if (!Instance->TextureNames[I].empty()) {
+                Instance->Textures[I].reset();
+            }
+        }
     }
 
     // 模板可用绑定: 值类参数进 UBO; 纹理参数进组合图像采样器条目。
@@ -269,7 +307,15 @@ std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
         return nullptr;
     }
 
-    // 按 (材质 UBO 条目 + 纹理条目) 构建绑定组; 失败返回 nullptr。
+    // 缺省白图注册(一次; 渲染线程帧首 drain 落地)。材质有纹理参数但实例无
+    // 贴图时用它占位, 保证采样器描述符始终有效(见 AppendTextureBindings)。
+    if (Textures && !Impl->DefaultTextureRegistered) {
+        Textures->registerTexture(std::string(DefaultTextureName), 1, 1,
+                                  std::vector<uint8_t>{255, 255, 255, 255}, false);
+        Impl->DefaultTextureRegistered = true;
+    }
+
+    // 按 (材质 UBO 条目 + 纹理条目) 构建绑定组; 失败/纹理未就绪返回 nullptr。
     auto BuildBindGroup = [&]() -> std::shared_ptr<rhi::RBindGroup> {
         std::shared_ptr<rhi::RBindGroupLayout> GroupLayout = layout(Library, Instance->Template);
         if (!GroupLayout) {
@@ -282,7 +328,11 @@ std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
             GroupDesc.Entries.push_back(
                 { MaterialUboBinding, 0, rhi::BufferBinding{ Instance->UniformBuffer, 0, Template->UniformSize } });
         }
-        AppendTextureBindings(*Template, *Instance, GroupDesc.Entries);
+        bool AllResolved = true;
+        AppendTextureBindings(*Template, *Instance, Textures, GroupDesc.Entries, AllResolved);
+        if (!AllResolved) {
+            return nullptr;   // 纹理缺省槽尚未就绪 → 下次 bind 重试(调用方回落默认材质组)
+        }
         GroupDesc.DebugName = Template->Desc.Name + "_material";
         return Device->createBindGroup(GroupDesc);
     };
@@ -337,7 +387,16 @@ std::shared_ptr<rhi::RBindGroup> MaterialBinder::bind(MaterialLibrary& Library,
     }
 
     Instance->Dirty = false;
-    Instance->TexturesDirty = false;
+    // 名字绑定的槽位未解析成功(注册表尚未就绪/设备失效后未重建)→ 保脏
+    // 重试, 下一帧 bind 重建绑定组补全槽位。
+    bool AnyNamePending = false;
+    for (size_t I = 0; I < Instance->TextureNames.size() && I < Instance->Textures.size(); ++I) {
+        if (!Instance->TextureNames[I].empty() && !Instance->Textures[I]) {
+            AnyNamePending = true;
+            break;
+        }
+    }
+    Instance->TexturesDirty = AnyNamePending;
     return Instance->BindGroup;
 }
 
@@ -346,6 +405,7 @@ void MaterialBinder::invalidateDeviceResources() noexcept
     // 清空布局缓存并推进世代; 实例的 UBO/绑定组由后续 bind() 按世代惰性重建,
     // CPU 侧参数值(Dirty/Version/Values/Textures)保留。
     Impl->Layouts.clear();
+    Impl->DefaultTextureRegistered = false;
     ++Impl->Generation;
 }
 

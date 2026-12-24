@@ -53,6 +53,11 @@ struct FrameView
     rhi::ClearColorValue ClearColor{0.02f, 0.02f, 0.03f, 1.0f};
     uint32_t FrameSlot{0};                              // 上传槽位(取模于帧数)
     uint32_t FrameIndex{0};
+    // 帧时钟通道(W6-1 时间系统): 游戏线程随帧包传入, 渲染线程消费 ——
+    // TimeSeconds 写入帧级 UBO FrameParams.y(太阳/着色器动画时间源),
+    // DeltaSeconds 驱动雨滴等帧率无关模拟(RainPass)。
+    float TimeSeconds{0.0f};
+    float DeltaSeconds{0.0f};
     // 相机(W4 多视图参数化: SceneCapture/3DView 子图传入自己的相机;
     // 主帧路径由 RenderService 以 Scene.camera() 填充, 行为与旧实现一致)。
     scene::CameraComponent Camera{};

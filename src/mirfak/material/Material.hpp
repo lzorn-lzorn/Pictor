@@ -98,18 +98,20 @@ struct MaterialTemplate
 /** @brief 待定参数命令类别(applyPending 落地路径按类别分流)。 */
 enum class EPendingParamKind : uint32_t
 {
-    Float,   // 值槽前导 1 分量(标量写 x)
-    Vec4,    // 值槽前导 4 分量(xyzw)
-    Mat4,    // 值槽全 16 分量(列主序 64B)
-    Texture, // 纹理槽(shared_ptr 载荷, 整槽替换)
+    Float,       // 值槽前导 1 分量(标量写 x)
+    Vec4,        // 值槽前导 4 分量(xyzw)
+    Mat4,        // 值槽全 16 分量(列主序 64B)
+    Texture,     // 纹理槽(shared_ptr 载荷, 整槽替换)
+    TextureName, // 纹理名(装配期惰性绑定: 渲染线程 bind 时经注册表解析)
 };
 
 /**
  * @brief 一条待定参数命令: 平凡值载荷(参数索引 + 类别 + 64B 值槽) +
- *        纹理 shared_ptr。
- * 布局: 平凡部分(索引/类别/值槽)满足值语义跨线程拷贝; 纹理指针为非平凡
- * 载荷, 仅随 MPMCQueue 槽位认领以移动语义转移所有权(见 PendingMaterialParams
- * 线程契约), 不存在跨线程并发读写同一 shared_ptr 的场景。
+ *        纹理 shared_ptr / 纹理名。
+ * 布局: 平凡部分(索引/类别/值槽)满足值语义跨线程拷贝; 纹理指针/纹理名
+ * 为非平凡载荷, 仅随 MPMCQueue 槽位认领以移动语义转移所有权(见
+ * PendingMaterialParams 线程契约), 不存在跨线程并发读写同一 shared_ptr
+ * 或 string 的场景。
  */
 struct PendingParamCommand
 {
@@ -117,6 +119,7 @@ struct PendingParamCommand
     EPendingParamKind Kind{EPendingParamKind::Float};
     std::array<float, 16> Value{};                  // 值槽 64B(仅值类命令使用)
     std::shared_ptr<rhi::RTexture> Texture;         // 纹理载荷(仅 Texture 命令使用)
+    std::string Name;                               // 纹理名载荷(仅 TextureName 命令使用)
 };
 
 static_assert(std::is_nothrow_move_constructible_v<PendingParamCommand>
@@ -170,6 +173,10 @@ struct MaterialInstance
     std::vector<std::array<float, 16>> Values;
     // 纹理槽: 与 Desc.Params 对齐; 仅 Texture2D/TextureCube 参数有效。
     std::vector<std::shared_ptr<rhi::RTexture>> Textures;
+    // 纹理名槽(惰性绑定): 与 Textures 对齐; 非空 = 该槽位的贴图按注册表名
+    // 解析(MaterialBinder::bind 在渲染线程首次绑定时落地到 Textures)——
+    // 装配期无需等待纹理创建完成(纹理创建在渲染线程帧首 drain 落地)。
+    std::vector<std::string> TextureNames;
     bool Dirty{true};                    // 值槽变化 → 重写 UBO
     bool TexturesDirty{false};           // 纹理槽变化 → 重建绑定组
     uint64_t Version{0};
@@ -241,6 +248,18 @@ public:
      */
     bool setTexture(MaterialInstanceHandle InstanceHandle, std::string_view Name,
                     std::shared_ptr<rhi::RTexture> Texture);
+
+    /**
+     * @brief 材质级纹理槽按注册表名写入(仅 Texture2D/TextureCube 参数; 装配期
+     *        惰性绑定)。纹理注册(TextureRegistry::registerTexture)与材质装配
+     *        解耦: 名字在渲染线程 MaterialBinder::bind 首次绑定时经注册表解析
+     *        (纹理创建在渲染线程帧首 drain 落地), 装配线程无需等待纹理就绪。
+     * @param Name      参数名(按模板参数表解析)
+     * @param TextureName 注册表键(TextureRegistry::registerTexture 的 Name)
+     * @return 通道启用 = 已入队(队满 false); 未启用 = 已落地
+     */
+    bool setTextureName(MaterialInstanceHandle InstanceHandle, std::string_view Name,
+                        std::string TextureName);
 
     /**
      * @brief 材质级纹理槽读取(读取已落地值; 待定通道下须在 applyPending 之后

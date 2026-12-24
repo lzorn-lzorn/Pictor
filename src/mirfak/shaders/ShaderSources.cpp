@@ -22,6 +22,10 @@
 #include "scene_line_vert_spv.h"
 #include "scene_line_frag_spv.h"
 #include "scene_depth_vert_spv.h"
+#include "sponza_vert_spv.h"
+#include "sponza_frag_spv.h"
+#include "rain_vert_spv.h"
+#include "rain_frag_spv.h"
 #include "ui_rect_vert_spv.h"
 #include "ui_rect_frag_spv.h"
 #include "fullscreen_vert_spv.h"
@@ -57,6 +61,10 @@ BuiltinShader const GBuiltinShaders[] = {
     { SceneLineShader,      rhi::EShaderStage_t::Vertex, SpvSpan(scene_line_vert_spv) },
     { SceneLineShader,      rhi::EShaderStage_t::Pixel,  SpvSpan(scene_line_frag_spv) },
     { SceneDepthShader,     rhi::EShaderStage_t::Vertex, SpvSpan(scene_depth_vert_spv) },
+    { SponzaShader,         rhi::EShaderStage_t::Vertex, SpvSpan(sponza_vert_spv) },
+    { SponzaShader,         rhi::EShaderStage_t::Pixel,  SpvSpan(sponza_frag_spv) },
+    { RainShader,           rhi::EShaderStage_t::Vertex, SpvSpan(rain_vert_spv) },
+    { RainShader,           rhi::EShaderStage_t::Pixel,  SpvSpan(rain_frag_spv) },
     { UIRectShader,         rhi::EShaderStage_t::Vertex, SpvSpan(ui_rect_vert_spv) },
     { UIRectShader,         rhi::EShaderStage_t::Pixel,  SpvSpan(ui_rect_frag_spv) },
     { BlitShader,           rhi::EShaderStage_t::Vertex, SpvSpan(fullscreen_vert_spv) },

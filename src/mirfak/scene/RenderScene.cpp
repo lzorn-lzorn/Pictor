@@ -48,6 +48,8 @@ void RenderScene::apply(SceneSubmission&& Submission)
     Sky = Submission.Sky;
     Decals = std::move(Submission.Decals);
     Probes = std::move(Submission.Probes);
+    Rain = Submission.Rain;
+    Ambient = Submission.Ambient;
     DebugLines = std::move(Submission.DebugLines);
     Version = Submission.Version;
 }

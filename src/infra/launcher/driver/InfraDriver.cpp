@@ -310,6 +310,10 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
     // 边沿清零: 每次调用只报告本帧新发生的事件
     FrameInput.LeftPressed = false;
     FrameInput.LeftReleased = false;
+    FrameInput.RightPressed = false;
+    FrameInput.RightReleased = false;
+    FrameInput.MouseRelX = 0.0f;
+    FrameInput.MouseRelY = 0.0f;
     FrameInput.HasResize = false;
     FrameInput.QuitRequested = false;
     if (!Application) {
@@ -337,6 +341,8 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
                 if (Move.Kind == EPointerKind::Mouse) {
                     FrameInput.MouseX = Move.X;
                     FrameInput.MouseY = Move.Y;
+                    FrameInput.MouseRelX += Move.RelativeX;
+                    FrameInput.MouseRelY += Move.RelativeY;
                 }
                 break;
             }
@@ -348,6 +354,11 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
                     FrameInput.MouseY = Button.Y;
                     FrameInput.LeftPressed = true;
                     FrameInput.LeftHeld = true;
+                } else if (Button.Kind == EPointerKind::Mouse && Button.Button == 3) {
+                    FrameInput.MouseX = Button.X;
+                    FrameInput.MouseY = Button.Y;
+                    FrameInput.RightPressed = true;
+                    FrameInput.RightHeld = true;
                 }
                 break;
             }
@@ -359,7 +370,24 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
                     FrameInput.MouseY = Button.Y;
                     FrameInput.LeftReleased = true;
                     FrameInput.LeftHeld = false;
+                } else if (Button.Kind == EPointerKind::Mouse && Button.Button == 3) {
+                    FrameInput.MouseX = Button.X;
+                    FrameInput.MouseY = Button.Y;
+                    FrameInput.RightReleased = true;
+                    FrameInput.RightHeld = false;
                 }
+                break;
+            }
+
+            case EEventType::KeyDown: {
+                auto const& Key = Event.key();
+                setKey(FrameInput.HeldKeys, Key.Key, true);   // 跨帧持久(按住状态)
+                break;
+            }
+
+            case EEventType::KeyUp: {
+                auto const& Key = Event.key();
+                setKey(FrameInput.HeldKeys, Key.Key, false);
                 break;
             }
 

@@ -401,6 +401,12 @@ void Widget::paint(PaintContext& Context) const
         Context.beginSegment();   // 顶点/裁剪以局部空间记录(评审 P0-1)
     }
     Context.pushTransform(WrapperTransform);
+    if (NeedsRepaint)
+    {
+        // 分段缓存的记录空间 = wrapper 局部空间(此后 onPaint 内部 pushTransform
+        // 作为相对偏移进入缓存, 见 PaintContext::markSegmentWrapperPushed).
+        Context.markSegmentWrapperPushed();
+    }
     if (ClipsSelf)
     {
         try

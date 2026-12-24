@@ -29,6 +29,25 @@ void validateThickness(float Thickness)
     }
 }
 
+// 仿射变换求逆(2x2 线性部分 + 平移); 行列式退化时回退单位变换.
+Transform AffineInverse(Transform const& T) noexcept
+{
+    float const Det = T.XX * T.YY - T.XY * T.YX;
+    if (std::fabs(Det) < 1e-12f)
+    {
+        return {};
+    }
+    float const InvDet = 1.0f / Det;
+    Transform R;
+    R.XX =  T.YY * InvDet;
+    R.XY = -T.XY * InvDet;
+    R.YX = -T.YX * InvDet;
+    R.YY =  T.XX * InvDet;
+    R.TX = -(R.XX * T.TX + R.XY * T.TY);
+    R.TY = -(R.YX * T.TX + R.YY * T.TY);
+    return R;
+}
+
 void validateRadius(float Radius)
 {
     if (!std::isfinite(Radius) || Radius < 0)
@@ -54,6 +73,11 @@ Transform const& PaintContext::currentTransform() const noexcept
     return Transforms.back();
 }
 
+Transform const& PaintContext::transform() const noexcept
+{
+    return currentTransform();
+}
+
 float PaintContext::currentOpacity() const noexcept
 {
     return Opacities.back();
@@ -64,8 +88,19 @@ float PaintContext::currentOpacity() const noexcept
 void PaintContext::beginSegment()
 {
     Segment.clear();
+    SegmentBase = currentTransform();
+    SegmentWrapperKnown = false;
     SegmentOpen = true;
     ForceBatchBreak = true;   // 段边界: 下一批次不与上一段的末批次合并
+}
+
+void PaintContext::markSegmentWrapperPushed()
+{
+    if (SegmentOpen)
+    {
+        SegmentWrapperBase = currentTransform();
+        SegmentWrapperKnown = true;
+    }
 }
 
 void PaintContext::endSegment(PaintSegment& Out)
@@ -84,10 +119,11 @@ void PaintContext::appendCachedSegment(PaintSegment const& Segment)
     {
         return;
     }
-    // 重烘焙(评审 P2-9/P0-1): 顶点/裁剪为局部空间, 按当前(含自身 wrapper
-    // 与祖先)变换/透明度/裁剪重新发射恰好一次 —— 祖先与自身变换变化不影响
-    // 缓存正确性(自身变换变化会经失效位触发重记录).
-    Transform const B = currentTransform();
+    // 重烘焙(评审 P2-9/P0-1): 顶点/裁剪记录在 wrapper 局部空间(含 onPaint
+    // 内部的 pushTransform: 文字对齐偏移、复选框标签缩进等); 重放按当前
+    // (含自身 wrapper 与祖先)变换烘焙恰好一次 —— 祖先与自身变换变化不影响
+    // 缓存正确性(自身变换/内部偏移变化经失效位触发重记录).
+    Transform const& B = currentTransform();
     const float Opacity = currentOpacity();
     const std::optional<Rect> ParentClip = effectiveClip();
 
@@ -144,8 +180,16 @@ void PaintContext::appendMesh(std::span<UIVertex const> Vertices,
     if (SegmentOpen)
     {
         ClipEntry const& Entry = Clips.back();
-        std::optional<Rect> WrapperClip =
-            Entry.Local ? std::optional<Rect>(*Entry.Local) : std::nullopt;
+        // 顶点/裁剪统一记录到 wrapper 局部空间: 顶点乘 onPaint 内相对变换
+        // (当前变换 ÷ wrapper 推入后的变换), 裁剪取当前生效根空间 AABB 再逆
+        // 回 wrapper 局部空间。干净帧重放即保留文字对齐/标签缩进等内部变换,
+        // 又不会把 wrapper 本身烘进缓存(否则控件移动/祖先变换会双算)。
+        Transform const SegmentLocalBase = SegmentWrapperKnown ? SegmentWrapperBase : SegmentBase;
+        Transform const RelTransform = AffineInverse(SegmentLocalBase).compose(currentTransform());
+        std::optional<Rect> WrapperClip;
+        if (Entry.Effective) {
+            WrapperClip = transformedBounds(AffineInverse(SegmentLocalBase), *Entry.Effective);
+        }
         if (!Segment.Batches.empty() && Segment.Batches.back().Texture == Texture &&
             Segment.Batches.back().Clip == WrapperClip &&
             Segment.Batches.back().IgnoreParentClip == Entry.IgnoreParent)
@@ -167,7 +211,7 @@ void PaintContext::appendMesh(std::span<UIVertex const> Vertices,
         for (UIVertex const& Src : Vertices)
         {
             UIVertex V = Src;
-            V.Position = Src.Position;   // 局部空间原样存储(自身 wrapper 留待重发射烘焙)
+            V.Position = RelTransform.transformPoint(Src.Position);   // 分段基点空间
             Segment.Vertices.push_back(V);
         }
         for (uint32_t Index : Indices)

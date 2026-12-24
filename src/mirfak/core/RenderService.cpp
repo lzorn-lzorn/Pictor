@@ -56,6 +56,7 @@
 
 #include <mirfak/core/FramePacket.hpp>
 #include <mirfak/core/RenderBackend.hpp>
+#include <mirfak/core/TextureRegistry.hpp>
 #include <mirfak/core/RenderThread.hpp>
 #include <mirfak/core/UploadManager.hpp>
 #include <mirfak/render/SceneRenderGraph.hpp>
@@ -415,9 +416,16 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
         View.BackbufferImage = Swapchain->getImage(Slot->ImageIndex);
         View.BackbufferView = Swapchain->getImageView(Slot->ImageIndex);
         View.ClearBackbuffer = true;
-        View.ClearColor = rhi::ClearColorValue{0.02f, 0.02f, 0.03f, 1.0f};
+        // 清屏色取场景天空回落色(时间系统驱动的昼夜天空; 缺省保持旧值)。
+        {
+            infra::LinearColor3D const SkyColor = Impl->Scene.sky().FallbackColor;
+            View.ClearColor = rhi::ClearColorValue{SkyColor.r(), SkyColor.g(), SkyColor.b(), 1.0f};
+        }
         View.FrameSlot = Slot->Index;
         View.FrameIndex = static_cast<uint32_t>(Packet.FrameNumber);
+        // 帧时钟通道(W6-1): 游戏线程随帧包传入(太阳/雨滴的时间源)。
+        View.TimeSeconds = Packet.TimeSeconds;
+        View.DeltaSeconds = Packet.DeltaSeconds;
         // W4 多视图参数化: 主帧以场景相机填充 FrameView(SceneCapture/3DView
         // 子图将传入自己的相机)。
         View.Camera = Impl->Scene.camera();
@@ -437,6 +445,8 @@ EFrameStatus RenderService::recordFrame(FramePacket Packet)
         // 更新/销毁与白图上传在此落地 —— 全部 GPU 对象创建收敛到渲染线程,
         // 上传录制进本帧命令流(渲染通道外), 无独立提交与 fence 等待。
         Impl->Backend->ui().drainTextureCommands(*CommandList);
+        // 场景纹理注册表(材质贴图等; 与 UI 纹理通道同契约)帧首消费。
+        Impl->Backend->textures().drain(*CommandList, Slot->Index);
 
         // RDG 瞬态堆槽位切换 + 跨帧别名屏障(P0-4): 必须在本帧任何瞬态资源
         // 使用(execute)之前。
@@ -611,7 +621,9 @@ void RenderService::stopRenderThread() noexcept
 
 bool RenderService::submitFrame(scene::SceneSubmission Submission,
                                 ui::UISubmission Ui,
-                                uint64_t FrameNumber)
+                                uint64_t FrameNumber,
+                                float TimeSeconds,
+                                float DeltaSeconds)
 {
     if (!Impl->Thread || !Impl->Thread->isRunning()) {
         return false;   // 渲染线程未运行(关闭中/未启动): 拒绝投递
@@ -622,6 +634,8 @@ bool RenderService::submitFrame(scene::SceneSubmission Submission,
     Packet.SettingsSnapshot = Impl->Settings;       // 设置快照(setSettings 后的新值随本包传递)
     Packet.FrameNumber = FrameNumber;
     Packet.HasUI = !Packet.Ui.DrawLists.empty();
+    Packet.TimeSeconds = TimeSeconds;               // 帧时钟通道(W6-1)
+    Packet.DeltaSeconds = DeltaSeconds;
     return Impl->Thread->submitFrame(std::move(Packet));
 }
 

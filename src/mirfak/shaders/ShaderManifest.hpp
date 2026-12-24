@@ -103,6 +103,8 @@ struct ShaderManifest
 // ---- 内建着色器名(注册表键) ----
 inline constexpr std::string_view SceneUnlitShader{"scene_unlit"};
 inline constexpr std::string_view SceneLineShader{"scene_line"};   // 调试线(push 模式)
+inline constexpr std::string_view SponzaShader{"sponza"};          // Sponza 材质(自 GLSL 翻译 + 光照)
+inline constexpr std::string_view RainShader{"rain"};              // 降雨粒子(实例化雨丝)
 inline constexpr std::string_view UIRectShader{"ui_rect"};
 inline constexpr std::string_view BlitShader{"blit"};
 inline constexpr std::string_view SceneDepthShader{"scene_depth"};

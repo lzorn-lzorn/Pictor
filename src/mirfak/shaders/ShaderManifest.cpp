@@ -62,6 +62,8 @@ ShaderManifest const* findBuiltinManifest(std::string_view Name)
     static Entry const Entries[] = {
         { SceneUnlitShader,     GeneratedSceneUnlitManifest() },
         { SceneLineShader,      GeneratedSceneLineManifest() },
+        { SponzaShader,         GeneratedSponzaManifest() },
+        { RainShader,           GeneratedRainManifest() },
         { UIRectShader,         GeneratedUIRectManifest() },
         { BlitShader,           GeneratedBlitManifest() },
         { SceneDepthShader,     GeneratedSceneDepthManifest() },
