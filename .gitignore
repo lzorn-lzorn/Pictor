@@ -5,7 +5,7 @@
 *.slo
 *.lo
 *.o
-*.obj
+# *.obj
 
 # Precompiled Headers
 *.gch
@@ -44,6 +44,14 @@ Build/
 build-*/
 Build*/
 cmake-build-*/
+
+/*.obj
+build/*.obj
+Build/*.obj
+build-*/*.obj
+Build*/*.obj
+cmake-build-*/*.obj
+
 .vscode/
 .idea/
 
@@ -81,5 +89,5 @@ intermediate/*
 
 # 双下划线开头的目录定义为本地临时文件, 不上传
 __*/
-*.ppm
-*.png
+/*.ppm
+/*.png
