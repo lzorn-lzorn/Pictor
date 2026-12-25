@@ -45,3 +45,6 @@
 
 #include <mirfak/offline/ImageSink.hpp>
 #include <mirfak/offline/OfflineSession.hpp>
+
+// Mirfak API 接口
+
