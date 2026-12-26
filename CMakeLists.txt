@@ -144,3 +144,18 @@ add_custom_target(PictorDeploy ALL
     COMMENT "Copying runtime modules next to the host"
     VERBATIM)
 endif()  # PICTOR_BUILD_HOST
+
+# ---------------------------------------------------------------------------
+# 打包安装(Packaging) —— 策略脚本整份可替换.
+#   install() 布局 / CPack / 图标 / 应用名注入全部收在 PICTOR_PACKAGE_SCRIPT;
+#   换打包方案 = 复制该脚本改写后替换本变量指向, 各模块与根文件零改动.
+#   输入变量(PICTOR_APP_NAME / PICTOR_APP_VERSION / PICTOR_APP_ICON 等)见脚本头.
+# ---------------------------------------------------------------------------
+option(PICTOR_ENABLE_PACKAGING
+       "启用打包安装(install 规则 + CPack + 图标/应用名注入)"
+       ON)
+set(PICTOR_PACKAGE_SCRIPT "cmake/DefaultPacketInstall.cmake" CACHE FILEPATH
+    "打包安装策略脚本(整体替换此脚本即可切换打包方案)")
+if(PICTOR_ENABLE_PACKAGING)
+    include("${PICTOR_PACKAGE_SCRIPT}")
+endif()

@@ -1,0 +1,31 @@
+//
+// PictorAppInfo.hpp — 应用元数据(由 cmake/DefaultPacketInstall.cmake 经
+// configure_file 生成, 勿手改本文件; 改输入变量后重新 configure).
+//
+// 打包/改名策略的统一注入点: 运行时可见的应用显示名 / 进程名 / 版本 /
+// 发行商 / 用户数据目录名全部来自这里, 与 install 布局、CPack 包名、
+// 图标资源共用同一组 PICTOR_APP_* 输入变量.
+//
+
+#pragma once
+
+#include <string_view>
+
+namespace pictor::app {
+
+/** @brief 应用显示名(窗口标题、UI 展示用, 可含空格). */
+inline constexpr std::string_view Name = "@PICTOR_APP_NAME@";
+
+/** @brief 可执行文件基名(不含平台后缀, 已做文件系统安全规范化). */
+inline constexpr std::string_view ExeName = "@PICTOR_APP_EXE_NAME@";
+
+/** @brief 语义版本(x.y.z). */
+inline constexpr std::string_view Version = "@PICTOR_APP_VERSION@";
+
+/** @brief 发行商/组织名(签名与用户目录元数据用). */
+inline constexpr std::string_view Vendor = "@PICTOR_APP_VENDOR@";
+
+/** @brief 用户数据目录名(日志/配置/缓存的用户目录基名). */
+inline constexpr std::string_view DataDirName = "@PICTOR_APP_DATA_DIR@";
+
+} // namespace pictor::app

@@ -52,11 +52,17 @@ class WatchdogClient;
 
 namespace infra {
 
+// 窗口默认标题等显示名由构建注入(PICTOR_APP_NAME, 见打包策略脚本);
+// 未注入时回退仓库默认名(如外部以 add_subdirectory 消费且未开启打包).
+#ifndef PICTOR_APP_NAME
+#    define PICTOR_APP_NAME "Pictor"
+#endif
+
 /**
  * @brief 底层底座启动配置(窗口 / 任务池 / 日志; 与引擎层选项无关).
  */
 struct DriverConfig {
-    std::string Title{"Pictor"};
+    std::string Title{PICTOR_APP_NAME};
     int32_t     WindowWidth{1280};
     int32_t     WindowHeight{720};
     size_t      WorkerCount{0};            // 0 = 硬件并发数

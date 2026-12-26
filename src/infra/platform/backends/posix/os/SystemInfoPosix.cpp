@@ -23,6 +23,12 @@
 namespace infra {
 namespace {
 
+// macOS 无 /proc/self/cmdline, 死亡重启命令行以"可执行文件目录 + 基名"合成;
+// 基名由构建注入(PICTOR_APP_EXE_NAME, 随 PICTOR_APP_NAME 改名), 未注入回退默认.
+#ifndef PICTOR_APP_EXE_NAME
+#    define PICTOR_APP_EXE_NAME "pictor"
+#endif
+
 std::string dirNameOf(std::string const& Path) {
     size_t const Pos = Path.find_last_of('/');
     if (Pos == std::string::npos) {
@@ -70,7 +76,7 @@ std::string getExecutableDirectory() {
 
 std::string getProcessCommandLine() {
 #    if defined(__APPLE__)
-    return getExecutableDirectory() + "/pictor";
+    return getExecutableDirectory() + "/" PICTOR_APP_EXE_NAME;
 #    else
     std::ifstream File("/proc/self/cmdline", std::ios::binary);
     if (!File) {

@@ -1,0 +1,46 @@
+# =============================================================================
+# default.toml — Pictor 应用配置模板(安装树中的只读基线)
+# =============================================================================
+# schema: "pictor.config/1"(当前为模板预留; 运行时配置加载器接入前不生效)
+#
+# 生命周期约定(打包策略的一部分):
+#   * 本文件随安装树发布, 视为【只读模板】, 升级安装时整体替换;
+#   * 首次运行由宿主把模板拷贝到用户配置目录
+#       Windows: %APPDATA%/<PICTOR_APP_DATA_DIR>/config.toml
+#       macOS:   ~/Library/Application Support/<PICTOR_APP_DATA_DIR>/config.toml
+#       Linux:   ~/.config/<PICTOR_APP_DATA_DIR>/config.toml
+#   * 之后始终读取用户目录副本; 模板只在用户目录无副本时兜底.
+# =============================================================================
+
+[app]
+# 显示名(窗口标题等); 默认由构建期注入的 AppInfo 提供, 可在此覆盖.
+name = "Pictor"
+# 组织名(用户目录/签名元数据用).
+vendor = ""
+
+[log]
+# 日志目录; 为空时回退到用户数据目录下的 logs/.
+dir = ""
+# 级别: trace / debug / info / warning / error
+level = "info"
+# 单文件日志; 为空时按时间戳生成 runtime_<ts>.log.
+file = ""
+
+[watchdog]
+enabled = true
+# 崩溃快照与 minidump 输出目录; 为空时与日志目录一致.
+crash_dir = ""
+
+[asset]
+# 资产根目录; 为空时回退到 <安装树>/assets(热更覆盖层优先).
+root = ""
+# 资产导入缓存目录; 为空时回退到用户数据目录下的 cache/assets.
+cache_dir = ""
+
+[render]
+# 渲染后端: vulkan(当前唯一)
+backend = "vulkan"
+
+[window]
+width = 1600
+height = 900

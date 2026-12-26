@@ -14,10 +14,15 @@
 #include <infra/launcher/host/HostRunner.hpp>
 
 #include <infra/launcher/host/ModuleLoader.hpp>
+#include <infra/platform/system/SystemInfo.hpp>
 
 #include <cstdio>
 #include <filesystem>
 #include <string_view>
+
+#if defined(_WIN32)
+#    include <windows.h>
+#endif
 
 // 根模块统一入口(仅声明; 实现位于 engine.dll 或 game.dll).
 extern "C" int PictorRootEntry(int argc, char** argv);
@@ -33,6 +38,32 @@ inline constexpr char const* DefaultRootModule = PICTOR_GAME_MODULE_NAME;
 #endif
 
 namespace infra {
+namespace {
+
+// 裸模块名解析为显式路径, 兼容两种运行布局:
+//   * 构建树(开发): 模块与宿主同处 bin/ —— 取 <exe>/<name>;
+//   * 安装树(发行): 模块在 <exe>/../lib/ —— 取 <exe>/../lib/<name>.
+// 显式路径(绝对或含目录分量)原样返回; 两者都不存在时退回裸名,
+// 交平台 loader 按旧行为兜底.
+[[nodiscard]] std::filesystem::path resolveRootModule(std::filesystem::path const& Requested) {
+    if (Requested.is_absolute() || Requested.has_parent_path()) {
+        return Requested;
+    }
+    std::error_code Ec;
+    std::filesystem::path const ExeDir = infra::getExecutableDirectory();
+
+    std::filesystem::path Candidate = ExeDir / Requested;
+    if (std::filesystem::exists(Candidate, Ec) && !Ec) {
+        return Candidate;
+    }
+    Candidate = ExeDir / ".." / "lib" / Requested;
+    if (std::filesystem::exists(Candidate, Ec) && !Ec) {
+        return Candidate;
+    }
+    return Requested;
+}
+
+} // namespace
 
 int RunPictorHost(int Argc, char** Argv) {
     std::filesystem::path RootModule = DefaultRootModule;
@@ -44,7 +75,20 @@ int RunPictorHost(int Argc, char** Argv) {
         }
     }
 
-    auto Loaded = ModuleHandle::load(RootModule);
+#if defined(_WIN32)
+    // 安装树布局: 引擎/游戏模块与第三方共享运行库(SDL3 等)同处 <exe>/../lib.
+    // 显式路径加载模块后, 模块导入的 DLL 仍按 Windows 搜索序(不含 lib/)解析,
+    // 因此先把 lib/ 加入进程 DLL 搜索路径; 构建树无该目录, 自动跳过.
+    {
+        std::filesystem::path const LibDir =
+            std::filesystem::path(infra::getExecutableDirectory()) / ".." / "lib";
+        if (std::filesystem::exists(LibDir)) {
+            ::SetDllDirectoryW(LibDir.wstring().c_str());
+        }
+    }
+#endif
+
+    auto Loaded = ModuleHandle::load(resolveRootModule(RootModule));
     if (!Loaded) {
         std::fprintf(stderr, "[pictor] %s\n", Loaded.error().Message.c_str());
         return 1;

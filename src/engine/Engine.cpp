@@ -12,9 +12,42 @@
 #include <engine/module/UIModule.hpp>
 
 #include <exception>
+#include <filesystem>
 #include <string>
 
+#if defined(_WIN32)
+#    include <windows.h>
+#else
+#    include <dlfcn.h>
+#endif
+
 namespace pictor {
+namespace {
+
+// 当前模块(Engine.dll / libEngine.dylib / libEngine.so)所在目录.
+// 游戏模块在构建树中与引擎同置 bin/, 在安装树中同置 lib/ —— 一律以引擎
+// 自身位置为基准解析同级 game 模块, 两种布局无需区分.
+[[nodiscard]] std::filesystem::path ownModuleDirectory() {
+#if defined(_WIN32)
+    HMODULE Handle = nullptr;
+    if (::GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&ownModuleDirectory), &Handle)) {
+        wchar_t Buffer[MAX_PATH]{};
+        if (::GetModuleFileNameW(Handle, Buffer, MAX_PATH) > 0) {
+            return std::filesystem::path(Buffer).parent_path();
+        }
+    }
+#else
+    Dl_info Info{};
+    if (::dladdr(reinterpret_cast<void*>(&ownModuleDirectory), &Info) && Info.dli_fname) {
+        return std::filesystem::path(Info.dli_fname).parent_path();
+    }
+#endif
+    return {};
+}
+
+} // namespace
 
 Engine& Engine::self() noexcept {
     static Engine GEngine;
@@ -37,8 +70,20 @@ std::expected<void, infra::TaskError> Engine::initialize(EngineConfig const& Con
     ModuleManagerPtr->registerModule(std::make_unique<RenderModule>(Driver));
     ModuleManagerPtr->registerModule(std::make_unique<UIModule>());
 
+    // 游戏模块路径解析: 裸名(缺省 "game.dll"/"libGame.so")优先按引擎同级目录
+    // 解析 —— 构建树(模块平铺 bin/)与安装树(模块同置 lib/)均命中; 同级
+    // 不存在则保持配置原值(显式路径/相对路径), 交平台 loader 兜底.
+    std::filesystem::path GameModulePath = Config.GameModule;
+    if (!GameModulePath.is_absolute() && !GameModulePath.has_parent_path()) {
+        std::error_code Ec;
+        std::filesystem::path const Sibling = ownModuleDirectory() / GameModulePath;
+        if (std::filesystem::exists(Sibling, Ec) && !Ec) {
+            GameModulePath = Sibling;
+        }
+    }
+
     // 游戏模块: 运行时从动态库加载(换游戏 = 换文件/改配置, 不重链引擎)
-    if (auto Result = ModuleManagerPtr->loadModuleFromLibrary(Config.GameModule, /*Optional=*/false); !Result) {
+    if (auto Result = ModuleManagerPtr->loadModuleFromLibrary(GameModulePath, /*Optional=*/false); !Result) {
         shutdown();   // 回滚(幂等)
         return Result;
     }

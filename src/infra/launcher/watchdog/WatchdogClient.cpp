@@ -22,6 +22,13 @@
 namespace pictor::watchdog {
 namespace {
 
+// 看门狗可执行文件基名由构建注入(PICTOR_WATCHDOG_EXE_NAME, 随 PICTOR_APP_NAME
+// 改名; 见打包策略脚本), 保证主程序与看门狗两边用同一份名字互找.
+// 未注入时回退仓库默认名.
+#ifndef PICTOR_WATCHDOG_EXE_NAME
+#    define PICTOR_WATCHDOG_EXE_NAME "PictorWatchdog"
+#endif
+
 /// 游戏侧刷新节奏: 每累计该行数、或距上次刷新超过该时长即 flush(锁外执行).
 /// 共享日志的价值在崩溃留存 —— 强杀/崩溃时最多丢最后 ~50ms 的行; 已写进
 /// OS 缓存的行进程崩溃不丢, 仅整机掉电会丢.
@@ -61,7 +68,7 @@ void WatchdogClient::resolveDefaultPaths(WatchdogClientConfig& InConfig) {
         InConfig.LogFilePath = joinPath(ExeDir, "pictor_watchdog.log");
     }
     if (InConfig.WatchdogExePath.empty()) {
-        InConfig.WatchdogExePath = joinPath(ExeDir, infra::appendExecutableSuffix("PictorWatchdog"));
+        InConfig.WatchdogExePath = joinPath(ExeDir, infra::appendExecutableSuffix(PICTOR_WATCHDOG_EXE_NAME));
     }
     if (InConfig.ConfigFilePath.empty()) {
         std::string const Candidate = joinPath(ExeDir, "pictor_watchdog.ini");

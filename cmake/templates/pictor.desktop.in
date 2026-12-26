@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=@PICTOR_APP_NAME@
+Comment=@PICTOR_APP_NAME@
+Exec=@PICTOR_DESKTOP_EXEC@
+Icon=@PICTOR_APP_EXE_NAME@
+Terminal=false
+Categories=Game;
+StartupNotify=true

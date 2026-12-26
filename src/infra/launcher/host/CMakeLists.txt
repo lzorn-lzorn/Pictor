@@ -26,7 +26,9 @@ add_library(InfraLauncher STATIC
 )
 
 target_include_directories(InfraLauncher PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
-target_link_libraries(InfraLauncher PUBLIC InfraModuleLoader)
+# PlatformOs: getExecutableDirectory 等系统信息原语(模块路径解析用; 叶子目标,
+# 不引入窗口/字体依赖, watchdog 与宿主共用同一实现).
+target_link_libraries(InfraLauncher PUBLIC InfraModuleLoader PlatformOs)
 target_compile_definitions(InfraLauncher PRIVATE
     PICTOR_WITH_ENGINE=$<BOOL:${PICTOR_WITH_ENGINE}>
     # 根/游戏模块的真实文件名由 CMake 注入(Windows: engine.dll/game.dll,
