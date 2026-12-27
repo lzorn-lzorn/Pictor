@@ -78,6 +78,8 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+cache/
+!cache/.gitkeeper
 
 .DS_Store
 
