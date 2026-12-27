@@ -37,11 +37,11 @@ public:
 
     [[nodiscard]] uint32_t version() const noexcept override { return 2; }
 
-    [[nodiscard]] bool handles(infra::url::Url const& Source,
+    [[nodiscard]] bool handles(infra::Url const& Source,
                                std::span<std::byte const> HeadBytes) const noexcept override;
 
     std::expected<Asset, ImportError>
-    translate(infra::url::Url Source, std::span<std::byte const> Bytes,
+    translate(infra::Url Source, std::span<std::byte const> Bytes,
               TranslateContext const& Context) override;
 };
 

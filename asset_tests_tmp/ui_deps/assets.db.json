@@ -1,0 +1,17 @@
+{
+	"schema": "pictor.assetdb/1",
+	"records": [
+		{
+			"id": "03F994D4-5DF7-456F-E950-00007BAB",
+			"source": "file://panel.uid",
+			"source_hash": 4723396161259134289,
+			"cache_key": 355526871365737702,
+			"type": "ui",
+			"translator": "ui.caellum",
+			"translator_version": 1,
+			"settings_hash": 6723163198509137345,
+			"dependencies": [],
+			"imported_unix": 1798378770
+		}
+	]
+}

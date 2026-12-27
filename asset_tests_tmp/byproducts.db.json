@@ -1,0 +1,45 @@
+{
+	"schema": "pictor.assetdb/1",
+	"records": [
+		{
+			"id": "973E3B50-8B93-4A53-4463-00000EAD",
+			"source": "file://content/main.rawtest",
+			"source_hash": 2258945139493307336,
+			"cache_key": 17480548435692512819,
+			"type": "unknown",
+			"translator": "raw.test",
+			"translator_version": 1,
+			"settings_hash": 6723163198509137345,
+			"dependencies": [],
+			"imported_unix": 1798378770
+		},
+		{
+			"id": "E600139E-0B62-4477-2A1B-0000EEB6",
+			"source": "file://content/main.rawtest",
+			"source_hash": 2258945139493307336,
+			"cache_key": 5952833087678228898,
+			"type": "unknown",
+			"translator": "raw.test",
+			"translator_version": 1,
+			"settings_hash": 6723163198509137345,
+			"dependencies": [
+				"file://content/main.rawtest"
+			],
+			"imported_unix": 1798378770
+		},
+		{
+			"id": "D816A4AF-B937-4BB9-23EA-000051AF",
+			"source": "file://content/main.rawtest",
+			"source_hash": 2258945139493307336,
+			"cache_key": 12871861813373496593,
+			"type": "unknown",
+			"translator": "raw.test",
+			"translator_version": 1,
+			"settings_hash": 6723163198509137345,
+			"dependencies": [
+				"file://content/main.rawtest"
+			],
+			"imported_unix": 1798378770
+		}
+	]
+}

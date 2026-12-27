@@ -60,7 +60,7 @@ public:
 
     [[nodiscard]] uint32_t version() const noexcept override { return 1; }
 
-    [[nodiscard]] bool handles(infra::url::Url const& Source,
+    [[nodiscard]] bool handles(infra::Url const& Source,
                                std::span<std::byte const> HeadBytes) const noexcept override
     {
         (void)HeadBytes;   // stb 自识别格式, 此处按扩展名认领
@@ -100,7 +100,7 @@ public:
     }
 
     std::expected<infra::asset::Asset, infra::asset::ImportError>
-    translate(infra::url::Url Source, std::span<std::byte const> Bytes,
+    translate(infra::Url Source, std::span<std::byte const> Bytes,
               infra::asset::TranslateContext const& Context) override
     {
         if (Bytes.size() > Context.Limits.MaxSourceBytes) {
@@ -164,7 +164,7 @@ public:
 
     [[nodiscard]] uint32_t version() const noexcept override { return 1; }
 
-    [[nodiscard]] bool handles(infra::url::Url const& Source,
+    [[nodiscard]] bool handles(infra::Url const& Source,
                                std::span<std::byte const> HeadBytes) const noexcept override
     {
         // 魔数优先(KTX2 常见扩展名 .ktx2/.ktx; DDS 'DDS ')
@@ -216,7 +216,7 @@ public:
     }
 
     std::expected<infra::asset::Asset, infra::asset::ImportError>
-    translate(infra::url::Url Source, std::span<std::byte const> Bytes,
+    translate(infra::Url Source, std::span<std::byte const> Bytes,
               infra::asset::TranslateContext const& Context) override
     {
         if (Bytes.size() > Context.Limits.MaxSourceBytes) {

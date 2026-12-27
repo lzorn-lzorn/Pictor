@@ -14,6 +14,7 @@
 // 注入桥表 —— 模板只在定义 TU 内实例化, 序列化本体是读元数据的普通代码。
 
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -87,6 +88,7 @@ struct FieldBridge {
     std::string Name;
     void (*ToAdt)(const void *Self, SerdeADT &Out) = nullptr;
     void (*FromAdt)(void *Self, const SerdeADT &In, std::string &Err) = nullptr;
+    bool IsBinaryBlock = false;   // serde::binary_block: 整段字节进出, 不逐元素装箱
 };
 
 /**
@@ -151,11 +153,67 @@ template <typename Ty, typename Entry>
 }
 
 // REFL_TYPE 的 spec 元组是"选项 + 条目"混排; 桥只收集纯条目中的字段。
+
+/**
+ * @brief 二进制块字段桥: std::vector<平凡可拷贝元素> ↔ SerdeBinary 节点。
+ * @note 元素按"原始字节"整体进出(内存布局 = 文件布局, 与 GPU 上传布局
+ *       一致); 反序列化校验字节数是元素大小的整数倍, 布局变更须升
+ *       serde::schema_version。元素类型平凡性在编译期 static_assert 锁死。
+ */
+template <typename Ty, typename Entry>
+[[nodiscard]] FieldBridge makeBinaryBlockFieldBridge(const Entry &EntryValue) {
+    using Field = std::decay_t<decltype(std::declval<Ty &>() .* Entry::Fn)>;
+    if constexpr (IsStdVector<Field>::Value) {
+        using Element = typename Field::value_type;
+        static_assert(std::is_trivially_copyable_v<Element>,
+                      "serde::binary_block element must be trivially copyable");
+        FieldBridge Bridge;
+        Bridge.Name = std::string{EntryValue.Name};
+        Bridge.IsBinaryBlock = true;
+        Bridge.ToAdt = +[](const void *Self, SerdeADT &Out) {
+            Field const &Vec = static_cast<const Ty *>(Self)->*Entry::Fn;
+            SerdeBinary Bytes(Vec.size() * sizeof(Element));
+            if (!Vec.empty()) {
+                std::memcpy(Bytes.data(), Vec.data(), Vec.size() * sizeof(Element));
+            }
+            Out = SerdeADT{std::move(Bytes)};
+        };
+        Bridge.FromAdt = +[](void *Self, const SerdeADT &In, std::string &Err) {
+            // 字段名由 readReflectedFields 统一前缀(无捕获 lambda 不引用运行时名字)
+            if (!In.isBinary()) {
+                Err = "expects binary block";
+                return;
+            }
+            SerdeBinary const &Bytes = In.asBinary();
+            if (Bytes.size() % sizeof(Element) != 0) {
+                Err = "binary size " + std::to_string(Bytes.size())
+                      + " is not a multiple of element size " + std::to_string(sizeof(Element));
+                return;
+            }
+            Field &Vec = static_cast<Ty *>(Self)->*Entry::Fn;
+            Vec.resize(Bytes.size() / sizeof(Element));
+            if (!Bytes.empty()) {
+                std::memcpy(Vec.data(), Bytes.data(), Bytes.size());
+            }
+        };
+        return Bridge;
+    } else {
+        // 属性为运行期信息, 编译期只能按字段类型守卫: 误标在非 vector
+        // 字段上时回退普通桥(正确性不受影响, 仅失去整块优化)
+        return makeFieldBridge<Ty>(EntryValue);
+    }
+}
+
 template <typename Ty, typename Entry>
 void collectSpecFieldBridge(std::vector<FieldBridge> &Out, const Entry &EntryValue) {
     if constexpr (!Entry::IsOption) {
         if constexpr (Entry::IsField) {
-            Out.push_back(makeFieldBridge<Ty>(EntryValue));
+            // serde::binary_block 字段走整块路径; 其余走逐值反射路径
+            if (EntryValue.Attributes.has("serde::binary_block")) {
+                Out.push_back(makeBinaryBlockFieldBridge<Ty>(EntryValue));
+            } else {
+                Out.push_back(makeFieldBridge<Ty>(EntryValue));
+            }
         }
     }
 }
@@ -215,6 +273,11 @@ inline void readReflectedFields(const TypeMeta *Meta, void *Obj, const SerdeADT 
             if (const SerdeADT *Item = Value.find(Field.Name)) {
                 if (Field.FromAdt) {
                     Field.FromAdt(Obj, *Item, Err);
+                    // 错误统一补字段上下文(桥 thunk 为无捕获函数指针,
+                    // 不携带运行时字段名)
+                    if (!Err.empty() && !Err.starts_with("field '")) {
+                        Err = "field '" + Field.Name + "': " + Err;
+                    }
                 } else if (!Item->isNull()) {
                     Err = "field '" + Field.Name + "' is not writable";
                 }
@@ -262,7 +325,16 @@ SerdeADT toAdtImpl(const Ty &Obj) {
         if (bridgeOf(Meta)) {
             SerdeObject Members;
             writeReflectedFields(Meta, static_cast<const void *>(&Obj), Members);
-            return SerdeADT{std::move(Members)};
+            SerdeADT Out{std::move(Members)};
+            // 注册类型对象携带类型身份与 schema 版本(二进制后端编码进对象头,
+            // 文本后端忽略; 反序列化侧做类型混淆与新版本拒绝校验)
+            Out.metadata().TypeHash = Meta->Id.Hash;
+            if (auto const Version = Meta->Attributes.get<int64_t>("serde::schema_version")) {
+                if (*Version >= 0) {
+                    Out.metadata().SchemaVersion = static_cast<uint32_t>(*Version);
+                }
+            }
+            return Out;
         }
     }
     // 未注册类型: 模板类别回退
@@ -344,6 +416,33 @@ std::expected<Ty, std::string> fromAdtImpl(const SerdeADT &Value) {
             if (!Value.isObject()) {
                 return std::unexpected("expected object for reflected type");
             }
+            // 类型/schema 校验(二进制后端写入对象元数据; 文本后端不携带则跳过):
+            //   * TypeHash 不匹配 = 负载类型混淆, 显式拒绝;
+            //   * SchemaVersion 新于读者 = 显式拒绝(旧于读者: 未知字段跳过,
+            //     缺失字段走缺省值, 前向兼容)
+            if (Value.hasMetadata()) {
+                SerdeMetadata const &MetaData = Value.metadata();
+                if (MetaData.TypeHash && *MetaData.TypeHash != Meta->Id.Hash) {
+                    return std::unexpected("serde: payload type hash mismatch for '"
+                                           + Meta->Id.QualifiedName + "'");
+                }
+                if (MetaData.SchemaVersion) {
+                    uint32_t CurrentVersion = 0;
+                    if (auto const Version =
+                            Meta->Attributes.get<int64_t>("serde::schema_version")) {
+                        if (*Version >= 0) {
+                            CurrentVersion = static_cast<uint32_t>(*Version);
+                        }
+                    }
+                    if (*MetaData.SchemaVersion > CurrentVersion) {
+                        return std::unexpected(
+                            "serde: payload schema version "
+                            + std::to_string(*MetaData.SchemaVersion)
+                            + " is newer than reader (" + std::to_string(CurrentVersion)
+                            + ") for '" + Meta->Id.QualifiedName + "'");
+                    }
+                }
+            }
             Ty Obj{};
             std::string Err;
             readReflectedFields(Meta, static_cast<void *>(&Obj), Value, Err);
@@ -406,10 +505,34 @@ std::expected<Ty, std::string> fromAdtImpl(const SerdeADT &Value) {
             return Value.asBool();
         } else if constexpr (std::is_integral_v<Ty>) {
             if (Value.isInt()) {
-                return static_cast<Ty>(Value.asInt());
+                int64_t const Raw = Value.asInt();
+                if constexpr (std::is_unsigned_v<Ty>) {
+                    if (Raw < 0) {
+                        return std::unexpected("fromAdt: negative integer for unsigned target");
+                    }
+                    if (static_cast<uint64_t>(Raw) > std::numeric_limits<Ty>::max()) {
+                        return std::unexpected("fromAdt: integer out of range");
+                    }
+                } else {
+                    if (Raw < static_cast<int64_t>(std::numeric_limits<Ty>::min())
+                        || Raw > static_cast<int64_t>(std::numeric_limits<Ty>::max())) {
+                        return std::unexpected("fromAdt: integer out of range");
+                    }
+                }
+                return static_cast<Ty>(Raw);
             }
             if (Value.isUint()) {
-                return static_cast<Ty>(Value.asUint());
+                uint64_t const Raw = Value.asUint();
+                if constexpr (std::is_unsigned_v<Ty>) {
+                    if (Raw > std::numeric_limits<Ty>::max()) {
+                        return std::unexpected("fromAdt: integer out of range");
+                    }
+                } else {
+                    if (Raw > static_cast<uint64_t>(std::numeric_limits<Ty>::max())) {
+                        return std::unexpected("fromAdt: integer out of range");
+                    }
+                }
+                return static_cast<Ty>(Raw);
             }
             if (Value.isDouble()) {
                 return integralFromDouble<Ty>(Value.asDouble());

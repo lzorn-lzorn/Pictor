@@ -32,7 +32,7 @@ struct TranslatorFixture {
     std::expected<Asset, ImportError> translate(std::string_view Text, char const* Name = "test.obj")
     {
         Diagnostics.clear();
-        infra::url::Url const Source = infra::url::Url::parse(Name);
+        infra::Url const Source = infra::Url::parse(Name);
         std::span<std::byte const> const Bytes(
             reinterpret_cast<std::byte const*>(Text.data()), Text.size());
         ITranslator* const Translator = Registry.findFor(Source, Bytes.first(0));
@@ -237,15 +237,15 @@ TEST_CASE(ObjDeterministicOutput)
     auto const B = Second.translate(TriangleWithAttributes);
     REQUIRE(A.has_value());
     REQUIRE(B.has_value());
-    CHECK_EQ(A->payloadHash(), B->payloadHash());
+    CHECK(A->contentId() == B->contentId());
 }
 
 TEST_CASE(ObjExtensionCaseInsensitive)
 {
-    infra::url::Url const Upper = infra::url::Url::parse("MODEL.OBJ");
+    infra::Url const Upper = infra::Url::parse("MODEL.OBJ");
     TranslatorRegistry Registry;
     Registry.add(std::make_unique<ObjTranslator>());
     std::byte Dummy{};
     CHECK(Registry.findFor(Upper, std::span<std::byte const>(&Dummy, 1)) != nullptr);
-    CHECK(Registry.findFor(infra::url::Url::parse("model.fbx"), std::span<std::byte const>(&Dummy, 1)) == nullptr);
+    CHECK(Registry.findFor(infra::Url::parse("model.fbx"), std::span<std::byte const>(&Dummy, 1)) == nullptr);
 }

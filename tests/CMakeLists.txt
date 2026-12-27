@@ -1,10 +1,19 @@
 # tests — 测试根(开关: -DPICTOR_BUILD_TESTS=ON, 目标 AssetTests; EXCLUDE_FROM_ALL,
 # 不进入默认构建).
 add_subdirectory(asset)
+add_subdirectory(xml)
+add_subdirectory(datatable)
 add_subdirectory(caelum)
+add_subdirectory(cook)
 add_subdirectory(functions)
+add_subdirectory(skeleton)
+add_subdirectory(fontcook)
 add_subdirectory(infra)
+add_subdirectory(pkg)
+add_subdirectory(basis)
 add_subdirectory(reflect)
+add_subdirectory(audiocook)
+add_subdirectory(serde)
 add_subdirectory(units)
 add_subdirectory(watchdog)
 

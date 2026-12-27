@@ -9,10 +9,12 @@
 #ifndef INFRA_SERDE_SERVER_HPP
 #define INFRA_SERDE_SERVER_HPP
 
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <fstream>
 #include <ranges>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -71,8 +73,8 @@ public:
     //         均不破坏旧文件。Append 同样经临时文件(旧内容先复制进临时文件
     //         再追加), 替换一步完成。
     // @notice Append 读回语义按后端区分: INI 的多文档拼接按"节合并"可读回;
-    //         JSON / TOML 是单文档读取接口, 不承诺读回多文档拼接(多份完整
-    //         文档首尾相连对单文档解析器不合法)。
+    //         JSON / TOML / Binary 是单值读取接口, 不承诺读回多值拼接
+    //         (多份完整值首尾相连对单值解析器不合法)。
     std::expected<void, std::string> save(const SerdeADT &InAdt, ESerdeMode InMode) {
         SerdeEngine *Engine = getEngineFor(Backend);
         if (!Engine)
@@ -88,17 +90,27 @@ public:
                                        Parent.string() + ": " + Ec.message());
         }
 
-        // ① 引擎侧先序列化: 失败时目标文件保持原样(旧内容不丢)
-        std::string Text;
-        PICTOR_TRY {
-            Text = Engine->serialize(InAdt);
-        }
-        PICTOR_CATCH (E) {
-            return std::unexpected(E.what());
+        // ① 引擎侧先序列化为字节: 失败时目标文件保持原样(旧内容不丢)。
+        //    二进制后端走字节接口; 文本后端经文本往返后取字节。
+        std::vector<std::byte> Blob;
+        if (Backend == ESerdeBackend::Binary) {
+            std::expected<std::vector<std::byte>, std::string> Bytes =
+                Engine->serializeBytes(InAdt);
+            if (!Bytes)
+                return std::unexpected(std::move(Bytes.error()));
+            Blob = std::move(*Bytes);
+        } else {
+            PICTOR_TRY {
+                std::string const Text = Engine->serialize(InAdt);
+                Blob.assign(reinterpret_cast<std::byte const *>(Text.data()),
+                            reinterpret_cast<std::byte const *>(Text.data()) + Text.size());
+            }
+            PICTOR_CATCH (E) {
+                return std::unexpected(E.what());
+            }
         }
 
-        // ② Append: 把旧内容读进内存(文件不存在视为空; 读失败报错, 不动目标)
-        std::string Content;
+        // ② Append: 把旧内容读进内存并前置(文件不存在视为空; 读失败报错, 不动目标)
         if (InMode == ESerdeMode::Append) {
             std::ifstream Old(Path, std::ios::binary);
             if (Old) {
@@ -106,7 +118,14 @@ public:
                 Oss << Old.rdbuf();
                 if (Old.bad())
                     return std::unexpected("SerdeUnit::save: cannot read existing " + Path.string());
-                Content = Oss.str();
+                std::string const Content = Oss.str();
+                std::vector<std::byte> Merged;
+                Merged.reserve(Content.size() + Blob.size());
+                Merged.insert(Merged.end(),
+                              reinterpret_cast<std::byte const *>(Content.data()),
+                              reinterpret_cast<std::byte const *>(Content.data()) + Content.size());
+                Merged.insert(Merged.end(), Blob.begin(), Blob.end());
+                Blob = std::move(Merged);
             }
         }
 
@@ -118,7 +137,10 @@ public:
             std::filesystem::remove(Tmp, Ec);
             return std::unexpected("SerdeUnit::save: cannot open temporary file " + Tmp.string());
         }
-        Ofs << Content << Text;
+        if (!Blob.empty()) {
+            Ofs.write(reinterpret_cast<char const *>(Blob.data()),
+                      static_cast<std::streamsize>(Blob.size()));
+        }
         Ofs.flush();
         if (!Ofs) {
             Ofs.close();
@@ -149,20 +171,25 @@ public:
         return {};
     }
 
-    // 从文件读取并经对应后端引擎解析为 SerdeADT
+    // 从文件读取并经对应后端引擎解析为 SerdeADT(二进制后端走字节接口)
     std::expected<SerdeADT, std::string> load() {
         SerdeEngine *Engine = getEngineFor(Backend);
         if (!Engine)
             return std::unexpected("SerdeUnit::load: no Engine for backend");
 
-        std::ifstream Ifs(Path, std::ios::binary); // 二进制模式读，原样交给引擎预处理
+        std::ifstream Ifs(Path, std::ios::binary); // 二进制模式读, 原样交给引擎预处理
         if (!Ifs)
             return std::unexpected("SerdeUnit::load: cannot open " + Path.string());
         std::ostringstream Oss;
         Oss << Ifs.rdbuf();
+        std::string const Content = Oss.str();
 
+        if (Backend == ESerdeBackend::Binary) {
+            return Engine->parseBytes(std::span<std::byte const>{
+                reinterpret_cast<std::byte const *>(Content.data()), Content.size()});
+        }
         PICTOR_TRY {
-            return Engine->parse(Oss.str());
+            return Engine->parse(Content);
         }
         PICTOR_CATCH (E) {
             return std::unexpected(E.what());

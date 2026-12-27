@@ -27,7 +27,6 @@
 //   registerCodec 须在解码发生前完成(模块初始化期, 单线程);
 //   之后注册表只读, find 任意线程可并发调用。
 
-#include <infra/asset/Asset.hpp>
 #include <infra/asset/AssetType.hpp>
 #include <infra/containers/Any.hpp>
 
@@ -39,6 +38,9 @@
 #include <vector>
 
 namespace infra::asset {
+
+class Asset;   // 前向声明: decode 只按引用使用信封, 不依赖完整定义
+               // (Asset.hpp 反向包含本头以获得 fromNative/mutate 模板体)
 
 class PICTOR_CORE_API IAssetCodec {
 public:

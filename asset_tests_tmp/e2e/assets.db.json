@@ -1,0 +1,17 @@
+{
+	"schema": "pictor.assetdb/1",
+	"records": [
+		{
+			"id": "A7ECEE05-DD79-46FC-3BE4-000074AE",
+			"source": "file://cube.obj",
+			"source_hash": 3276799943719897825,
+			"cache_key": 12805312339601356434,
+			"type": "mesh",
+			"translator": "obj.builtin",
+			"translator_version": 2,
+			"settings_hash": 6723163198509137345,
+			"dependencies": [],
+			"imported_unix": 1798378770
+		}
+	]
+}

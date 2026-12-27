@@ -21,10 +21,11 @@ namespace {
 // 匿名命名空间静态函数: 仅用于实例化, 从不被调用。
 // [[maybe_unused]] 消除 MSVC C4505(未引用的本地函数)。
 [[maybe_unused]] void compileSmoke() {
-    // 后端工厂: 静态构造三个引擎实例, 强制发射其 parse/serialize 等全部虚函数
+    // 后端工厂: 静态构造四个引擎实例, 强制发射其 parse/serialize 等全部虚函数
     [[maybe_unused]] SerdeEngine *JsonEngine = getEngineFor(ESerdeBackend::Json);
     [[maybe_unused]] SerdeEngine *TomlEngine = getEngineFor(ESerdeBackend::Toml);
     [[maybe_unused]] SerdeEngine *IniEngine  = getEngineFor(ESerdeBackend::Ini);
+    [[maybe_unused]] SerdeEngine *BinaryEngine = getEngineFor(ESerdeBackend::Binary);
 
     // 一次最小往返: 覆盖 uint64 全宽、字符串列表(INI 引号约定)、对象/数组路径
     if (JsonEngine != nullptr && TomlEngine != nullptr && IniEngine != nullptr) {
@@ -40,6 +41,26 @@ namespace {
         [[maybe_unused]] SerdeADT    TomlBack = TomlEngine->parse(TomlText);
         [[maybe_unused]] std::string IniText  = IniEngine->serialize(Adt);
         [[maybe_unused]] SerdeADT    IniBack  = IniEngine->parse(IniText);
+    }
+
+    // 二进制后端: 覆盖字节级往返(含 binary/datetime/tagged 与元数据节点)
+    if (BinaryEngine != nullptr) {
+        SerdeObject Obj;
+        Obj.emplace_back("I", SerdeADT{std::int64_t{-7}});
+        Obj.emplace_back("U", SerdeADT{std::uint64_t{0xFFFF'FFFF'FFFF'FFFFull}});
+        Obj.emplace_back("F", SerdeADT{1.25});
+        Obj.emplace_back("S", SerdeADT{std::string{"pictor"}});
+        Obj.emplace_back("B", SerdeADT{SerdeBinary{
+            std::byte{0x01}, std::byte{0x02}, std::byte{0xFF}}});
+        SerdeADT Adt{Obj};
+        Adt.metadata().TypeHash = 0x1234'5678'9ABC'DEF0ull;
+        Adt.metadata().SchemaVersion = 1;
+        [[maybe_unused]] std::expected<std::vector<std::byte>, std::string> Blob =
+            BinaryEngine->serializeBytes(Adt);
+        [[maybe_unused]] std::expected<SerdeADT, std::string> Back =
+            Blob ? BinaryEngine->parseBytes(*Blob)
+                 : std::expected<SerdeADT, std::string>{
+                       std::unexpected(Blob.error())};
     }
 
     // 反射标量转换: 覆盖浮点 -> 整型(有限性/范围检查)与无符号整型路径

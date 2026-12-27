@@ -55,7 +55,7 @@ public:
     /** @brief 保存到 PathValue(原子写); 空路径 = 内存态不落盘。 */
     std::expected<void, ImportError> save() const;
 
-    /** @brief 插入/覆盖记录(按 Id 去重)。 */
+    /** @brief 插入/覆盖记录(同 Id 或同 (来源, 缓存键) 命中即覆盖)。 */
     void put(AssetRecord Record);
 
     [[nodiscard]] AssetRecord const* findById(GId const& Id) const noexcept;

@@ -57,3 +57,15 @@
 [submodule "src/infra/network/vendor/lz4"]
     path = src/infra/network/vendor/lz4
     url = https://github.com/lz4/lz4.git
+[submodule "external/OpenXLSX"]
+    path = external/OpenXLSX
+    url = https://github.com/troldal/OpenXLSX.git
+[submodule "external/csv-parser"]
+    path = external/csv-parser
+    url = https://github.com/vincentlaucsb/csv-parser.git
+[submodule "external/pugixml"]
+    path = external/pugixml
+    url = https://github.com/zeux/pugixml.git
+[submodule "external/wasm-micro-runtime"]
+    path = external/wasm-micro-runtime
+    url = https://github.com/wasm-micro-runtime/wasm-micro-runtime.git

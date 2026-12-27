@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-namespace infra::url {
+namespace infra {
 
 namespace {
 
@@ -112,14 +112,14 @@ namespace {
 
 // ============================ 私有静态成员 ===============================
 
-void infra::url::Url::finish(Url& Target) noexcept
+void Url::finish(Url& Target) noexcept
 {
     Target.HashValue = infra::hash::fnv1a64(
         reinterpret_cast<uint8_t const*>(Target.Canonical.data()),
         Target.Canonical.size());
 }
 
-void infra::url::Url::buildHttpCanonical(Url& Target) noexcept
+void Url::buildHttpCanonical(Url& Target) noexcept
 {
     uint16_t const DefaultPort = (Target.SchemeValue == EUrlScheme::Http) ? 80 : 443;
     std::string Out = Target.SchemeText;
@@ -143,7 +143,7 @@ void infra::url::Url::buildHttpCanonical(Url& Target) noexcept
 
 // ============================ 构造 ==========================================
 
-Url infra::url::Url::parse(std::string_view Text) noexcept
+Url Url::parse(std::string_view Text) noexcept
 {
     if (Text.empty()) {
         return Url{};   // 空文本: 无效 Url
@@ -244,7 +244,7 @@ Url infra::url::Url::parse(std::string_view Text) noexcept
     return Result;
 }
 
-Url infra::url::Url::fromFile(std::string_view Path) noexcept
+Url Url::fromFile(std::string_view Path) noexcept
 {
     Url Result;
     Result.SchemeValue = EUrlScheme::File;
@@ -255,7 +255,7 @@ Url infra::url::Url::fromFile(std::string_view Path) noexcept
     return Result;
 }
 
-Url infra::url::Url::fromHttp(std::string_view Host, uint16_t Port,
+Url Url::fromHttp(std::string_view Host, uint16_t Port,
                   std::string_view Path, bool Secure) noexcept
 {
     Url Result;
@@ -272,7 +272,7 @@ Url infra::url::Url::fromHttp(std::string_view Host, uint16_t Port,
     return Result;
 }
 
-Url infra::url::Url::fromEmbedded(std::string_view Name) noexcept
+Url Url::fromEmbedded(std::string_view Name) noexcept
 {
     Url Result;
     Result.SchemeValue = EUrlScheme::Embedded;
@@ -283,4 +283,4 @@ Url infra::url::Url::fromEmbedded(std::string_view Name) noexcept
     return Result;
 }
 
-} // namespace infra::url
+} // namespace infra

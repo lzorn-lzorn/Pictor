@@ -34,6 +34,9 @@ struct PipelineContext {
     ImportSettings const& Settings;
     ResourceLimits const& Limits;
     std::vector<std::string>& Diagnostics;
+    /** @brief 附加产物槽: 步骤可发射额外资产(图集描述/LOD 链/动画剪辑…),
+     *        ImportService 一并打包/缓存/入库(空指针 = 无发射器)。 */
+    std::vector<Asset>* Products{nullptr};
 };
 
 class PICTOR_CORE_API IPipelineStep {

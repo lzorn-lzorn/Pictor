@@ -48,14 +48,18 @@ struct PICTOR_CORE_API CacheKey {
     /** @brief 16 位小写 hex(文件名与诊断用)。 */
     [[nodiscard]] std::string hex() const;
 
+    /**
+     * @brief 计算产物缓存键。
+     * @param ProductIndex 同源多产物序号(0 = 主产物; 附带产物 ≥ 1)
+     */
     static CacheKey compute(uint64_t SourceHash, std::string_view TranslatorId,
                             uint32_t TranslatorVersion, uint64_t SettingsHash,
-                            uint64_t PipelineHash);
+                            uint64_t PipelineHash, uint32_t ProductIndex = 0);
 };
 
 /** @brief 一次导入的意图(调用方拥有; 服务不保留引用)。 */
 struct ImportRequest {
-    infra::url::Url Source;
+    infra::Url Source;
     ImportSettings Settings{};
     bool UseCache{true};
     bool SaveDatabase{true};
@@ -65,6 +69,10 @@ struct ImportRequest {
 /** @brief 导入结果: 成功 = Error.isOk() 且 AssetValue 有效。 */
 struct ImportResult {
     Asset AssetValue;
+    /** @brief 管线步骤发射的附加产物(与主产物同源, 各自独立缓存/入库)。
+     *  @note 缓存命中路径只恢复主产物(v1): 附带产物在命中时丢弃并记诊断,
+     *        增量重导时随管线重新生成。 */
+    std::vector<Asset> ByProducts;
     EImportStage CompletedStage{EImportStage::None};
     uint64_t CacheKeyValue{0};
     bool CacheHit{false};

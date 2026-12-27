@@ -75,6 +75,21 @@ template <typename... Items>
     return Attribute{"doc", std::string{Doc}};
 }
 
+// ---- serde 消费者专属属性("serde::" 前缀扩展键) ----
+// 属性由反射注册条目携带, 序列化层(SerdeReflect/SerdeBinaryEngine)读取:
+//   * serde::schema_version — 类型级 schema 版本(int64, >= 0); 参与二进制
+//     对象头与反序列化的"新于读者则拒绝"校验;
+//   * serde::binary_block — 字段级标记: std::vector<T>(T 平凡可拷贝)按
+//     "长度前缀 + 原始字节"整体序列化, 不逐元素装箱(顶点/索引/曲线块).
+
+[[nodiscard]] inline Attribute attrSerdeSchemaVersion(int64_t Version) {
+    return Attribute{"serde::schema_version", Version};
+}
+
+[[nodiscard]] inline Attribute attrSerdeBinaryBlock() {
+    return Attribute{"serde::binary_block", std::monostate{}};
+}
+
 /**
  * @brief 属性列表(保持声明序; 重复键时最近声明者胜)
  */

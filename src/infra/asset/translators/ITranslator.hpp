@@ -60,12 +60,12 @@ public:
     [[nodiscard]] virtual uint32_t version() const noexcept = 0;
 
     /** @brief 是否认领该源(扩展名 + 头字节嗅探; HeadBytes 最多 64 字节)。 */
-    [[nodiscard]] virtual bool handles(infra::url::Url const& Source,
+    [[nodiscard]] virtual bool handles(infra::Url const& Source,
                                        std::span<std::byte const> HeadBytes) const noexcept = 0;
 
     /** @brief 执行翻译; 失败返回 ImportError(Stage=Translate)。 */
     virtual std::expected<Asset, ImportError>
-    translate(infra::url::Url Source, std::span<std::byte const> Bytes,
+    translate(infra::Url Source, std::span<std::byte const> Bytes,
               TranslateContext const& Context) = 0;
 };
 
@@ -82,7 +82,7 @@ public:
     bool add(std::unique_ptr<ITranslator> Translator);
 
     /** @brief 按注册顺序询问 handles, 返回第一个认领者; 无认领者返回 nullptr。 */
-    [[nodiscard]] ITranslator* findFor(infra::url::Url const& Source,
+    [[nodiscard]] ITranslator* findFor(infra::Url const& Source,
                                        std::span<std::byte const> HeadBytes) const noexcept;
 
     [[nodiscard]] size_t size() const noexcept { return Translators.size(); }

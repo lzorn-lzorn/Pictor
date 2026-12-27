@@ -218,8 +218,14 @@ std::expected<void, ImportError> AssetDatabase::save() const
 
 void AssetDatabase::put(AssetRecord Record)
 {
+    // 覆盖语义(二选一命中): 同 Id(身份覆盖, 如编辑器改名)或同 (来源, 缓存键)
+    // (重导同一产物覆盖, 防旧记录累积)。多产物导入共享来源但缓存键互异
+    // (ProductIndex 入键), 故各产物记录并存; 同产物重导产生新 GId 也不
+    // 会累积 —— 按缓存键命中旧记录直接覆盖。
     for (AssetRecord& Existing : Records) {
-        if (Existing.Id == Record.Id) {
+        if (Existing.Id == Record.Id
+            || (Existing.Source == Record.Source
+                && Existing.CacheKeyValue == Record.CacheKeyValue)) {
             Existing = std::move(Record);
             return;
         }

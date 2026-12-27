@@ -57,6 +57,14 @@ endif()
 
 add_subdirectory(src/game)
 
+# ---------------------------------------------------------------------------
+# Cooker — 离线资产烘焙 CLI(headless; 复用 infra/asset 装配, 不链渲染).
+# ---------------------------------------------------------------------------
+option(PICTOR_BUILD_COOKER "构建离线资产烘焙 CLI(PictorCooker)" ON)
+if(PICTOR_BUILD_COOKER)
+    add_subdirectory(tools/cooker)
+endif()
+
 if(PICTOR_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)

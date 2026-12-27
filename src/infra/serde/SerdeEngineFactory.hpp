@@ -9,12 +9,14 @@
 #define INFRA_SERDE_ENGINE_FACTORY_HPP
 
 #include <infra/serde/SerdeEngine.hpp>
+#include <infra/serde/SerdeBinaryEngine.hpp>
 #include <infra/serde/SerdeJsonEngine.hpp>
 #include <infra/serde/SerdeTomlEngine.hpp>
 #include <infra/serde/SerdeIniEngine.hpp>
 
 namespace infra{
 inline SerdeEngine *getEngineFor(ESerdeBackend Backend) {
+    static SerdeBinaryEngine BinaryEngine;
     static SerdeJsonEngine JsonEngine;
     static SerdeTomlEngine TomlEngine;
     static SerdeIniEngine IniEngine;
@@ -25,6 +27,8 @@ inline SerdeEngine *getEngineFor(ESerdeBackend Backend) {
             return &TomlEngine;
         case ESerdeBackend::Ini:
             return &IniEngine;
+        case ESerdeBackend::Binary:
+            return &BinaryEngine;
         default:
             return nullptr;
     }

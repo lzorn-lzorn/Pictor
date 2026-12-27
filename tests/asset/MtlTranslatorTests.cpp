@@ -91,7 +91,7 @@ TEST_CASE(MtlTranslatorParsesBasicFile)
     ImportService Service(ImportServiceConfig{&Registry, nullptr, nullptr, PipelineConfig::defaults(), {}});
 
     ImportRequest Request;
-    Request.Source = infra::url::Url::fromFile("assets/models/sponza.mtl");
+    Request.Source = infra::Url::fromFile("assets/models/sponza.mtl");
     auto Result = Service.importBytes(Request, Bytes);
     CHECK(Result.has_value());
     auto const* Data = Result->AssetValue.as<MtlData>();
@@ -119,7 +119,7 @@ TEST_CASE(MtlTranslatorMultipleMaterials)
     Registry.add(std::make_unique<MtlTranslator>());
     ImportService Service(ImportServiceConfig{&Registry, nullptr, nullptr, PipelineConfig::defaults(), {}});
     ImportRequest Request;
-    Request.Source = infra::url::Url::fromFile("assets/models/test.mtl");
+    Request.Source = infra::Url::fromFile("assets/models/test.mtl");
     auto Result = Service.importBytes(Request, Bytes);
     CHECK(Result.has_value());
     auto const* Data = Result->AssetValue.as<MtlData>();
@@ -146,7 +146,7 @@ TEST_CASE(ObjUsemtlGroupingProducesMaterialObjects)
     Registry.add(std::make_unique<ObjTranslator>());
     ImportService Service(ImportServiceConfig{&Registry, nullptr, nullptr, PipelineConfig::defaults(), {}});
     ImportRequest Request;
-    Request.Source = infra::url::Url::fromFile("assets/models/test.obj");
+    Request.Source = infra::Url::fromFile("assets/models/test.obj");
     auto Result = Service.importBytes(Request, Bytes);
     CHECK(Result.has_value());
     auto const* Scene = Result->AssetValue.as<SceneData>();
@@ -175,7 +175,7 @@ TEST_CASE(ObjExplicitGroupsStillWinWithoutUsemtl)
     Registry.add(std::make_unique<ObjTranslator>());
     ImportService Service(ImportServiceConfig{&Registry, nullptr, nullptr, PipelineConfig::defaults(), {}});
     ImportRequest Request;
-    Request.Source = infra::url::Url::fromFile("assets/models/test2.obj");
+    Request.Source = infra::Url::fromFile("assets/models/test2.obj");
     auto Result = Service.importBytes(Request, Bytes);
     CHECK(Result.has_value());
     auto const* Scene = Result->AssetValue.as<SceneData>();

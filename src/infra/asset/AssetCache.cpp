@@ -35,7 +35,7 @@ namespace {
 
 std::string AssetCache::fileNameFor(uint64_t Key) noexcept
 {
-    return toHex(Key) + ".pas";
+    return toHex(Key) + ".asset";
 }
 
 std::expected<std::vector<std::byte>, ImportError> AssetCache::load(uint64_t Key) const
@@ -128,8 +128,8 @@ CachePruneStats AssetCache::pruneUnreferenced(AssetDatabase const& Database) con
             break;
         }
         std::string const FileName = Entry.path().filename().string();
-        if (FileName.size() == 16 + 4 && FileName.ends_with(".pas")) {
-            // "16 位小写 hex.pas" → 键
+        if (FileName.size() == 16 + 6 && FileName.ends_with(".asset")) {
+            // "16 位小写 hex.asset" → 键
             uint64_t Key = 0;
             auto const Result = std::from_chars(FileName.data(), FileName.data() + 16, Key, 16);
             if (Result.ec == std::errc{} && !AliveKeys.contains(Key)) {

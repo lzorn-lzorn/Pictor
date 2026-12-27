@@ -75,7 +75,7 @@ TEST_CASE(ImagePngImportsAndDecodes)
     std::vector<std::byte> const Png = decodeBase64(OneByOnePngBase64);
 
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("icon.png");
+    Request.Source = infra::Url::parse("icon.png");
     auto const Result = Fixture.Service->importBytes(Request, Png);
     REQUIRE(Result.has_value());
     // Image 已并入 Texture: 图像源导入统一产出 Texture 类别
@@ -94,7 +94,7 @@ TEST_CASE(TextureDirectLoadSharesCodec)
     std::vector<std::byte> const Png = decodeBase64(OneByOnePngBase64);
 
     // 直载路径(绕过导入): Texture 负载 = PNG 字节, 解码到 RGBA8
-    Asset Texture = Asset::fromBytes(infra::url::Url::parse("albedo.png"), EAssetType::Texture, Png);
+    Asset Texture = Asset::fromBytes(infra::Url::parse("albedo.png"), EAssetType::Texture, Png);
     infra::texture::ImageFile const* Image = Texture.as<infra::texture::ImageFile>();
     REQUIRE(Image != nullptr);
     CHECK_EQ(Image->Width, 1u);
@@ -106,7 +106,7 @@ TEST_CASE(ImageGarbageBytesRejectedAtTranslate)
     std::vector<std::byte> const Garbage = {std::byte{1}, std::byte{2}, std::byte{3}};
 
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("bad.png");
+    Request.Source = infra::Url::parse("bad.png");
     auto const Result = Fixture.Service->importBytes(Request, Garbage);
     CHECK(!Result.has_value());
     CHECK_EQ(Result.error().Code, EImportErrorCode::TranslateFailed);
@@ -116,7 +116,7 @@ TEST_CASE(ImageGarbageBytesRejectedAtDecode)
 {
     // 绕过翻译器(负载直接注入): 解码路径同样拒绝
     std::vector<std::byte> const Garbage = {std::byte{1}, std::byte{2}, std::byte{3}};
-    Asset AssetValue = Asset::fromBytes(infra::url::Url::parse("bad.png"), EAssetType::Texture, Garbage);
+    Asset AssetValue = Asset::fromBytes(infra::Url::parse("bad.png"), EAssetType::Texture, Garbage);
     CHECK(AssetValue.as<infra::texture::ImageFile>() == nullptr);
     CHECK(AssetValue.state() == EAssetState::Failed);
     CHECK(!AssetValue.error().empty());
@@ -131,7 +131,7 @@ TEST_CASE(ImagePixelLimitEnforced)
         ResourceLimits{.MaxTexturePixels = 0}});   // 0 像素上限 → 任何图超限
 
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("icon.png");
+    Request.Source = infra::Url::parse("icon.png");
     auto const Result = Fixture.Service->importBytes(Request, Png);
     CHECK(!Result.has_value());
     CHECK_EQ(Result.error().Code, EImportErrorCode::LimitExceeded);

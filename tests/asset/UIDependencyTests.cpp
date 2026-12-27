@@ -87,7 +87,7 @@ TEST_CASE(UIDependencyStepExtractsFontReferences)
 {
     UIDependencyFixture Fixture;
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("panel.uid");
+    Request.Source = infra::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes(UIDescWithFonts));
     REQUIRE(Result.has_value());
     CHECK_EQ(Result->AssetValue.type(), EAssetType::UIDesc);
@@ -96,13 +96,13 @@ TEST_CASE(UIDependencyStepExtractsFontReferences)
     CHECK_EQ(Result->AssetValue.dependencies().size(), 2u);
     bool HasMain = false;
     bool HasSub = false;
-    infra::url::Url const MainUrl = infra::url::Url::parse("content/fonts/main.ttf");
-    infra::url::Url const SubUrl = infra::url::Url::parse("content/fonts/sub.otf");
-    for (infra::url::Url const& Dependency : Result->AssetValue.dependencies()) {
-        if (Dependency == MainUrl) {
+    infra::Url const MainUrl = infra::Url::parse("content/fonts/main.ttf");
+    infra::Url const SubUrl = infra::Url::parse("content/fonts/sub.otf");
+    for (AssetDependency const& Dependency : Result->AssetValue.dependencies()) {
+        if (Dependency.UrlValue == MainUrl) {
             HasMain = true;
         }
-        if (Dependency == SubUrl) {
+        if (Dependency.UrlValue == SubUrl) {
             HasSub = true;
         }
     }
@@ -114,19 +114,19 @@ TEST_CASE(UIDependencyStepPersistsIntoDatabase)
 {
     UIDependencyFixture Fixture;
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("panel.uid");
+    Request.Source = infra::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes(UIDescWithFonts));
     REQUIRE(Result.has_value());
 
     AssetRecord const* Record = Fixture.Database.findBySource(Result->AssetValue.url().toString());
     REQUIRE(Record != nullptr);
     CHECK_EQ(Record->Dependencies.size(), 2u);
-    CHECK(Record->Dependencies[0] == infra::url::Url::parse("content/fonts/main.ttf").toString());
-    CHECK(Record->Dependencies[1] == infra::url::Url::parse("content/fonts/sub.otf").toString());
+    CHECK(Record->Dependencies[0] == infra::Url::parse("content/fonts/main.ttf").toString());
+    CHECK(Record->Dependencies[1] == infra::Url::parse("content/fonts/sub.otf").toString());
 
     // 失效查询: 谁依赖 main.ttf → 该 UI 描述(依赖以规范文本存储)
     auto const Dependents = Fixture.Database.findDependents(
-        infra::url::Url::parse("content/fonts/main.ttf").toString());
+        infra::Url::parse("content/fonts/main.ttf").toString());
     CHECK_EQ(Dependents.size(), 1u);
     CHECK_EQ(Dependents[0]->Type, EAssetType::UIDesc);
 }
@@ -135,7 +135,7 @@ TEST_CASE(UIDependencyStepNoFontsAddsNothing)
 {
     UIDependencyFixture Fixture;
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("panel.uid");
+    Request.Source = infra::Url::parse("panel.uid");
     auto const Result = Fixture.Service->importBytes(
         Request, Fixture.asBytes(R"({ "schema": "pictor.ui/1", "root": { "type": "Canvas" } })"));
     REQUIRE(Result.has_value());
@@ -146,7 +146,7 @@ TEST_CASE(UIDependencyStepIgnoresInvalidReferences)
 {
     UIDependencyFixture Fixture;
     ImportRequest Request;
-    Request.Source = infra::url::Url::parse("panel.uid");
+    Request.Source = infra::Url::parse("panel.uid");
     // 非字符串 fontPath + 数字: 忽略(诊断记录), 不影响导入
     auto const Result = Fixture.Service->importBytes(Request, Fixture.asBytes(R"({
       "schema": "pictor.ui/1",

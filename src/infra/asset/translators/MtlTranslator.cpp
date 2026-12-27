@@ -80,22 +80,22 @@ void addDiagnostic(TranslateContext const& Context, std::vector<std::string>& Ou
 }
 
 /** @brief MTL 目录 + 贴图相对路径 → 依赖 Url(绝对/相对均交由 Url 规范化)。 */
-[[nodiscard]] infra::url::Url makeTextureUrl(infra::url::Url const& Source,
+[[nodiscard]] infra::Url makeTextureUrl(infra::Url const& Source,
                                              std::string_view NormalizedPath)
 {
     std::string_view const SourcePath = Source.path();
     size_t const Slash = SourcePath.find_last_of('/');
     if (Slash == std::string_view::npos) {
-        return infra::url::Url::fromFile(NormalizedPath);
+        return infra::Url::fromFile(NormalizedPath);
     }
     std::string Joined(SourcePath.substr(0, Slash + 1));
     Joined.append(NormalizedPath);
-    return infra::url::Url::fromFile(Joined);
+    return infra::Url::fromFile(Joined);
 }
 
 } // namespace
 
-bool MtlTranslator::handles(infra::url::Url const& Source,
+bool MtlTranslator::handles(infra::Url const& Source,
                             std::span<std::byte const> HeadBytes) const noexcept
 {
     (void)HeadBytes;   // MTL 为纯文本, 无可靠魔数: 按扩展名认领
@@ -114,7 +114,7 @@ bool MtlTranslator::handles(infra::url::Url const& Source,
 }
 
 std::expected<Asset, ImportError>
-MtlTranslator::translate(infra::url::Url Source, std::span<std::byte const> Bytes,
+MtlTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                          TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {
@@ -125,7 +125,7 @@ MtlTranslator::translate(infra::url::Url Source, std::span<std::byte const> Byte
 
     std::vector<MaterialBuilder> Materials;
     MaterialBuilder* Current = nullptr;
-    std::vector<infra::url::Url> Dependencies;
+    std::vector<AssetDependency> Dependencies;
     bool DiagnosticOverflow = false;
     std::string_view const Text(reinterpret_cast<char const*>(Bytes.data()), Bytes.size());
     size_t LineStart = 0;
@@ -258,9 +258,9 @@ MtlTranslator::translate(infra::url::Url Source, std::span<std::byte const> Byte
             } else {
                 Current->Data.MapBump = Path;   // map_bump / bump 同一槽
             }
-            infra::url::Url const Dependency = makeTextureUrl(Source, Path);
+            infra::Url const Dependency = makeTextureUrl(Source, Path);
             if (Dependency.isValid()) {
-                Dependencies.push_back(Dependency);
+                Dependencies.push_back({EAssetDependencyRole::TextureBinding, Dependency, 0});
             }
         }
         // Tf/其他关键字: 静默忽略(扩展面保持宽容)。

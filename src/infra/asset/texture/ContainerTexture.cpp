@@ -11,6 +11,7 @@
 #include <infra/asset/texture/ContainerTexture.hpp>
 
 #include <ktx.h>
+#include <KHR/khr_df.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -26,6 +27,22 @@ inline constexpr uint32_t DdsMagic = 0x20534444u;                        // 'DDS
 
 inline constexpr uint32_t VkFormatRgba8Unorm = 37;   // VK_FORMAT_R8G8B8A8_UNORM
 inline constexpr uint32_t VkFormatRgba8Srgb = 43;    // VK_FORMAT_R8G8B8A8_SRGB
+
+/**
+ * @brief 是否 UASTC 模型(KTX2 规范: UASTC 经 DFD model 表达, 不设
+ *        supercompressionScheme —— 必须按 DFD 判定, 否则 UASTC 产物被
+ *        误判为"未超压缩块压缩数据"而拒绝转码/读取)。
+ */
+[[nodiscard]] bool isUastcModel(ktxTexture2 const* Texture) noexcept
+{
+    if (!Texture->pDfd) {
+        return false;
+    }
+    uint32_t const Model = KHR_DFDVAL(Texture->pDfd + 1, MODEL);
+    return Model == KHR_DF_MODEL_UASTC
+        || Model == KHR_DF_MODEL_UASTC_HDR_4x4
+        || Model == KHR_DF_MODEL_UASTC_HDR_6x6;
+}
 
 /** @brief 字节视图 → libktx 的 uint8 视图(ktx_uint8_t = unsigned char)。 */
 [[nodiscard]] uint8_t const* asU8(std::span<std::byte const> Bytes) noexcept
@@ -107,7 +124,8 @@ loadKtx(std::span<std::byte const> Bytes, EContainerKind Kind) noexcept
     if (Texture->classId == ktxTexture2_c) {
         ktxTexture2* const Texture2 = reinterpret_cast<ktxTexture2*>(Texture);
         Out.PixelFormat = Texture2->vkFormat;
-        Out.Supercompressed = Texture2->supercompressionScheme != KTX_SS_NONE;
+        Out.Supercompressed = Texture2->supercompressionScheme != KTX_SS_NONE
+                            || isUastcModel(Texture2);
         Out.FormatName = vkFormatName(Texture2->vkFormat);
     } else {
         ktxTexture1* const Texture1 = reinterpret_cast<ktxTexture1*>(Texture);
@@ -351,7 +369,7 @@ readKtxRgba8Pixels(std::span<std::byte const> Bytes, size_t MaxPixels) noexcept
         ~Guard() { if (Texture) { ktxTexture_Destroy(ktxTexture(Texture)); } }
     } GuardValue{Texture};
 
-    if (Texture->supercompressionScheme != KTX_SS_NONE) {
+    if (Texture->supercompressionScheme != KTX_SS_NONE || isUastcModel(Texture)) {
         Error = ktxTexture2_TranscodeBasis(Texture, KTX_TTF_RGBA32, 0);
         if (Error != KTX_SUCCESS) {
             return std::unexpected("ktx: transcode failed: " + std::string(ktxErrorText(Error)));

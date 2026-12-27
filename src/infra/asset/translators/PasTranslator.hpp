@@ -11,7 +11,7 @@
 //   封装直接解包为 Asset: 类型/字节/依赖/持久 Id 全部还原, 随后与其他
 //   格式的产物一样进入管线、缓存与数据库。
 //
-// [识别] 魔数 'PAS1'(头 4 字节)或扩展名 .pas / .asset。
+// [识别] 魔数 'PAS2'(头 4 字节)或扩展名 .pas / .asset。
 // [校验] Asset::unpack 的全量校验(魔数/版本/标志/HeaderCrc/依赖表/负载哈希)。
 
 #include <infra/asset/translators/ITranslator.hpp>
@@ -27,11 +27,11 @@ public:
 
     [[nodiscard]] uint32_t version() const noexcept override { return 1; }
 
-    [[nodiscard]] bool handles(infra::url::Url const& Source,
+    [[nodiscard]] bool handles(infra::Url const& Source,
                                std::span<std::byte const> HeadBytes) const noexcept override;
 
     std::expected<Asset, ImportError>
-    translate(infra::url::Url Source, std::span<std::byte const> Bytes,
+    translate(infra::Url Source, std::span<std::byte const> Bytes,
               TranslateContext const& Context) override;
 };
 

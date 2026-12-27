@@ -12,7 +12,7 @@
 //
 // [线程契约] 单所有者(与 AssetManager 一致); 并发场景由调用方加锁。
 //
-// [目录布局] <Directory>/<16 位小写 hex>.pas
+// [目录布局] <Directory>/<16 位小写 hex>.asset(统一 .asset 后缀)
 
 #include <infra/asset/ImportError.hpp>
 
@@ -28,7 +28,7 @@ class AssetDatabase;
 
 /** @brief 清理统计(测试/诊断用)。 */
 struct CachePruneStats {
-    size_t RemovedEntries{0};    // 无数据库记录引用的 .pas 条目
+    size_t RemovedEntries{0};    // 无数据库记录引用的 .asset 条目
     size_t RemovedTempFiles{0};  // 残留 .tmp 文件
 };
 
@@ -51,7 +51,7 @@ public:
      */
     [[nodiscard]] CachePruneStats pruneUnreferenced(AssetDatabase const& Database) const;
 
-    /** @brief 键 → 文件名(小写 16 位 hex + ".pas")。 */
+    /** @brief 键 → 文件名(小写 16 位 hex + ".asset")。 */
     [[nodiscard]] static std::string fileNameFor(uint64_t Key) noexcept;
 
 private:

@@ -14,10 +14,12 @@
 //   v2  + ETextureImportMode(容器纹理的导入模式)
 
 #include <infra/common/Export.hpp>
+#include <infra/serde/SerdeADT.hpp>
 
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace infra::asset {
 
@@ -38,11 +40,22 @@ enum class ETextureImportMode : uint8_t {
     }
 }
 
+/**
+ * @brief 一条分域类型化设置(键 + serde 值)。
+ * @note 各模块(纹理/网格/数据表/骨骼…)经 TypedSettings.hpp 挂载自己的
+ *       预设结构; 资产模块不感知具体类型 —— 与 codec/翻译器注册同哲学。
+ */
+struct TypedSettingEntry {
+    std::string Key;
+    SerdeADT Value;
+};
+
 struct PICTOR_CORE_API ImportSettings {
-    uint32_t Version{2};       // 设置 schema 版本(参与哈希)
+    uint32_t Version{3};       // 设置 schema 版本(参与哈希)
     std::string Platform;      // 目标平台标签; "" = 平台无关
     bool KeepSourceBytes{false};
     ETextureImportMode TextureMode{ETextureImportMode::PassThrough};
+    std::vector<TypedSettingEntry> Extra;   // 分域类型化设置(声明序; 参与哈希)
 
     /** @brief 规范序列化哈希(确定性; 参与缓存键)。 */
     [[nodiscard]] uint64_t contentHash() const noexcept;

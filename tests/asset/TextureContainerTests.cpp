@@ -217,7 +217,7 @@ struct ContainerFixture {
                                             ETextureImportMode Mode) const
     {
         ImportRequest Request;
-        Request.Source = infra::url::Url::parse(Name);
+        Request.Source = infra::Url::parse(Name);
         Request.Settings.TextureMode = Mode;
         return Request;
     }
@@ -422,7 +422,7 @@ TEST_CASE(ContainerCodecRejectsGarbagePayload)
 {
     std::vector<std::byte> const Garbage = {std::byte{1}, std::byte{2}};
     Asset AssetValue = Asset::fromBytes(
-        infra::url::Url::parse("x.ktx2"), EAssetType::TextureContainer, Garbage);
+        infra::Url::parse("x.ktx2"), EAssetType::TextureContainer, Garbage);
     CHECK(AssetValue.as<infra::texture::ContainerTexture>() == nullptr);
     CHECK(AssetValue.state() == EAssetState::Failed);
     CHECK(!AssetValue.error().empty());
@@ -435,6 +435,6 @@ TEST_CASE(ContainerSettingsModeAffectsCacheKey)
     ImportSettings Transcode;
     Transcode.TextureMode = ETextureImportMode::TranscodeRgba8;
     CHECK(PassThrough.contentHash() != Transcode.contentHash());
-    CHECK_EQ(ImportSettings{}.Version, 2u);
+    CHECK_EQ(ImportSettings{}.Version, 3u);
     CHECK(textureImportModeName(ETextureImportMode::TranscodeRgba8) == "transcodeRgba8");
 }

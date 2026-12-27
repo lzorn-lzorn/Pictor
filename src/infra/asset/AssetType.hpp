@@ -35,6 +35,10 @@ enum class EAssetType : uint32_t {
     Shader = 13,   // 着色器
     Script = 14,   // 脚本源码(类型空间保留; 导入方案见 intermediate/asset-pipeline)
     MaterialLibrary = 15, // 材质库(.mtl; 负载 = PMT1 MtlData 二进制)
+    DataTable = 16,   // 数据表(CSV/Excel 统一翻译产物; 列式存储 + 主键索引)
+    Video = 17,       // 视频(容器/轨道元数据 + 平台解码旁路; 负载 = 源容器字节)
+    Skeleton = 18,    // 骨骼/角色聚合(骨架 + 蒙皮网格 + 动画剪辑集)
+    Animation = 19,   // 动画剪辑(量化曲线 + 事件轨道)
     CustomBase = 0x8000'0000,   // 自定义类别起点(此后值域开放)
 };
 

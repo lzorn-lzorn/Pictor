@@ -69,7 +69,7 @@ struct ServiceFixture {
     [[nodiscard]] ImportRequest makeRequest(char const* Name) const
     {
         ImportRequest Request;
-        Request.Source = infra::url::Url::parse(Name);
+        Request.Source = infra::Url::parse(Name);
         return Request;
     }
 
@@ -178,13 +178,13 @@ TEST_CASE(ImportServiceSelfImportRoundtrip)
     auto const Packed = Imported->AssetValue.pack();
     REQUIRE(Packed.has_value());
 
-    // ② 引擎自导入: PAS1 字节经 PasTranslator 还原同一资产(类型/身份/字节)
-    auto const SelfImported = Fixture.Service->importBytes(Fixture.makeRequest("cube.pas"), *Packed);
+    // ② 引擎自导入: PAS2 字节经 PasTranslator 还原同一资产(类型/身份/字节)
+    auto const SelfImported = Fixture.Service->importBytes(Fixture.makeRequest("cube.asset"), *Packed);
     REQUIRE(SelfImported.has_value());
     CHECK(SelfImported->isOk());
     CHECK_EQ(SelfImported->AssetValue.type(), EAssetType::Mesh);
     CHECK_EQ(SelfImported->AssetValue.id(), Imported->AssetValue.id());
-    CHECK_EQ(SelfImported->AssetValue.payloadHash(), Imported->AssetValue.payloadHash());
+    CHECK(SelfImported->AssetValue.contentId() == Imported->AssetValue.contentId());
 
     MeshData const* Mesh = SelfImported->AssetValue.as<MeshData>();
     REQUIRE(Mesh != nullptr);

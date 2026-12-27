@@ -24,7 +24,7 @@ inline constexpr size_t ProbeHeadBytes = 64;
 }
 
 /** @brief 规范化 Url 文本 → 依赖记录字符串。 */
-[[nodiscard]] std::string toDependencyText(infra::url::Url const& Dependency)
+[[nodiscard]] std::string toDependencyText(infra::Url const& Dependency)
 {
     return std::string(Dependency.toString());
 }
@@ -45,10 +45,11 @@ std::string CacheKey::hex() const
 
 CacheKey CacheKey::compute(uint64_t SourceHash, std::string_view TranslatorId,
                            uint32_t TranslatorVersion, uint64_t SettingsHash,
-                           uint64_t PipelineHash)
+                           uint64_t PipelineHash, uint32_t ProductIndex)
 {
     // 规范字节流: 'A' 'K' '1' 标签 → 各分量小端 + 0xFF 分隔 → FNV-1a64。
-    // 分隔符避免相邻分量拼接歧义; 分量顺序固定即语义固定。
+    // 分隔符避免相邻分量拼接歧义; 分量顺序固定即语义固定; 多产物以
+    // ProductIndex 区分(0 = 主产物)。
     std::vector<uint8_t> Canonical;
     Canonical.reserve(64 + TranslatorId.size());
     Canonical.push_back('A');
@@ -73,6 +74,9 @@ CacheKey CacheKey::compute(uint64_t SourceHash, std::string_view TranslatorId,
     Canonical.push_back(0xFF);
     AppendU64(SettingsHash);
     AppendU64(PipelineHash);
+    for (int Shift = 0; Shift < 32; Shift += 8) {
+        Canonical.push_back(static_cast<uint8_t>((ProductIndex >> Shift) & 0xFFu));
+    }
     return CacheKey{infra::hash::fnv1a64(Canonical.data(), Canonical.size())};
 }
 
@@ -133,6 +137,8 @@ ImportService::importBytes(ImportRequest const& Request, std::span<std::byte con
                     Result.Diagnostics.push_back(
                         "cache hit: " + CacheKey{Record->CacheKeyValue}.hex()
                         + " (跳过翻译与管线)");
+                    Result.Diagnostics.push_back(
+                        "cache hit: 附带产物不随缓存恢复(v1), 由调用方按需重导");
                     return Result;
                 }
                 Result.Diagnostics.push_back(
@@ -159,57 +165,77 @@ ImportService::importBytes(ImportRequest const& Request, std::span<std::byte con
     Result.AssetValue = std::move(*Translated);
     Result.CompletedStage = EImportStage::Translate;
 
-    // ⑤ 管线(按翻译产出的类别选择; 无管线 = 直通)
+    // ⑤ 管线(按翻译产出的类别选择; 无管线 = 直通); 步骤可经
+    //    PipelineContext::Products 发射附加产物(资产图的多产物导入)
     Pipeline const* PipelineValue = ServiceConfig.Pipelines.findFor(Result.AssetValue.type());
     if (PipelineValue) {
-        PipelineContext PipelineCtx{Request.Settings, ServiceConfig.Limits, Result.Diagnostics};
+        PipelineContext PipelineCtx{Request.Settings, ServiceConfig.Limits,
+                                    Result.Diagnostics, &Result.ByProducts};
         auto StepResult = PipelineValue->run(Result.AssetValue, PipelineCtx);
         if (!StepResult) {
             return std::unexpected(std::move(StepResult.error()));
         }
         Result.CompletedStage = EImportStage::Pipeline;
     }
-
-    // ⑥ 打包(成功路径: pack 失败即整体失败, 不落任何盘)
-    auto Packed = Result.AssetValue.pack();
-    if (!Packed) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::InvalidInput, EImportStage::Build,
-            "pack failed: " + Packed.error()));
-    }
-    Result.CompletedStage = EImportStage::Build;
-
-    // ⑦ 缓存键(此时类别/管线已知) + 缓存写 + 数据库记
     uint64_t const PipelineHash =
         PipelineValue ? PipelineValue->contentHash() : 0;
-    CacheKey const Key = CacheKey::compute(
-        SourceHash, Translator->translatorId(), Translator->version(),
-        SettingsHash, PipelineHash);
-    Result.CacheKeyValue = Key.Value;
 
-    if (ServiceConfig.Cache) {
-        auto Stored = ServiceConfig.Cache->store(Key.Value, *Packed,
-                                           ServiceConfig.Limits.MaxCacheEntryBytes);
-        if (!Stored) {
-            return std::unexpected(std::move(Stored.error()));
-        }
+    // ⑥-⑦ 提交(主产物 + 附带产物): 打包 → 缓存写 → 数据库记。
+    //   任一产物失败即整体失败(不落任何半截状态, 与单产物语义一致)。
+    std::vector<Asset const*> AllProducts;
+    AllProducts.reserve(1 + Result.ByProducts.size());
+    AllProducts.push_back(&Result.AssetValue);
+    for (Asset const& ByProduct : Result.ByProducts) {
+        AllProducts.push_back(&ByProduct);
     }
-    if (Request.SaveDatabase && ServiceConfig.Database) {
-        AssetRecord Record;
-        Record.Id = Result.AssetValue.id();
-        Record.Source = SourceText;
-        Record.SourceHash = SourceHash;
-        Record.CacheKeyValue = Key.Value;
-        Record.Type = Result.AssetValue.type();
-        Record.TranslatorId = std::string(Translator->translatorId());
-        Record.TranslatorVersion = Translator->version();
-        Record.SettingsHash = SettingsHash;
-        for (infra::url::Url const& Dependency : Result.AssetValue.dependencies()) {
-            Record.Dependencies.push_back(toDependencyText(Dependency));
+    uint32_t ProductIndex = 0;
+    for (Asset const* Product : AllProducts) {
+        auto Packed = Product->pack();
+        if (!Packed) {
+            return std::unexpected(makeImportError(
+                EImportErrorCode::InvalidInput, EImportStage::Build,
+                "pack failed: " + Packed.error()));
         }
-        Record.ImportedUnixSeconds = static_cast<uint64_t>(
-            std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
-        ServiceConfig.Database->put(std::move(Record));
+        CacheKey const Key = CacheKey::compute(
+            SourceHash, Translator->translatorId(), Translator->version(),
+            SettingsHash, PipelineHash, ProductIndex);
+        if (ProductIndex == 0) {
+            Result.CacheKeyValue = Key.Value;
+        }
+        if (ServiceConfig.Cache) {
+            auto Stored = ServiceConfig.Cache->store(Key.Value, *Packed,
+                                               ServiceConfig.Limits.MaxCacheEntryBytes);
+            if (!Stored) {
+                return std::unexpected(std::move(Stored.error()));
+            }
+        }
+        if (Request.SaveDatabase && ServiceConfig.Database) {
+            AssetRecord Record;
+            Record.Id = Product->id();
+            Record.Source = SourceText;
+            Record.SourceHash = SourceHash;
+            Record.CacheKeyValue = Key.Value;
+            Record.Type = Product->type();
+            Record.TranslatorId = std::string(Translator->translatorId());
+            Record.TranslatorVersion = Translator->version();
+            Record.SettingsHash = SettingsHash;
+            for (AssetDependency const& Dependency : Product->dependencies()) {
+                Record.Dependencies.push_back(toDependencyText(Dependency.UrlValue));
+            }
+            Record.ImportedUnixSeconds = static_cast<uint64_t>(
+                std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+            ServiceConfig.Database->put(std::move(Record));
+        }
+        ++ProductIndex;
+    }
+    // 数据库落盘(原子写): put 只改内存 —— 不落盘则每次进程启动数据库为空,
+    // 缓存命中判定(findBySource)永远失败 → 运行时每次启动全量重导入。
+    // 在提交段末尾统一 save, 一次导入只写一次盘。
+    if (Request.SaveDatabase && ServiceConfig.Database) {
+        auto Saved = ServiceConfig.Database->save();
+        if (!Saved) {
+            return std::unexpected(std::move(Saved.error()));
+        }
     }
     Result.CompletedStage = EImportStage::Commit;
     return Result;

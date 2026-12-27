@@ -138,7 +138,7 @@ bool Game::initialize()
         Translators.add(std::make_unique<infra::asset::MtlTranslator>());
         auto ImportOne = [&](std::string const& Path) {
             infra::asset::ImportRequest Request;
-            Request.Source = infra::url::Url::fromFile(Path);
+            Request.Source = infra::Url::fromFile(Path);
             return Importer.importFile(Request);
         };
         auto ObjAsset = ImportOne(ObjPath);

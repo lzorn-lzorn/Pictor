@@ -4,12 +4,16 @@
 
 #include <caelum/AssetBinding.hpp>
 #include <infra/asset/AssetCodec.hpp>
+#include <infra/asset/audiocook/AudioAssetBinding.hpp>
+#include <infra/asset/datatable/AssetBinding.hpp>
+#include <infra/asset/skeleton/CharacterAsset.hpp>
 #include <infra/asset/texture/AssetBinding.hpp>
 #include <infra/asset/translators/MtlTranslator.hpp>
 #include <infra/asset/translators/ObjTranslator.hpp>
 #include <infra/asset/translators/PasTranslator.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -43,8 +47,17 @@ AssetModule::AssetModule()
     Translators.add(std::make_unique<infra::asset::MtlTranslator>());
     infra::texture::registerAssetIntegration(
         Translators, infra::asset::AssetCodecRegistry::instance());
+    infra::audio::registerAudioAssetIntegration(
+        Translators, infra::asset::AssetCodecRegistry::instance());
+    infra::datatable::registerAssetIntegration(
+        Translators, infra::asset::AssetCodecRegistry::instance());
+    infra::skeleton::registerSkeletonAssetIntegration(
+        Translators, infra::asset::AssetCodecRegistry::instance());
     caelum::ui::registerAssetIntegration(
         Translators, infra::asset::AssetCodecRegistry::instance());
+    // 载入既有导入数据库(缺省路径; 文件不存在 = 空库, 不视为错误):
+    // 跨进程增量缓存命中依赖此记录(ImportService 提交时已落盘)。
+    [[maybe_unused]] auto Loaded = Database.load();
 }
 
 AssetModule::~AssetModule() = default;
@@ -60,6 +73,8 @@ void AssetModule::setRootDirectory(std::string_view Directory)
     std::string const Root(Directory);
     Cache.setDirectory(Root + "/cache/assets");
     Database.setPath(Root + "/assets.db.json");
+    // 新根目录下重新载入(文件不存在 = 空库; 旧内存记录已被 put 语义覆盖亦可)
+    [[maybe_unused]] auto Loaded = Database.load();
 }
 
 std::expected<infra::asset::Asset, infra::asset::ImportError>
@@ -67,13 +82,20 @@ AssetModule::importAndRegister(std::string_view Path,
                                infra::asset::ImportSettings const& Settings)
 {
     infra::asset::ImportRequest Request;
-    Request.Source = infra::url::Url::fromFile(Path);
+    Request.Source = infra::Url::fromFile(Path);
     Request.Settings = Settings;
     auto Imported = Importer.importFile(Request);
     if (!Imported) {
         return std::unexpected(std::move(Imported.error()));
     }
-    return Manager.registerAsset(std::move(Imported->AssetValue));
+    infra::asset::AssetHandle const Handle =
+        Manager.registerOrGet(std::move(Imported->AssetValue));
+    if (std::optional<infra::asset::Asset> const Registered = Manager.asset(Handle)) {
+        return *Registered;
+    }
+    return std::unexpected(infra::asset::makeImportError(
+        infra::asset::EImportErrorCode::InvalidInput, infra::asset::EImportStage::Commit,
+        "importAndRegister: 资产注册后不可访问(内部错误)"));
 }
 
 } // namespace pictor

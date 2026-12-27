@@ -44,6 +44,8 @@ struct SerdeMetadata {
     std::optional<std::string> StringEncoding; // 本值字符串编码
     std::optional<std::string> Endianness;     // 本值字节序
     std::optional<std::string> Timezone;       // 本值时区
+    std::optional<uint64_t> TypeHash;          // 反射类型身份(注册类型对象; 消费方校验类型混淆)
+    std::optional<uint32_t> SchemaVersion;     // 反射类型 serde schema 版本(新于读者则拒绝)
 };
 
 class SerdeADT {

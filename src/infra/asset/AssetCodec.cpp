@@ -10,6 +10,7 @@
 // 业务模块的 codec(Image/Texture/UIDesc…)由各模块经 registerCodec 显式注册,
 // 见 infra/asset/texture/AssetBinding.hpp 与 caelum/AssetBinding.hpp。
 
+#include <infra/asset/Asset.hpp>
 #include <infra/asset/AssetCodec.hpp>
 
 #include <infra/asset/font/FontFile.hpp>

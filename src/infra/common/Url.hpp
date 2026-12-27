@@ -32,7 +32,7 @@
 #include <string>
 #include <string_view>
 
-namespace infra::url {
+namespace infra {
 
 enum class EUrlScheme : uint8_t {
     None,      // 空/无法解析
@@ -112,15 +112,15 @@ private:
     uint64_t    HashValue{0};
 };
 
-} // namespace infra::url
+} // namespace infra
 
 namespace std {
 
 /** @brief 使 Url 可直接用于 std::unordered_map/set 等标准容器。 */
 template <>
-struct hash<infra::url::Url>
+struct hash<infra::Url>
 {
-    size_t operator()(infra::url::Url const& Value) const noexcept
+    size_t operator()(infra::Url const& Value) const noexcept
     {
         return static_cast<size_t>(Value.hash());
     }

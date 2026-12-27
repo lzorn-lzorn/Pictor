@@ -39,6 +39,7 @@ add_subdirectory(event)
 add_subdirectory(logger)
 add_subdirectory(string)
 add_subdirectory(asset)
+add_subdirectory(xml)
 
 # wasm — WebAssembly 宿主桥接模块(header-only)+ WAMR 解释器核心(vmlib)。
 # 独立开关; 消费者以 <infra/wasm/WasmHost.hpp> / <infra/wasm/WasmRuntime.hpp>
@@ -67,11 +68,18 @@ add_library(Infra STATIC
     $<TARGET_OBJECTS:InfraStringUnicode>
 )
 target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraAsset InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraLogger InfraString)
+# 资产内容身份哈希(BLAKE3-256): 符号只被 InfraAsset 对象引用, 归档内解析;
+# PRIVATE(LINK_ONLY 传播)保证消费方链接行自动带上 Blake3 而不暴露其头.
+target_link_libraries(Infra PRIVATE Blake3)
 
 # platform / rhi depend on the Infra umbrella target (and rhi also on
 # GenericPlatform), so they are added after it exists.
 add_subdirectory(platform)
 add_subdirectory(rhi)
+
+# fontcook — 字体烹饪模块: 依赖 platform 内私有 freetyped/harfbuzz 目标
+# (CMake 目标全局可见), 故后置于 platform; 不进 Infra 伞形目标.
+add_subdirectory(fontcook)
 
 # launcher — 启动模块(host 宿主入口 / watchdog 跨进程监控 / driver 底层启动
 # 框架): 依赖 platform / rhi 目标, 必须后置添加.

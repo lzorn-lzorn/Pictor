@@ -1,11 +1,13 @@
 # InfraAsset — 资产模块: 统一资产容器
-# (Asset/PAS1 二进制封装/解码器注册表/字体封装/资产管理器) + 导入管线
+# (Asset/PAS2 二进制封装/解码器注册表/字体封装/资产管理器) + 导入管线
 # (翻译层/策略层/缓存/数据库/编排服务). OBJECT 库: 目标文件由伞形目标
 # Infra 聚合.
 add_library(InfraAsset OBJECT
     Asset.cpp
     AssetCodec.cpp
     AssetManager.cpp
+    # —— 内容身份(BLAKE3-256) ——
+    hash/ContentId.cpp
     # —— 字体封装 ——
     font/FontFile.cpp
     # —— 导入管线核心 ——
@@ -27,8 +29,17 @@ add_library(InfraAsset OBJECT
     pipeline/ValidateMeshStep.cpp
 )
 
+# BLAKE3 — 内容身份哈希的 C 实现(官方上游, 公开领域). Blake3 静态库经
+# Infra 伞形目标 PRIVATE 链接(对象文件的符号解析发生在最终归档);
+# 本处 add_subdirectory 只保证目标在聚合前存在.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../external/blake3
+                 ${CMAKE_CURRENT_BINARY_DIR}/blake3
+                 EXCLUDE_FROM_ALL)
+
 # 暴露 src/ 作为 include 根, 使 <infra/asset/...> 前缀可用.
 target_include_directories(InfraAsset PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+# blake3.h 仅 ContentId.cpp 编译需要(PRIVATE, 不出公共头)
+target_include_directories(InfraAsset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../external/blake3)
 target_compile_features(InfraAsset PUBLIC cxx_std_23)
 
 # 依赖: Url 在 InfraCommon(对象经伞形 Infra 聚合), 负载哈希复用
@@ -58,3 +69,11 @@ endif()
 #    依赖资产模块, 资产模块不感知具体类型) ——
 #   * texture — 纹理资产(源图 stb 解码 + KTX1/KTX2/DDS 容器, 单一目标).
 add_subdirectory(texture)
+#   * 可选独立模块(不进 Infra 伞形目标, 消费者按需链接):
+#     datatable / cooktexture / cookmesh / skeleton / pkg / audiocook.
+add_subdirectory(datatable)
+add_subdirectory(cooktexture)
+add_subdirectory(cookmesh)
+add_subdirectory(skeleton)
+add_subdirectory(pkg)
+add_subdirectory(audiocook)
