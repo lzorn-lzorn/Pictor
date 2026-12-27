@@ -186,16 +186,18 @@ template <typename Ty>
 } // namespace impl
 
 /**
- * @brief 形状驻留键(不含 Pointee 索引: 结构 + 叶子哈希决定唯一性)
+ * @brief 形状驻留键(结构 + 叶子哈希 + 递归 Pointee 决定唯一性)
  * @param Node 编译期形状节点
  * @return 64 位键
+ * @note 修复: 原实现不含 Pointee, 导致 "const T&" 与 "const U&" 等
+ *       顶层同结构不同目标的形状被错误合并(驻留槽 Pointee 被首个占用者决定)
  */
 [[nodiscard]] constexpr uint64_t shapeKeyOf(const impl::ShapeNode &Node) noexcept {
     const uint8_t Bytes[] = {
         static_cast<uint8_t>(Node.Kind),
         Node.Width,
-        static_cast<uint8_t>(Node.IsSigned ? 1u : 0u),
-        static_cast<uint8_t>(Node.IsConst ? 1u : 0u),
+        static_cast<uint8_t>(Node.IsSigned ? 1u : 0u),   // 显式收窄: clang 拒绝
+        static_cast<uint8_t>(Node.IsConst ? 1u : 0u),    // 隐式 bool→uint8_t 收窄
         static_cast<uint8_t>(Node.Container),
         static_cast<uint8_t>(Node.LeafHash & 0xFFu),
         static_cast<uint8_t>((Node.LeafHash >> 8) & 0xFFu),
@@ -206,7 +208,15 @@ template <typename Ty>
         static_cast<uint8_t>((Node.LeafHash >> 48) & 0xFFu),
         static_cast<uint8_t>((Node.LeafHash >> 56) & 0xFFu),
     };
-    return impl::fnv1aBytes(Bytes, sizeof(Bytes));
+    uint64_t Key = impl::fnv1aBytes(Bytes, sizeof(Bytes));
+    if (Node.Pointee) {
+        const uint64_t Sub = shapeKeyOf(*Node.Pointee);
+        for (size_t Index = 0; Index < sizeof(Sub); ++Index) {
+            Key ^= static_cast<uint8_t>((Sub >> (Index * 8)) & 0xFFu);
+            Key *= 1099511628211ULL;
+        }
+    }
+    return Key;
 }
 
 } // namespace infra

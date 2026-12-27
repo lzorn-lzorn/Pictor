@@ -172,9 +172,12 @@ struct EnumValueMeta {
 
 /**
  * @brief 模块元信息(自由函数/类型挂载容器)
+ * @note Namespaces: 模块所在 C++ 命名空间(逐层保存, 与 TypeMeta.Namespaces 同约定)。
+ *       不同命名空间下的同名模块经限定名区分, 语义与 C++ namespace 一致。
  */
 struct ModuleMeta {
     std::string Name;
+    std::vector<std::string> Namespaces;   // 所在命名空间逐层段(空 = 全局作用域/未指定)
     std::vector<TypeId> Types;
     std::vector<OverloadGroup> Functions;
     std::vector<std::string> SubModules;

@@ -91,3 +91,8 @@ intermediate/*
 __*/
 /*.ppm
 /*.png
+
+# Zig 工具链本地缓存(wasm 脚本构建)
+.zig-cache/
+**/wasm/zig-cache/
+**/wasm/_zig_build.log

@@ -49,18 +49,17 @@ struct Vec2 {
     }
     bool operator==(const Vec2 &) const = default;
 
-    REFLECT_EXPORT(testmath::Vec2, ::infra::ReflectNullBase, "test.math",
-                   (::infra::attrName("Vec")))
-    REFLECT_MEMBERS(
-        (REFLECT_CTOR((double, double), "fromXY", (::infra::attrCtor("fromXY")))),
-        (REFLECT_METHOD("add", &testmath::Vec2::add, (::infra::attrPriority(100)))),
-        (REFLECT_METHOD("dot", &testmath::Vec2::dot, ())),
-        (REFLECT_METHOD("length", &testmath::Vec2::length, ())),
-        (REFLECT_METHOD("setLength", &testmath::Vec2::setLength, ())),
-        (REFLECT_FIELD("x", &testmath::Vec2::X, ())),
-        (REFLECT_FIELD("y", &testmath::Vec2::Y, (::infra::attrReadonly()))),
-        (REFLECT_PROPERTY("lengthProp", "length", "setLength", ()))
-    )
+    REFL_TYPE(Vec2, "testmath",
+        MODULE_NAME("test.math"),
+        FN_PARAMS((::infra::attrName("Vec"))),
+        CTOR(CTOR_PARAMS((double, double)), CTOR_NAME("fromXY")),
+        METHOD(add, FN_PARAMS((::infra::attrPriority(100)))),
+        METHOD(dot),
+        METHOD(length),
+        METHOD(setLength),
+        FIELD("x", &reflect_self::X, FN_PARAMS()),
+        FIELD("y", &reflect_self::Y, FN_PARAMS((::infra::attrReadonly()))),
+        PROPERTY(lengthProp, length, setLength))
 };
 
 struct Named {
@@ -68,10 +67,9 @@ struct Named {
 
     bool operator==(const Named &) const = default;
 
-    REFLECT_EXPORT(testmath::Named, ::infra::ReflectNullBase, "test.base", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("baseName", &testmath::Named::BaseName, ()))
-    )
+    REFL_TYPE(Named, "testmath",
+        MODULE_NAME("test.base"),
+        FIELD("baseName", &reflect_self::BaseName, FN_PARAMS()))
 };
 
 struct Derived : Named {
@@ -79,15 +77,15 @@ struct Derived : Named {
 
     bool operator==(const Derived &) const = default;
 
-    REFLECT_EXPORT(testmath::Derived, testmath::Named, "test.derived", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("level", &testmath::Derived::Level, ()))
-    )
+    REFL_TYPE(Derived, "testmath",
+        MODULE_NAME("test.derived"),
+        BASE(Named),
+        FIELD("level", &reflect_self::Level, FN_PARAMS()))
 };
 
 enum class EKind : int32_t { A = 0, B = 1, C = 2 };
 
-REFLECT_ENUM(testmath::EKind, int32_t, "test.enum", (),
+REFL_ENUM(EKind, int32_t, "testmath", "test.enum", (),
     (A, 0), (B, 1), (C, 2))
 
 struct Config {
@@ -99,14 +97,13 @@ struct Config {
 
     bool operator==(const Config &) const = default;
 
-    REFLECT_EXPORT(testmath::Config, ::infra::ReflectNullBase, "test.config", ())
-    REFLECT_MEMBERS(
-        (REFLECT_FIELD("title", &testmath::Config::Title, ())),
-        (REFLECT_FIELD("scale", &testmath::Config::Scale, ())),
-        (REFLECT_FIELD("data", &testmath::Config::Data, ())),
-        (REFLECT_FIELD("kind", &testmath::Config::Kind, ())),
-        (REFLECT_FIELD("pos", &testmath::Config::Pos, ()))
-    )
+    REFL_TYPE(Config, "testmath",
+        MODULE_NAME("test.config"),
+        FIELD("title", &reflect_self::Title, FN_PARAMS()),
+        FIELD("scale", &reflect_self::Scale, FN_PARAMS()),
+        FIELD("data", &reflect_self::Data, FN_PARAMS()),
+        FIELD("kind", &reflect_self::Kind, FN_PARAMS()),
+        FIELD("pos", &reflect_self::Pos, FN_PARAMS()))
 };
 
 struct MultiOver {
@@ -120,13 +117,12 @@ struct MultiOver {
         Label = L;
     }
 
-    REFLECT_EXPORT(testmath::MultiOver, ::infra::ReflectNullBase, "test.overload", ())
-    REFLECT_MEMBERS(
-        (REFLECT_METHOD("set",
-            static_cast<void (testmath::MultiOver::*)(double)>(&testmath::MultiOver::set), ())),
-        (REFLECT_METHOD("set",
-            static_cast<void (testmath::MultiOver::*)(const char *)>(&testmath::MultiOver::set), ()))
-    )
+    REFL_TYPE(MultiOver, "testmath",
+        MODULE_NAME("test.overload"),
+        METHOD("set",
+            static_cast<void (reflect_self::*)(double)>(&reflect_self::set), FN_PARAMS()),
+        METHOD("set",
+            static_cast<void (reflect_self::*)(const char *)>(&reflect_self::set), FN_PARAMS()))
 };
 
 struct Player {
@@ -136,10 +132,9 @@ struct Player {
         Hp += Amount;
     }
 
-    REFLECT_EXPORT(testmath::Player, ::infra::ReflectNullBase, "test.player", ())
-    REFLECT_MEMBERS(
-        (REFLECT_METHOD("heal", &testmath::Player::heal, (REFLECT_DEFAULT(10))))
-    )
+    REFL_TYPE(Player, "testmath",
+        MODULE_NAME("test.player"),
+        METHOD(heal, FN_PARAMS((DEFAULT_VALUE(10)))))
 };
 
 double clampValue(double V, double Lo, double Hi) {
@@ -152,9 +147,9 @@ Vec2 scaleVec(Vec2 V, double S) {
 
 } // namespace testmath
 
-REFLECT_MODULE(GTestMathModule, "test.functions", (),
-    (REFLECT_FUNCTION("clamp", &testmath::clampValue, ())),
-    (REFLECT_FUNCTION("scale", &testmath::scaleVec, ())))
+REFL_MODULES(GTestMathModule, "", "test.functions", (),
+    FUNCTION("clamp", &testmath::clampValue, FN_PARAMS()),
+    FUNCTION("scale", &testmath::scaleVec, FN_PARAMS()))
 
 // ========================= 辅助 =========================
 

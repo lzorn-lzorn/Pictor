@@ -61,6 +61,7 @@ cmake --build build -j
 | `PICTOR_SIMD` | `ON` | Mat4 数学的 SIMD 快速路径(AVX2+FMA,x86-64) |
 | `PICTOR_MEM_OVERRIDE_GLOBAL_NEW` | `ON` | 用引擎分配器替换全局 operator new/delete |
 | `PICTOR_MEM_DEBUG_GUARDS` / `PICTOR_MEM_UAF_DETECTION` 等 | `OFF` | 内存调试护栏/UAF 检疫(见 `src/infra/memory/CMakeLists.txt`) |
+| `PICTOR_WITH_WASM` | `ON` | 构建 WebAssembly 宿主桥接模块(`infra/wasm` + WAMR 解释器 `vmlib`);运行时需 zig 编译器(可选) |
 
 ## 5. 打包与安装(install + CPack)
 
@@ -171,6 +172,26 @@ build/bin/MirfakOfflineDemo [输出.ppm] [--shadow] [--bloom] [--lights N]
 - `MirfakOfflineDemo` 输出"非清屏像素占比",断言 ≥5%(证明 GPU 真实绘制);
   `--shadow/--bloom/--lights` 分别验证阴影、后处理与前向+聚类点光路径。
 - 真窗口运行:`build/bin/Pictor`(需桌面环境;watchdog 会自动拉起守护)。
+
+### 6.1 反射 / WebAssembly 测试
+
+```bash
+# 反射契约测试(身份/形状/Invoker/枚举/模块/serde 往返, 15 用例)
+cmake --build build --target ReflectTests
+build/bin/ReflectTests
+
+# WASM 宿主桥接演示(反射 → C ABI 烘焙 → Zig 绑定生成 → WAMR 运行 → 宿主侧断言)
+cmake --build build --target PictorWasmTests
+build/bin/PictorWasmTests                 # 运行全部脚本
+build/bin/PictorWasmTests --list-apis     # 打印烘焙出的 API 表
+build/bin/PictorWasmTests --no-compile    # 跳过 zig 编译(用缓存字节码)
+```
+
+- `PictorWasmTests` 定位 zig 的顺序:命令行 `--zig <path>` > 环境变量
+  `PICTOR_ZIG` > PATH > 已知安装位置;找不到编译器时回退
+  `tests/wasm/script/wasm/bin/` 下随仓库提交的缓存字节码,测试仍可运行。
+- 运行时它会重写 `tests/wasm/script/binding/pictor.zig`(反射烘焙产物)与
+  `tests/wasm/script/build.zig`(脚本扫描产物),二者都由宿主自动生成。
 
 ## 7. 常见问题
 

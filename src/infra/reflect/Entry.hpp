@@ -1,7 +1,7 @@
 #pragma once
 // Entry.hpp — 注册条目描述符 + 函数签名萃取 + 参数元信息构建。
 //
-// REFLECT_METHOD/FIELD/CTOR/... 宏展开为条目对象(编译期携带成员指针/
+// METHOD/FIELD/CTOR/... 宏展开为条目对象(编译期携带成员指针/
 // 类型, 运行期携带名字/属性); fillEntries 按条目类型(if constexpr)分派
 // 填充 TypeMeta。FunctionTraits 覆盖成员函数指针的全部限定形态
 // (const / & / && / noexcept)与自由函数指针。
@@ -123,31 +123,15 @@ struct FunctionTraits<R (C::*)(A...) const && noexcept> : FunctionTraits<R (C::*
     static constexpr bool IsNoexcept  = true;
 };
 
-// ========================= 静态成员检测(模块/基类/类型属性) =========================
+// ========================= 静态成员检测 =========================
 
+/**
+ * @brief 类型所属模块(注册宏未提供时为空; 叶子类型依赖边用它取默认模块)
+ * @note 模块归属由注册选项(MODULE_NAME tag)在注册期提供, 非类成员
+ */
 template <typename Ty, typename = void>
 struct ModuleOf {
     static constexpr std::string_view Value = {};
-};
-
-template <typename Ty>
-struct ModuleOf<Ty, std::void_t<decltype(Ty::reflect_module)>> {
-    static constexpr std::string_view Value = Ty::reflect_module;
-};
-
-template <typename Ty, typename = void>
-struct TypeAttrsOf {
-    static const AttributeSet &value() {
-        static const AttributeSet Empty;
-        return Empty;
-    }
-};
-
-template <typename Ty>
-struct TypeAttrsOf<Ty, std::void_t<decltype(Ty::reflect_type_attrs)>> {
-    static const AttributeSet &value() {
-        return Ty::reflect_type_attrs;
-    }
 };
 
 // ========================= 默认存储/可空判定 =========================
@@ -261,12 +245,17 @@ struct MethodEntry {
     static constexpr bool IsCtor = false;
     static constexpr bool IsProperty = false;
     static constexpr bool IsFunction = false;
+    static constexpr bool IsLambda = false;
+    static constexpr bool IsOption = false;
+    static constexpr bool IsModuleOpt = false;
+    static constexpr bool IsBaseOpt = false;
+    static constexpr bool IsAttrsOpt = false;
     std::string_view Name;
     AttributeSet Attributes;
 };
 
 /**
- * @brief 字段条目(成员对象指针; IsBitField 供 REFLECT_FIELD_BIT 使用)
+ * @brief 字段条目(成员对象指针; IsBitField 供 FIELD_BIT 使用)
  */
 template <auto FnPtr>
 struct FieldEntry {
@@ -276,6 +265,11 @@ struct FieldEntry {
     static constexpr bool IsCtor = false;
     static constexpr bool IsProperty = false;
     static constexpr bool IsFunction = false;
+    static constexpr bool IsLambda = false;
+    static constexpr bool IsOption = false;
+    static constexpr bool IsModuleOpt = false;
+    static constexpr bool IsBaseOpt = false;
+    static constexpr bool IsAttrsOpt = false;
     std::string_view Name;
     AttributeSet Attributes;
     bool IsBitField = false;
@@ -291,6 +285,11 @@ struct CtorEntry {
     static constexpr bool IsCtor = true;
     static constexpr bool IsProperty = false;
     static constexpr bool IsFunction = false;
+    static constexpr bool IsLambda = false;
+    static constexpr bool IsOption = false;
+    static constexpr bool IsModuleOpt = false;
+    static constexpr bool IsBaseOpt = false;
+    static constexpr bool IsAttrsOpt = false;
     using Target = Ty;
     using Arguments = std::tuple<A...>;
     std::string_view Name;
@@ -306,6 +305,11 @@ struct PropertyEntry {
     static constexpr bool IsCtor = false;
     static constexpr bool IsProperty = true;
     static constexpr bool IsFunction = false;
+    static constexpr bool IsLambda = false;
+    static constexpr bool IsOption = false;
+    static constexpr bool IsModuleOpt = false;
+    static constexpr bool IsBaseOpt = false;
+    static constexpr bool IsAttrsOpt = false;
     std::string Name;
     std::string GetterName;
     std::string SetterName;   // 空 = 只读
@@ -323,6 +327,11 @@ struct FunctionEntry {
     static constexpr bool IsCtor = false;
     static constexpr bool IsProperty = false;
     static constexpr bool IsFunction = true;
+    static constexpr bool IsLambda = false;
+    static constexpr bool IsOption = false;
+    static constexpr bool IsModuleOpt = false;
+    static constexpr bool IsBaseOpt = false;
+    static constexpr bool IsAttrsOpt = false;
     std::string_view Name;
     AttributeSet Attributes;
 };

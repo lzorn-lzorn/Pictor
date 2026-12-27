@@ -121,7 +121,9 @@ endforeach()
 # ---------------------------------------------------------------------------
 if(WIN32)
     # .rc 资源(图标 + VERSIONINFO)打进宿主 exe.
+    # 注意: rc.exe 把 "\a" 之类反斜杠序列当转义, 路径必须用正斜杠。
     file(TO_NATIVE_PATH "${PICTOR_APP_ICON}" PICTOR_APP_ICON_NATIVE)
+    string(REPLACE "\\" "/" PICTOR_APP_ICON_NATIVE "${PICTOR_APP_ICON_NATIVE}")
     string(REPLACE "." "," PICTOR_APP_VERSION_CSV "${PICTOR_APP_VERSION}")
     configure_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/templates/PictorIcon.rc.in"

@@ -20,6 +20,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -149,30 +150,31 @@ template <typename Ty, typename Entry>
     return Bridge;
 }
 
+// REFL_TYPE 的 spec 元组是"选项 + 条目"混排; 桥只收集纯条目中的字段。
 template <typename Ty, typename Entry>
-void collectFieldBridge(std::vector<FieldBridge> &Out, const Entry &EntryValue) {
-    if constexpr (Entry::IsField) {
-        Out.push_back(makeFieldBridge<Ty>(EntryValue));
+void collectSpecFieldBridge(std::vector<FieldBridge> &Out, const Entry &EntryValue) {
+    if constexpr (!Entry::IsOption) {
+        if constexpr (Entry::IsField) {
+            Out.push_back(makeFieldBridge<Ty>(EntryValue));
+        }
     }
-}
-
-template <typename Ty, typename Tuple, size_t... I>
-void collectFieldBridgesImpl(std::vector<FieldBridge> &Out, const Tuple &Entries,
-                             std::index_sequence<I...>) {
-    (collectFieldBridge<Ty>(Out, std::get<I>(Entries)), ...);
 }
 
 /**
  * @brief 注册类型的 serde 桥(由 Producer::registerType 调用)
- * @tparam Ty 已 REFLECT_EXPORT 的类型(本函数在注册 TU 内实例化字段 thunk)
+ * @tparam Ty 已 REFL_TYPE 的类型(本函数在注册 TU 内实例化字段 thunk)
  * @param Meta 注册表 TypeMeta 指针
+ * @note spec 元组中选项(ModuleOpt/BaseOpt/AttrsOpt)与条目混排,
+ *       经 IsOption 编译期过滤; 字段条目在定义 TU 内实例化擦除 thunk
  */
 template <typename Ty>
 void registerReflectBridge(const TypeMeta *Meta) {
     std::vector<FieldBridge> Bridges;
-    collectFieldBridgesImpl<Ty>(Bridges, Ty::reflect_entries,
-        std::make_index_sequence<std::tuple_size_v<
-            std::decay_t<decltype(Ty::reflect_entries)>>>{});
+    std::apply(
+        [&](const auto &...Entry) {
+            (collectSpecFieldBridge<Ty>(Bridges, Entry), ...);
+        },
+        Ty::reflect_spec);
     SerdeBridgeTable::instance().registerBridge(Meta, std::move(Bridges));
 }
 

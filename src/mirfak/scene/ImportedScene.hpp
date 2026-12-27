@@ -23,6 +23,7 @@
 
 #include <infra/asset/material/MtlData.hpp>
 #include <infra/asset/scene/SceneData.hpp>
+#include <infra/common/Export.hpp>
 #include <infra/math/Transform.hpp>
 
 #include <mirfak/material/Material.hpp>
@@ -59,8 +60,9 @@ struct ImportedSceneResult
 /**
  * @brief 装配静态场景(每对象名 = 材质名; 材质库按名查找)。
  * @return 失败返回错误消息(调用方决定回退策略)。
+ * @note 跨 DLL 消费(路径 A 的 Game.dll), 须带核心导出宏
  */
-[[nodiscard]] std::expected<ImportedSceneResult, std::string>
+[[nodiscard]] PICTOR_CORE_API std::expected<ImportedSceneResult, std::string>
 importStaticScene(RenderBackend& Backend,
                   infra::asset::SceneData const& Scene,
                   infra::asset::MtlData const& Materials,

@@ -9,6 +9,8 @@
 #   task       — task system: coroutine Task, work-stealing WorkerPool,
 #                dependency-graph kernel (TaskGraph), TaskScope/ParallelFor.
 #   serde      — serialization (INI reader), depends on common + containers.
+#   wasm       — WebAssembly 宿主桥接(infra/wasm, header-only + WAMR vmlib),
+#                optional via PICTOR_WITH_WASM.
 #   tracer     — tracing/benchmarking, depends on common + containers.
 #   event      — event system: SingleThread/ThreadSafe buses + EventSystem registry,
 #                depends on common + containers + memory.
@@ -37,6 +39,14 @@ add_subdirectory(event)
 add_subdirectory(logger)
 add_subdirectory(string)
 add_subdirectory(asset)
+
+# wasm — WebAssembly 宿主桥接模块(header-only)+ WAMR 解释器核心(vmlib)。
+# 独立开关; 消费者以 <infra/wasm/WasmHost.hpp> / <infra/wasm/WasmRuntime.hpp>
+# 直接包含并链接 InfraWasm, 不进入 Infra 聚合归档。
+option(PICTOR_WITH_WASM "构建 WebAssembly 宿主桥接模块(infra/wasm + WAMR 解释器)" ON)
+if(PICTOR_WITH_WASM)
+    add_subdirectory(wasm)
+endif()
 
 # Umbrella target so consumers that want the whole infra can link a single
 # target; include directories and compile features flow through the modules.

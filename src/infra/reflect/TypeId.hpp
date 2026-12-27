@@ -72,10 +72,11 @@ namespace impl {
  * @brief 编译期限定名哈希(跨构建稳定的 FNV-1a 常量)
  * @tparam Ty 目标类型
  * @return 64 位哈希
+ * @note 优先哈希用户手动声明的限定名(Ty::reflect_qualified), 无声明回退内建提取
  */
 template <typename Ty>
 [[nodiscard]] constexpr uint64_t typeHashOf() noexcept {
-    return impl::fnv1aView(impl::qualifiedNameOf<Ty>());
+    return impl::fnv1aView(impl::reflectQualifiedNameOf<Ty>());
 }
 
 /**
@@ -147,7 +148,8 @@ template <typename Ty>
  */
 template <typename Ty>
 [[nodiscard]] TypeId typeIdOf(std::string_view Module) {
-    return makeTypeId(impl::qualifiedNameOf<Ty>(), Module, typeHashOf<Ty>(), abiTagOf<Ty>());
+    return makeTypeId(impl::reflectQualifiedNameOf<Ty>(), Module, typeHashOf<Ty>(),
+                      abiTagOf<Ty>());
 }
 
 } // namespace infra

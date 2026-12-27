@@ -7,3 +7,8 @@ add_subdirectory(infra)
 add_subdirectory(reflect)
 add_subdirectory(units)
 add_subdirectory(watchdog)
+
+# wasm 测试依赖 PICTOR_WITH_WASM(WAMR 运行时)
+if(PICTOR_WITH_WASM)
+    add_subdirectory(wasm)
+endif()

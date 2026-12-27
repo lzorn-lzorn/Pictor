@@ -147,6 +147,7 @@ src 是源码目录, 其内部分为三个子目录: engine, game, infra.
 - UTF 编码
 - 序列化和反序列化
 - 运行时反射
+- WebAssembly 运行时与反射桥接(WAMR 宿主 + Zig 脚本工具链, `infra/wasm`)
 
 #### 使用自己的主入口 `MyMain.cpp`
 使用者既可以使用自己的主入口, 也可以使用 infra 自带的主入口.

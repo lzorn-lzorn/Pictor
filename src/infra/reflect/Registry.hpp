@@ -208,20 +208,57 @@ public:
     /**
      * @brief 注册模块(自由函数/类型挂载容器; 注册期调用)
      * @param Module 模块元信息
+     * @note 索引键 = 限定名(Namespaces 逐层拼接 + "::" + Name);
+     *       不同命名空间下的同名模块可同时注册、互不冲突。
      */
     void registerModule(ModuleMeta &&Module) {
         std::scoped_lock Lock(WriteLock);
-        ModuleIndex.emplace(Module.Name, Modules.size());
+        ModuleIndex.emplace(moduleKeyOf(Module), Modules.size());
         Modules.push_back(std::move(Module));
     }
 
+    /**
+     * @brief 按名查模块(未指定命名空间的旧注册按短名; 精确匹配优先)
+     * @param Name 模块名(短名或限定名)
+     * @return 模块指针(未注册返回 nullptr)
+     * @note 不同命名空间下存在同名模块时按短名查询返回首个 ——
+     *       消歧请使用 findModuleQualified
+     */
     [[nodiscard]] const ModuleMeta *findModule(std::string_view Name) const {
         const auto It = ModuleIndex.find(std::string(Name));
+        if (It != ModuleIndex.end())
+            return &Modules[It->second];
+        for (const ModuleMeta &M : Modules) {
+            if (M.Name == Name)
+                return &M;
+        }
+        return nullptr;
+    }
+
+    /**
+     * @brief 按限定名查模块(消歧: "pictor::demo::demo_math")
+     */
+    [[nodiscard]] const ModuleMeta *findModuleQualified(std::string_view Qualified) const {
+        const auto It = ModuleIndex.find(std::string(Qualified));
         return It == ModuleIndex.end() ? nullptr : &Modules[It->second];
     }
 
     [[nodiscard]] size_t moduleCount() const noexcept {
         return Modules.size();
+    }
+
+    /**
+     * @brief 按下标读模块元信息(与 moduleCount 配合遍历)
+     * @param Index 下标(须小于 moduleCount)
+     * @return 模块指针
+     * @note Modules 为 deque 存储: 指针跨注册保持稳定(无重分配失效)
+     */
+    [[nodiscard]] const ModuleMeta *moduleAt(size_t Index) const {
+        if (Index >= Modules.size()) {
+            throwOutOfRangeException(std::source_location::current(),
+                                     "reflect: module index {} out of range", Index);
+        }
+        return &Modules[Index];
     }
 
     // ───────────────────────── 静态注册队列与事件 ─────────────────────────
@@ -268,7 +305,7 @@ public:
         std::scoped_lock Lock(WriteLock);
         UnloadReport Report;
         std::erase_if(Modules, [&](const ModuleMeta &M) {
-            if (M.Name == ModuleName) {
+            if (moduleKeyOf(M) == ModuleName || M.Name == ModuleName) {
                 ++Report.ModuleCount;
                 return true;
             }
@@ -276,7 +313,7 @@ public:
         });
         ModuleIndex.clear();
         for (size_t Index = 0; Index < Modules.size(); ++Index) {
-            ModuleIndex.emplace(Modules[Index].Name, Index);
+            ModuleIndex.emplace(moduleKeyOf(Modules[Index]), Index);
         }
         for (auto It = NameIndex.begin(); It != NameIndex.end();) {
             if (It->second->Id.Module == ModuleName) {
@@ -328,6 +365,17 @@ private:
         std::function<void(const ResolveReport &)> Fn;
     };
 
+    // 模块限定键: Namespaces 逐层拼接 + "::" + Name(空命名空间 = Name, 向后兼容)
+    [[nodiscard]] static std::string moduleKeyOf(const ModuleMeta &M) {
+        std::string Key;
+        for (const std::string &Ns : M.Namespaces) {
+            Key += Ns;
+            Key += "::";
+        }
+        Key += M.Name;
+        return Key;
+    }
+
     uint32_t internShapeUnlocked(const impl::ShapeNode &Node) {
         const uint64_t Key = shapeKeyOf(Node);
         if (const auto It = ShapeIndex.find(Key); It != ShapeIndex.end()) {
@@ -343,7 +391,9 @@ private:
         Slot.Container = Node.Container;
         ShapeIndex.emplace(Key, Index);
         if (Node.Pointee) {
-            Slot.Pointee = internShapeUnlocked(*Node.Pointee);
+            // 递归可能触发 Shapes 扩容使 Slot 引用失效, 必须按索引重取
+            const uint32_t Sub = internShapeUnlocked(*Node.Pointee);
+            Shapes[Index].Pointee = Sub;
         }
         return Index;
     }
@@ -632,7 +682,7 @@ private:
     std::unordered_map<uint64_t, uint32_t> ShapeIndex;
     std::vector<TypeMeta *> Dirty;
     std::vector<const TypeMeta *> Order;
-    std::vector<ModuleMeta> Modules;
+    std::deque<ModuleMeta> Modules;               // deque: 指针跨注册保持稳定
     std::unordered_map<std::string, size_t> ModuleIndex;
     std::vector<PendingEntry> Pending;
     std::vector<ListenerEntry> Listeners;
