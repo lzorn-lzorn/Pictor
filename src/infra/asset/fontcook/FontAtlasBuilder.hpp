@@ -23,7 +23,7 @@
 //   bearing, 内容区即含距离场边框, 消费方无需再补偿。
 
 #include <infra/common/Export.hpp>
-#include <infra/fontcook/FontAtlasData.hpp>
+#include <infra/asset/fontcook/FontAtlasData.hpp>
 
 #include <cstdint>
 #include <expected>

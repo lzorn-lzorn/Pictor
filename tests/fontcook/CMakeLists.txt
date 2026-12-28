@@ -1,4 +1,4 @@
-# FontCookTests — infra/fontcook 契约测试(自包含断言骨架, 无第三方框架).
+# FontCookTests — infra/asset/fontcook 契约测试(自包含断言骨架, 无第三方框架).
 #
 # 覆盖: Normal/SDF 构建、去重、度量、图集区域、确定性、序列化往返与拒收、
 # 非法输入路径。字体源 C:\Windows\Fonts\arial.ttf(缺失时用例打印 SKIP)。

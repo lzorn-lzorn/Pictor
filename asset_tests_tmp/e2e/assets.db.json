@@ -2,7 +2,7 @@
 	"schema": "pictor.assetdb/1",
 	"records": [
 		{
-			"id": "2C76827F-87C8-499C-A218-00007E80",
+			"id": "DB4FA28B-7E10-4605-4888-000016B3",
 			"source": "file://cube.obj",
 			"source_hash": 3276799943719897825,
 			"cache_key": 12805312339601356434,
@@ -11,7 +11,7 @@
 			"translator_version": 2,
 			"settings_hash": 6723163198509137345,
 			"dependencies": [],
-			"imported_unix": 1798391249
+			"imported_unix": 1798420514
 		}
 	]
 }

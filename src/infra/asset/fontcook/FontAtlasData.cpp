@@ -10,7 +10,7 @@
 //   * 尺寸上限 16384(2^14) 与 cooktexture 图集上限 32768 同量级, 覆盖 4K
 //     图集并留裕量; 字形数上限 0x110000(全部 Unicode 码点空间)。
 
-#include <infra/fontcook/FontAtlasData.hpp>
+#include <infra/asset/fontcook/FontAtlasData.hpp>
 
 #include <infra/serde/SerdeEngineFactory.hpp>
 

@@ -77,9 +77,10 @@ target_link_libraries(Infra PRIVATE Blake3)
 add_subdirectory(platform)
 add_subdirectory(rhi)
 
-# fontcook — 字体烹饪模块: 依赖 platform 内私有 freetyped/harfbuzz 目标
-# (CMake 目标全局可见), 故后置于 platform; 不进 Infra 伞形目标.
-add_subdirectory(fontcook)
+# fontcook — 字体烹饪模块: 位于 asset/ 下(资产域模块同层); 依赖 platform 内
+# 私有 freetyped/harfbuzz 目标(CMake 目标全局可见), 故后置于 platform;
+# 不进 Infra 伞形目标.
+add_subdirectory(asset/fontcook)
 
 # launcher — 启动模块(host 宿主入口 / watchdog 跨进程监控 / driver 底层启动
 # 框架): 依赖 platform / rhi 目标, 必须后置添加.

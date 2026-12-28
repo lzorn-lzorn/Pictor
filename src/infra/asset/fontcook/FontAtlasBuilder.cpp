@@ -14,7 +14,7 @@
 //   * 打包经 infra::cooktexture::packAtlas(Extrude = true), 区域按名称
 //     (十进制码点串)回映射到去重码点序。
 
-#include <infra/fontcook/FontAtlasBuilder.hpp>
+#include <infra/asset/fontcook/FontAtlasBuilder.hpp>
 
 #include <infra/asset/cooktexture/AtlasPacker.hpp>
 #include <infra/asset/font/FontFile.hpp>

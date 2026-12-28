@@ -8,8 +8,8 @@
 // 字体源: C:\Windows\Fonts\arial.ttf, 缺失时打印 SKIP 并从字体用例提前返回.
 
 #include <infra/asset/font/FontFile.hpp>
-#include <infra/fontcook/FontAtlasBuilder.hpp>
-#include <infra/fontcook/FontAtlasData.hpp>
+#include <infra/asset/fontcook/FontAtlasBuilder.hpp>
+#include <infra/asset/fontcook/FontAtlasData.hpp>
 #include <infra/serde/SerdeEngineFactory.hpp>
 
 #include <ft2build.h>
