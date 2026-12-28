@@ -166,12 +166,12 @@ struct TouchCancelledEvent : PlatformInputEventBase {
 };
 
 // 编译期契约: 全部总线事件(含整包 PlatformEvent)满足 event concept.
-namespace platformbus_impl {
+namespace impl {
 template <class... Events>
 inline constexpr bool AllAreEvents = (event<Events> && ...);
-} // namespace platformbus_impl
+} // namespace impl
 
-static_assert(platformbus_impl::AllAreEvents<
+static_assert(impl::AllAreEvents<
                   KeyDownEvent, KeyUpEvent, TextInputEvent, TextEditingEvent,
                   PointerMovedEvent, PointerDownEvent, PointerUpEvent,
                   PointerScrollEvent, TouchBeganEvent, TouchMovedEvent,
@@ -245,7 +245,7 @@ private:
 
     BusOwner Owner;
     ModuleId PlatformModule{};
-    // —— 发布能力(仅平台内部持有; 声明顺序即事件注册顺序) ——
+
     PublishHandle<KeyDownEvent>        KeyDownPub;
     PublishHandle<KeyUpEvent>          KeyUpPub;
     PublishHandle<TextInputEvent>      TextInputPub;
