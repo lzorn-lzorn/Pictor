@@ -9,8 +9,16 @@
  *     向后移位（backward-shift deletion），搬移值以保持探测簇连续（无墓碑、
  *     无释放）。
  *   * 迭代按内存顺序遍历槽位数组（顺序未指定，与插入顺序不同）。按扁平映射
- *     的约定，insert（重哈希）与 erase 会使迭代器/指针/引用失效。
+ *     的约定，insert（重哈希）与 erase 会使迭代器失效。
+ *   * @warning 与 std::unordered_map 不同：向后移位删除会搬移同探测簇内的
+ *     其他元素，因此 erase 不仅使被删元素的引用/指针失效，同簇其他元素的
+ *     引用/指针同样失效。需要 std 级引用稳定性时请使用 LinkedHashTable。
  *   * 键必须可移动或可拷贝，以便移位删除/重哈希能搬移它们。
+ *   * 默认构造为惰性空状态（零分配），首次插入时才分配存储；rehash() 可按需
+ *     收缩，空表 rehash(0) 完全释放存储。
+ *   * 当 Hash 与 KeyEqual 均声明 is_transparent（如 infra::hash::TransparentHash
+ *     配合 std::equal_to<>）时，find/contains/at/count/equal_range/erase/
+ *     insertOrAssign/getBucket 支持异构键查找，无需构造临时 key。
  *
  * 公共接口、命名约定以及与 std/range 的互操作点均与 LinkedHashTable 一致。
  * 用户哈希经过 splitmix64/murmur3 终结器，使弱哈希（例如恒等 std::hash<size_t>）
@@ -24,8 +32,11 @@
 #include <infra/common/Exception.hpp>
 #include <infra/containers/impl/HashTableCommon.hpp>
 #include <infra/memory/MemoryAllocator.hpp>
+#include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -34,15 +45,6 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
-#include <memory>
-#include <bit>
-#include <utility>
-#include <type_traits>
-#include <functional>
-#include <limits>
-#include <stdexcept>
-#include <cstddef>
-#include <algorithm>
 
 namespace infra{
 
@@ -82,8 +84,8 @@ public:
     using allocator_type  = Allocator;
     using reference       = value_type &;
     using const_reference = const value_type &;
-    using pointer         = typename std::allocator_traits<Allocator>::pointer;
-    using const_pointer   = typename std::allocator_traits<Allocator>::const_pointer;
+    using pointer         = typename SlotAllocTraits::pointer;
+    using const_pointer   = typename SlotAllocTraits::const_pointer;
 
     // -------------------------------------------------------------- 迭代器
     // 按内存顺序迭代被占用的槽位。insert 与 erase 可能使迭代器失效（扁平映射约定）。
@@ -104,13 +106,23 @@ public:
               Current(InCurrent) {
         }
 
+        // 组级跳过: 整组 16 槽全空时一次越过一组(容量恒为 16 的倍数, 组边界与
+        // 数组边界严格对齐), 稀疏表迭代不再逐槽标量扫描。
         void skipEmptyForward() noexcept {
             if (!Owner->Slots) [[unlikely]] {
                 return;
             }
             const SlotPtr End = Owner->Slots + Owner->BucketCount;
-            while (Current != End &&
-                   !Owner->isOccupiedSlot(static_cast<size_type>(Current - Owner->Slots))) {
+            while (Current != End) {
+                const size_type I = static_cast<size_type>(Current - Owner->Slots);
+                if ((I & (GroupSize - 1)) == 0 &&
+                    Owner->Groups[I / GroupSize].matchEmpty() == MaskType{0xFFFF}) {
+                    Current += GroupSize;
+                    continue;
+                }
+                if (Owner->isOccupiedSlot(I)) {
+                    return;
+                }
                 ++Current;
             }
         }
@@ -119,8 +131,18 @@ public:
             if (!Owner->Slots) [[unlikely]] {
                 return;
             }
-            while (Current != Owner->Slots &&
-                   !Owner->isOccupiedSlot(static_cast<size_type>(Current - Owner->Slots))) {
+            while (Current != Owner->Slots) {
+                const size_type I = static_cast<size_type>(Current - Owner->Slots);
+                if (Owner->isOccupiedSlot(I)) {
+                    return;
+                }
+                // 空槽: Current 位于组首且上一组全空时整组回退, 否则退一槽。
+                if ((I & (GroupSize - 1)) == 0 &&
+                    I / GroupSize != 0 &&
+                    Owner->Groups[I / GroupSize - 1].matchEmpty() == MaskType{0xFFFF}) {
+                    Current -= GroupSize;
+                    continue;
+                }
                 --Current;
             }
         }
@@ -211,13 +233,25 @@ public:
               BucketIndex(InBucket) {
         }
 
-        void advanceToMatch() noexcept {
+        // homeOfSlot 会调用用户哈希: 不标 noexcept, 哈希异常按容器哈希策略传播
+        // (无异常构建下由 static_assert 强制哈希 nothrow)。
+        void advanceToMatch() {
+#if !HAS_EXCEPTIONS
+            static_assert(std::is_nothrow_invocable_v<Hash &, const Key &>,
+                          "local bucket iteration requires noexcept hashKey when exceptions are disabled");
+#endif
             if (!Owner->Slots) [[unlikely]] {
                 return;
             }
             const SlotPtr End = Owner->Slots + Owner->BucketCount;
             while (Current != End) {
                 const size_type I = static_cast<size_type>(Current - Owner->Slots);
+                // 全空组不可能含 home slot 命中: 整组跳过。
+                if ((I & (GroupSize - 1)) == 0 &&
+                    Owner->Groups[I / GroupSize].matchEmpty() == MaskType{0xFFFF}) {
+                    Current += GroupSize;
+                    continue;
+                }
                 if (Owner->isOccupiedSlot(I) && Owner->homeOfSlot(I) == BucketIndex) {
                     return;
                 }
@@ -251,13 +285,13 @@ public:
             return std::addressof(operator*());
         }
 
-        LocalIterator &operator++() noexcept {
+        LocalIterator &operator++() {
             ++Current;
             advanceToMatch();
             return *this;
         }
 
-        LocalIterator operator++(int) noexcept {
+        LocalIterator operator++(int) {
             LocalIterator Tmp = *this;
             ++*this;
             return Tmp;
@@ -278,6 +312,8 @@ public:
     using const_local_iterator = LocalIterator<true>;
 
     // 构造 ---------------------------------------------------------
+    // 默认构造为惰性空状态(BucketCount == 0, 零分配), 首次插入时分配;
+    // BucketHint > 0 时按提示容量立即分配。
     FlatHashTable()
         : FlatHashTable(0, Hash{}, KeyEqual{}, Allocator{}) {
     }
@@ -290,7 +326,9 @@ public:
         : Hasher(Hasher),
           Equal(Equal),
           Alloc(Alloc) {
-        allocateStorage(BucketHint == 0 ? 16 : BucketHint);
+        if (BucketHint != 0) {
+            allocateStorage(BucketHint);
+        }
     }
 
     FlatHashTable(const FlatHashTable &Other)
@@ -433,19 +471,49 @@ public:
     }
 
     std::pair<iterator, bool> insert(value_type &&Value) {
+        // value_type 的 key 是 const: 键只能拷贝(与 std 语义一致), 值移动。
         return tryEmplace(Value.first, std::move(Value.second));
     }
 
     template<typename P>
         requires std::is_constructible_v<value_type, P &&>
     std::pair<iterator, bool> insert(P &&Value) {
-        value_type Tmp(std::forward<P>(Value));
-        return tryEmplace(Tmp.first, std::move(Tmp.second));
+        if constexpr (infra::impl::IsPair<std::remove_cvref_t<P>>::value &&
+                      std::is_same_v<std::remove_cvref_t<P>, std::pair<Key, T>>) {
+            // pair<Key, T>(非 const 键): 键与值都直接移入槽位, 零临时。
+            ensureCapacityForInsert();
+            return tryEmplaceImpl(std::move(Value.first), std::move(Value.second));
+        } else if constexpr (std::is_lvalue_reference_v<P> &&
+                             infra::impl::IsPair<std::remove_cvref_t<P>>::value) {
+            // 左值 pair: 键与值均拷贝(与 std::unordered_map 一致)。
+            return tryEmplace(Value.first, Value.second);
+        } else {
+            // 其余可转换形态(异构 pair/tuple 等): 经 value_type 临时中转。
+            value_type Tmp(std::forward<P>(Value));
+            ensureCapacityForInsert();
+            return tryEmplaceImpl(std::move(Tmp.first), std::move(Tmp.second));
+        }
+    }
+
+    // (key, mapped) 双参形态: 零临时, 键/值直接转发进槽。
+    template<typename K, typename V>
+        requires std::is_constructible_v<Key, K &&> && std::is_constructible_v<T, V &&>
+    std::pair<iterator, bool> emplace(K &&KeyValue, V &&Obj) {
+        ensureCapacityForInsert();
+        return tryEmplaceImpl(std::forward<K>(KeyValue), std::forward<V>(Obj));
     }
 
     template<typename... Args>
     std::pair<iterator, bool> emplace(Args &&... Args_) {
-        return insert(value_type(std::forward<Args>(Args_)...));
+        if constexpr (std::is_constructible_v<std::pair<Key, T>, Args &&...>) {
+            // 经非 const 键 pair 中转, 键/值均可移动(含 piecewise 形态)。
+            return insert(std::pair<Key, T>(std::forward<Args>(Args_)...));
+        } else {
+            // 非常规形态: 经 value_type 临时构造(键为 const, 只能拷贝)。
+            value_type Tmp(std::forward<Args>(Args_)...);
+            ensureCapacityForInsert();
+            return tryEmplaceImpl(std::move(Tmp.first), std::move(Tmp.second));
+        }
     }
 
     template<typename... Args>
@@ -478,6 +546,19 @@ public:
         return {tryEmplace(std::move(KeyValue), std::forward<M>(Obj)).first, true};
     }
 
+    // 异构键: Hash/KeyEqual 均透明时按 const K& 查找, 不构造临时 key。
+    template<typename K, typename M>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    std::pair<iterator, bool> insertOrAssign(const K &KeyValue, M &&Obj) {
+        if (iterator It = find(KeyValue); It != end()) {
+            It->second = std::forward<M>(Obj);
+            return {It, false};
+        }
+        // 未命中: 必须物化真实 key(异构键 → key_type 的转换可能为 explicit)。
+        return {tryEmplace(key_type(KeyValue), std::forward<M>(Obj)).first, true};
+    }
+
     iterator erase(const_iterator Pos) {
         if (Pos == cend()) [[unlikely]] {
             return end();
@@ -491,6 +572,19 @@ public:
 
     size_type erase(const key_type &KeyValue) {
         value_type *Found = findSlot(KeyValue);
+        if (!Found) [[unlikely]] {
+            return 0;
+        }
+        eraseSlot(static_cast<size_type>(Found - Slots));
+        return 1;
+    }
+
+    // 异构键删除(条件与异构 find 相同)。
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    size_type erase(const K &KeyValue) {
+        value_type *Found = findSlotImpl(KeyValue);
         if (!Found) [[unlikely]] {
             return 0;
         }
@@ -544,8 +638,44 @@ public:
         return Found ? const_iterator(this, Found) : cend();
     }
 
+    // 异构键重载: Hash/KeyEqual 均透明(声明 is_transparent)时启用,
+    // 以 StringView/const char* 等直接查找, 零临时 key 构造。
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    iterator find(const K &KeyValue) {
+        value_type *Found = findSlotImpl(KeyValue);
+        return Found ? iterator(this, Found) : end();
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    const_iterator find(const K &KeyValue) const {
+        const value_type *Found = findSlotImpl(KeyValue);
+        return Found ? const_iterator(this, Found) : cend();
+    }
+
     [[nodiscard]] bool contains(const key_type &KeyValue) const {
         return findSlot(KeyValue) != nullptr;
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    [[nodiscard]] bool contains(const K &KeyValue) const {
+        return findSlotImpl(KeyValue) != nullptr;
+    }
+
+    [[nodiscard]] size_type count(const key_type &KeyValue) const {
+        return contains(KeyValue) ? 1 : 0;
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    [[nodiscard]] size_type count(const K &KeyValue) const {
+        return contains(KeyValue) ? 1 : 0;
     }
 
     mapped_type &at(const key_type &KeyValue) {
@@ -562,6 +692,75 @@ public:
             throwOutOfRangeException("FlatHashTable::at");
         }
         return Found->second;
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    mapped_type &at(const K &KeyValue) {
+        value_type *Found = findSlotImpl(KeyValue);
+        if (!Found) [[unlikely]] {
+            throwOutOfRangeException("FlatHashTable::at");
+        }
+        return Found->second;
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    const mapped_type &at(const K &KeyValue) const {
+        const value_type *Found = findSlotImpl(KeyValue);
+        if (!Found) [[unlikely]] {
+            throwOutOfRangeException("FlatHashTable::at");
+        }
+        return Found->second;
+    }
+
+    // 键唯一: 等值区间要么空要么恰一个元素。
+    std::pair<iterator, iterator> equal_range(const key_type &KeyValue) {
+        iterator It = find(KeyValue);
+        if (It == end()) {
+            return {It, It};
+        }
+        iterator Next = It;
+        ++Next;
+        return {It, Next};
+    }
+
+    std::pair<const_iterator, const_iterator> equal_range(const key_type &KeyValue) const {
+        const_iterator It = find(KeyValue);
+        if (It == cend()) {
+            return {It, It};
+        }
+        const_iterator Next = It;
+        ++Next;
+        return {It, Next};
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    std::pair<iterator, iterator> equal_range(const K &KeyValue) {
+        iterator It = find(KeyValue);
+        if (It == end()) {
+            return {It, It};
+        }
+        iterator Next = It;
+        ++Next;
+        return {It, Next};
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    std::pair<const_iterator, const_iterator> equal_range(const K &KeyValue) const {
+        const_iterator It = find(KeyValue);
+        if (It == cend()) {
+            return {It, It};
+        }
+        const_iterator Next = It;
+        ++Next;
+        return {It, Next};
     }
 
     mapped_type &operator[](const key_type &KeyValue) {
@@ -591,11 +790,22 @@ public:
         updateGrowthThreshold();
     }
 
+    // Count 为桶数下限提示: 目标容量不足时扩容, 富余时可收缩; 空表 rehash(0)
+    // 完全释放存储并回到惰性空状态。
     void rehash(size_type Count) {
+        if (Count == 0 && ElementCount == 0) {
+            // 空表 rehash(0): 完全释放, 回到惰性空状态(BucketCount 归零,
+            // 否则 end() 会对空指针做指针运算)。
+            clear();
+            deallocateStorage();
+            BucketCount     = 0;
+            GrowthThreshold = 0;
+            return;
+        }
         Count = (std::max)(Count,
                            static_cast<size_type>(static_cast<double>(ElementCount) / MaxLoadFactor) + 1);
         const size_type Target = infra::impl::roundupPowerOfTwo(Count);
-        if (Target > BucketCount) {
+        if (Target != BucketCount) {
             rehashImpl(Target);
         }
     }
@@ -613,7 +823,15 @@ public:
     }
 
     [[nodiscard]] size_type getBucket(const key_type &KeyValue) const {
-        return hashKey(KeyValue) & (BucketCount - 1);
+        // 惰性/moved-from 空表(BucketCount == 0): 返回 0, 避免 & (0 - 1) 下溢。
+        return BucketCount ? (hashKey(KeyValue) & (BucketCount - 1)) : 0;
+    }
+
+    template<typename K>
+        requires (infra::impl::IsTransparentLookupV<Hash, KeyEqual> &&
+                  !std::is_same_v<std::remove_cvref_t<K>, key_type>)
+    [[nodiscard]] size_type getBucket(const K &KeyValue) const {
+        return BucketCount ? (infra::impl::mixHash(Hasher(KeyValue)) & (BucketCount - 1)) : 0;
     }
 
     [[nodiscard]] size_type getBucketSize(size_type N) const {
@@ -626,19 +844,19 @@ public:
         return Count;
     }
 
-    local_iterator begin(size_type N) noexcept {
+    local_iterator begin(size_type N) {
         local_iterator It(this, Slots, N);
         It.advanceToMatch();
         return It;
     }
 
-    const_local_iterator begin(size_type N) const noexcept {
+    const_local_iterator begin(size_type N) const {
         const_local_iterator It(this, Slots, N);
         It.advanceToMatch();
         return It;
     }
 
-    const_local_iterator cbegin(size_type N) const noexcept {
+    const_local_iterator cbegin(size_type N) const {
         return begin(N);
     }
 
@@ -669,7 +887,7 @@ public:
 private:
     // --------------------------------------------------------------- 哈希
     // 终结器/指纹/掩码/2 的幂取整/分组运算等共享工具统一在
-    // <infra/containers/impl/HashTableDetail.hpp>（infra::impl）。
+    // <infra/containers/impl/HashTableCommon.hpp>（infra::impl）。
 
     [[nodiscard]] size_type hashKey(const key_type &KeyValue) const {
         return infra::impl::mixHash(Hasher(KeyValue));
@@ -759,6 +977,11 @@ private:
     }
 
     void updateGrowthThreshold() noexcept {
+        // 惰性空表: 阈值为 0, 首次插入即触发分配。
+        if (BucketCount == 0) {
+            GrowthThreshold = 0;
+            return;
+        }
         GrowthThreshold = static_cast<size_type>(static_cast<double>(BucketCount) * MaxLoadFactor);
         // 始终至少保留一个空槽，以保证探测能终止。
         if (GrowthThreshold >= BucketCount) {
@@ -798,12 +1021,14 @@ private:
     }
 
     // 查找/插入 --------------------------------------------------------------
-    value_type *findSlot(const key_type &KeyValue) const {
-        // 移动后（BucketCount == 0）表为合法空状态：所有查询都应等价于空表。
+    // 模板化核心: K = key_type 时与异构键共用同一探测路径。
+    template<typename K>
+    value_type *findSlotImpl(const K &KeyValue) const {
+        // 移动后/惰性空表（BucketCount == 0）为合法空状态：所有查询等价于空表。
         if (BucketCount == 0) [[unlikely]] {
             return nullptr;
         }
-        const size_type H          = hashKey(KeyValue);
+        const size_type H          = infra::impl::mixHash(Hasher(KeyValue));
         const auto FP              = infra::impl::getFingerprintOf(H);
         const size_type Mask       = BucketCount - 1;
         const size_type GroupCount = BucketCount / GroupSize;
@@ -833,6 +1058,10 @@ private:
             Start = 0;
         }
         return nullptr;
+    }
+
+    value_type *findSlot(const key_type &KeyValue) const {
+        return findSlotImpl(KeyValue);
     }
 
     template<typename K, typename... Args>
@@ -878,7 +1107,16 @@ private:
     // 向后移位删除：左移值以填补空洞（noexcept 可移动则移动，否则拷贝），并销毁
     // 末尾的被移动源值。不释放内存、不留墓碑。
     // Key 为 const 使槽位不能整体赋值: 移位改为 "构造临时值 → 销毁目标槽 →
-    // 迁入", 构造临时失败时表结构不变(仅多一份临时拷贝).
+    // 迁入"。移位是否可抛取决于 value_type 的移动/拷贝构造:
+    //   * 快速路径(移动或拷贝 nothrow): 不可能抛出, 顺序构造/析构即可;
+    //   * 慢速路径(两者皆可能抛): 迁入前先快照被删槽的原值; 迁入构造抛异常时
+    //     用快照精确还原被删槽再抛出 —— 表状态与 erase 前完全一致(强保证),
+    //     不会产生重复键或过期指纹。恢复构造本身再失败时无法维持
+    //     "占用槽必有对象"不变式, 按容器惯例终止。
+    static constexpr bool ShiftIsNoexcept =
+        std::is_nothrow_constructible_v<value_type, value_type &&> ||
+        std::is_nothrow_copy_constructible_v<value_type>;
+
     void eraseSlot(size_type Slot) {
         SlotAllocator   SA{Alloc};
         const size_type Mask = BucketCount - 1;
@@ -889,18 +1127,29 @@ private:
             const size_type JH   = hashKey(Slots[J].first);
             const size_type Home = JH & Mask;
             if (((I - Home) & Mask) < ((J - Home) & Mask)) {
-                // 先构造临时值(此步可能抛: 表结构未变), 再销毁目标槽并迁入.
-                value_type Tmp(std::move_if_noexcept(Slots[J]));
-                destroySlot(I);
-                try {
+                if constexpr (ShiftIsNoexcept) {
+                    // 快路径: 移动/拷贝均不抛, 无需异常恢复。
+                    value_type Tmp(std::move_if_noexcept(Slots[J]));
+                    destroySlot(I);
                     SlotAllocTraits::construct(SA, Slots + I, std::move_if_noexcept(Tmp));
-                }
-                catch (...) {
-                    // 仅"移动与拷贝皆可能抛"的 copy 路径可达: 此时源槽 Slots[J]
-                    // 仍完好, 从其复制恢复目标槽, 保持"占用槽必有对象"不变式后
-                    // 再抛出(恢复本身再失败则按容器惯例终止).
-                    SlotAllocTraits::construct(SA, Slots + I, Slots[J]);
-                    throw;
+                } else {
+                    // 慢路径: 先快照被删槽原值(此步可抛: 表尚未变异), 迁入失败时
+                    // 用它还原, 保持 erase 前状态。
+                    value_type Orig(std::move_if_noexcept(Slots[I]));
+                    value_type Tmp(std::move_if_noexcept(Slots[J]));
+                    destroySlot(I);
+                    try {
+                        SlotAllocTraits::construct(SA, Slots + I, std::move_if_noexcept(Tmp));
+                    }
+                    catch (...) {
+                        try {
+                            SlotAllocTraits::construct(SA, Slots + I, std::move_if_noexcept(Orig));
+                        }
+                        catch (...) {
+                            std::terminate();
+                        }
+                        throw;
+                    }
                 }
                 Groups[infra::impl::getGroupIndexOf(I)].set(infra::impl::getSlotInGroup(I), infra::impl::getFingerprintOf(JH));
                 I = J;
@@ -1044,7 +1293,12 @@ private:
         static_assert(std::is_nothrow_invocable_v<Hash &, const Key &>,
                       "copyFrom requires noexcept hashKey when exceptions are disabled");
 #endif
-        allocateStorage(Other.BucketCount == 0 ? 16 : Other.BucketCount);
+        // 拷贝语义包含 max_load_factor 策略。
+        MaxLoadFactor = Other.MaxLoadFactor;
+        if (Other.BucketCount == 0) {
+            return; // 空表拷贝保持惰性: 不分配, BucketCount 保持 0。
+        }
+        allocateStorage(Other.BucketCount);
         PICTOR_TRY {
             SlotAllocator SA{Alloc};
             for (size_type I = 0; I < Other.BucketCount; ++I) {
@@ -1087,7 +1341,15 @@ private:
     // (不可移动时拷贝)迁入; 源表元素逐个销毁、源存储经源分配器释放 —— 与
     // 标准容器的 POCMA=false 语义一致, 杜绝跨分配器偷取导致的错误释放.
     void moveAssignMigrate(FlatHashTable &&Other) {
-        allocateStorage(Other.BucketCount == 0 ? 16 : Other.BucketCount);
+        // 与 stealFrom 一致: 迁移语义携带 max_load_factor 策略。
+        MaxLoadFactor = Other.MaxLoadFactor;
+        if (Other.BucketCount == 0) {
+            // 源为空: 目标保持惰性空状态, 仅释放源残留存储。
+            Other.clear();
+            Other.deallocateStorage();
+            return;
+        }
+        allocateStorage(Other.BucketCount);
         PICTOR_TRY {
             SlotAllocator SA{Alloc};
             for (size_type I = 0; I < Other.BucketCount; ++I) {

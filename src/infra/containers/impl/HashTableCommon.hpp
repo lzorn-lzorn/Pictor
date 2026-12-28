@@ -2,9 +2,9 @@
 #define HASHTABLE_COMMON_HPP
 
 /**
- * @file HashTableDetail.hpp
+ * @file HashTableCommon.hpp
  * @brief LinkedHashTable / FlatHashTable 共享的哈希表工具（终结器、指纹、掩码、
- *        2 的幂取整与分组运算），避免两份实现各自重复维护。
+ *        2 的幂取整、分组运算与透明哈希探测），避免两份实现各自重复维护。
  *
  * @notice 全部函数均为 constexpr 且 noexcept；仅依赖 C++23 标准设施。
  */
@@ -12,13 +12,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
+#include <utility>
 
 #include <infra/common/SIMDControlByte.hpp>
 #include <infra/math/Hash.hpp>
-#include <type_traits>
-#include <limits>
-#include <cstddef>
-#include <cstdint>
 
 namespace infra {
 namespace impl {
@@ -70,6 +68,26 @@ constexpr size_t getGroupIndexOf(size_t SlotIndex) noexcept {
 constexpr size_t getSlotInGroup(size_t SlotIndex) noexcept {
     return SlotIndex % GroupSize;
 }
+
+// --------------------------------------------------------------------------
+// 透明（异构）查找探测: 当 Hash 与 KeyEqual 均声明 is_transparent 时
+// （如 infra::hash::TransparentHash 配合 std::equal_to<>），find/contains/at/
+// erase 等接口接受可转换的异构键（如 StringView → String），零临时 key 构造。
+// --------------------------------------------------------------------------
+template<typename F, typename = void>
+struct IsTransparent : std::false_type {};
+template<typename F>
+struct IsTransparent<F, std::void_t<typename F::is_transparent>> : std::true_type {};
+
+template<typename Hash, typename KeyEqual>
+inline constexpr bool IsTransparentLookupV =
+    IsTransparent<Hash>::value && IsTransparent<KeyEqual>::value;
+
+// std::pair 探测（insert 的 pair 分解路径用）。
+template<typename T>
+struct IsPair : std::false_type {};
+template<typename First, typename Second>
+struct IsPair<std::pair<First, Second>> : std::true_type {};
 
 } // namespace impl
 } // namespace infra

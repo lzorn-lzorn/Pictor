@@ -34,6 +34,17 @@ add_library(InfraAsset OBJECT
 # 本处 add_subdirectory 只保证目标在聚合前存在. 上游子模块根目录不含
 # CMakeLists.txt, C 实现的构建入口在 c/ 子目录(目标 blake3, 别名
 # BLAKE3::blake3), 与官方 x86/NEON/汇编分派配置一致.
+#
+# 兼容性兜底: 上游在 project() 中无条件启用纯 ASM 语言; CMake >= 4.0 起
+# MSVC 不再被视作汇编器(策略 CMP0194), Windows-MSVC 平台模块不生成纯 ASM
+# 编译规则, Ninja 生成阶段会报 "CMAKE_ASM_COMPILE_OBJECT not set"。MSVC 下
+# BLAKE3 的汇编源(.asm)走 ASM_MASM, 本工程没有任何 .s/.S 源, 故补一个占位
+# 规则以满足生成阶段的变量检查(该规则不会被实际触发); 重新检出官方子模块
+# (覆盖上面的本地补丁)后也不会复发。
+if(MSVC AND CMAKE_VERSION VERSION_GREATER_EQUAL "4.0")
+    set(CMAKE_ASM_COMPILE_OBJECT "<CMAKE_ASM_COMPILER> <FLAGS> <SOURCE>")
+endif()
+
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../external/BLAKE3/c
                  ${CMAKE_CURRENT_BINARY_DIR}/blake3
                  EXCLUDE_FROM_ALL)
