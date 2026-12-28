@@ -10,8 +10,8 @@
 //   * 依赖注入的边界止于本模块: 引擎其他部分只经 self() 使用现成服务;
 //     测试/工具进程可用同一套公开 API 自行组装(无全局耦合)。
 //
-// [路径约定] 缓存目录 "cache/assets", 数据库文件 "assets.db.json"
-//   (相对进程工作目录; 接入项目根后可由 setRootDirectory 调整)。
+// [路径约定] 缓存目录 "intermediate/cache/assets", 数据库文件
+//   "intermediate/assets.db.json"(相对项目根; 中间产物归 intermediate/)。
 
 #pragma once
 

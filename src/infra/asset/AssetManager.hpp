@@ -31,8 +31,18 @@
 //   engine —— 测试可 headless 链接, 任何模块(编辑器/离线烘焙/热更)都能用。
 //
 // [线程契约]
-//   单所有者、无锁: 全部调用须同一线程(与 HandlePool 一致); 并发场景
-//   由调用方加锁。异步加载(infra::task::Future)与热重载为后续里程碑。
+//   单所有者: 注册表变更(create/evict/…)、状态迁移(finishLoad 注入)、
+//   异步完成处理(doPollAsync)须同一线程(与 HandlePool 一致); 并发场景
+//   由调用方加锁。Ready 后只读, 任意线程可并发读。
+//
+// [异步加载]
+//   requestAsync —— 立即返回句柄(状态 Loading), 字节在 WorkerPool 上读入;
+//   loadAsync    —— Future 式(可 co_await)与回调式两种消费;
+//   doPollAsync  —— 所有者线程每帧泵: 在此处理完成(状态迁移/回调/Future
+//                   解析都发生在这里, 保持单线程契约);
+//   cancelAsync  —— 取消在途请求(完成时落 Failed, 错误码 Cancelled)。
+//   Provider 须在首个异步请求前注册; 管理器析构前须经 doPollAsync 或
+//   析构自动取消(析构把在途请求全部以 Cancelled 收尾)。
 //
 // [使用]
 //   AssetManager Manager;
@@ -48,10 +58,12 @@
 #include <infra/common/Url.hpp>
 #include <infra/functions/GId.hpp>
 #include <infra/functions/HandlePool.hpp>
+#include <infra/task/Future.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -105,9 +117,13 @@ enum class EDeletePolicy : uint8_t {
 /** @brief 同步资产管理器: 加载 + 运行时注册表(Url/GId 双索引) + 生命周期。 */
 class PICTOR_CORE_API AssetManager {
 public:
-    AssetManager() = default;
+    /** @brief 异步加载完成回调(成功 = 句柄; 失败 = 错误码与消息)。 */
+    using AsyncLoadCallback = std::function<void(std::expected<AssetHandle, AssetError>)>;
+
+    AssetManager();
     AssetManager(AssetManager const&) = delete;
     AssetManager& operator=(AssetManager const&) = delete;
+    ~AssetManager();
 
     /** @brief 注册字节源 Provider(注册顺序即 isAuthorityFor 的询问顺序)。 */
     void registerProvider(std::unique_ptr<IAssetProvider> Provider);
@@ -116,6 +132,8 @@ public:
     /**
      * @brief 同步加载: 构造壳(类型按扩展名推断) → Provider 取字节 →
      *        finishLoad → 入注册表。缓存命中(同 Url)返回同一句柄。
+     * @note 该 Url 有异步加载在途(Loading)时返回 InvalidState ——
+     *       同步与异步加载同一 Url 不可混用。
      */
     [[nodiscard]] std::expected<AssetHandle, AssetError> loadSync(infra::Url const& InUrl);
 
@@ -125,6 +143,42 @@ public:
      */
     [[nodiscard]] std::expected<AssetHandle, AssetError>
     loadUser(std::string_view FilePath);
+
+    // ---- 异步加载 ----
+    /**
+     * @brief 发起异步加载: 立即返回句柄(状态 Loading; 失败路径同样返回
+     *        句柄, 经 doPollAsync 后落 Failed)。同 Url 重复请求返回同一句柄。
+     * @param Priority WorkerPool 入队优先级
+     * @note 字节由 infra::WorkerPool 读入(未初始化时降级为内联同步读);
+     *       完成处理经 doPollAsync 在所有者线程执行。
+     */
+    AssetHandle requestAsync(infra::Url const& InUrl,
+                             infra::EPriority Priority = infra::EPriority::Normal);
+
+    /**
+     * @brief Future 式异步加载: 多消费者可拷贝; co_await 得
+     *        expected<AssetHandle, TaskError>。
+     */
+    [[nodiscard]] infra::Future<AssetHandle>
+    loadAsync(infra::Url const& InUrl,
+              infra::EPriority Priority = infra::EPriority::Normal);
+
+    /** @brief 回调式异步加载(完成/失败时回调; 与 Future 式可混用)。 */
+    void loadAsync(infra::Url const& InUrl, AsyncLoadCallback Callback,
+                   infra::EPriority Priority = infra::EPriority::Normal);
+
+    /** @brief 取消在途请求(完成时状态 Failed, 错误码 Cancelled)。 */
+    void cancelAsync(AssetHandle Handle);
+
+    /**
+     * @brief 异步完成泵(所有者线程每帧调用): 处理 IO 完成 —— 状态迁移、
+     *        回调触发、Future 解析全部在此发生(单线程契约)。
+     * @return 本帧处理的完成数
+     */
+    size_t doPollAsync();
+
+    /** @brief 在途异步请求数(所有者线程读)。 */
+    [[nodiscard]] size_t pendingAsyncCount() const noexcept;
 
     // ---- 查询(句柄化) ----
     [[nodiscard]] std::optional<AssetHandle> find(infra::Url const& InUrl) const noexcept;
@@ -136,16 +190,16 @@ public:
     /** @brief 句柄存活性(世代计数校验)。 */
     [[nodiscard]] bool isAlive(AssetHandle Handle) const noexcept
     {
-        return Pool_.get(Handle) != nullptr;
+        return Pool.get(Handle) != nullptr;
     }
 
-    [[nodiscard]] size_t count() const noexcept { return Pool_.size(); }
+    [[nodiscard]] size_t count() const noexcept { return Pool.size(); }
 
     /** @brief 枚举全部存活资产(遍历期间不得变更注册表; 回调收 Asset&)。 */
     template <typename Fn>
     void doForEachAlive(Fn&& Callback)
     {
-        Pool_.doForEachAlive(std::forward<Fn>(Callback));
+        Pool.doForEachAlive(std::forward<Fn>(Callback));
     }
 
     /** @brief 运行时依赖扫描: 引用该 Url 的全部存活句柄。 */
@@ -161,14 +215,11 @@ public:
     create(infra::Url InUrl, EAssetType InType, T const& Native)
     {
         if (find(InUrl)) {
-            return std::unexpected(makeAssetError(
-                EAssetErrorCode::AlreadyExists,
-                "create: url already registered: " + std::string(InUrl.toString())));
+            return std::unexpected(AssetError{ .Code = EAssetErrorCode::AlreadyExists, .Message = "create: url already registered: " + std::string(InUrl.toString()) });
         }
         std::expected<Asset, std::string> Built = Asset::fromNative(InUrl, InType, Native);
         if (!Built) {
-            return std::unexpected(makeAssetError(
-                EAssetErrorCode::CodecFailed, std::move(Built.error())));
+            return std::unexpected(AssetError{ .Code = EAssetErrorCode::CodecFailed, .Message = std::move(Built.error()) });
         }
         return registerNew(std::move(*Built));
     }
@@ -209,15 +260,13 @@ public:
     template <typename T, typename Fn>
     [[nodiscard]] std::expected<void, AssetError> mutate(AssetHandle Handle, Fn&& Mutator)
     {
-        Asset* Target = Pool_.get(Handle);
+        Asset* Target = Pool.get(Handle);
         if (!Target) {
-            return std::unexpected(makeAssetError(
-                EAssetErrorCode::NotFound, "mutate: handle is dead"));
+            return std::unexpected(AssetError{ .Code = EAssetErrorCode::NotFound, .Message = "mutate: handle is dead" });
         }
         std::expected<void, std::string> Result = Target->template mutate<T>(std::forward<Fn>(Mutator));
         if (!Result) {
-            return std::unexpected(makeAssetError(
-                EAssetErrorCode::InvalidState, std::move(Result.error())));
+            return std::unexpected(AssetError{ .Code = EAssetErrorCode::InvalidState, .Message = std::move(Result.error()) });
         }
         return {};
     }
@@ -242,14 +291,24 @@ public:
     save(AssetHandle Handle, std::string_view FilePath) const;
 
 private:
+    struct AsyncLoadCore;   // 异步在途状态(定义于 AssetManager.cpp)
+    struct AsyncLoadRequest;
+    struct AsyncCompletion;
+    struct AsyncJobData;
+
     [[nodiscard]] AssetHandle registerNew(Asset InAsset);
     [[nodiscard]] std::expected<void, AssetError>
     removeSlot(AssetHandle Handle, bool RemoveIndexes);
 
-    infra::HandlePool<AssetSlotTag, Asset> Pool_;
-    std::unordered_map<uint64_t, AssetHandle> ByUrl_;   // Url.hash() 键
-    std::unordered_map<GId, AssetHandle> ById_;         // 持久身份索引
-    std::vector<std::unique_ptr<IAssetProvider>> Providers_;  // File/Http/Embedded
+    /** @brief 统一完成路径: 触发回调 + 解析 Future。 */
+    void doCompleteAsync(AsyncLoadRequest& Request,
+                         std::expected<AssetHandle, AssetError> Result);
+
+    infra::HandlePool<AssetSlotTag, Asset> Pool;
+    std::unordered_map<uint64_t, AssetHandle> ByUrl;   // Url.hash() 键
+    std::unordered_map<GId, AssetHandle> ById;         // 持久身份索引
+    std::vector<std::unique_ptr<IAssetProvider>> Providers;  // File/Http/Embedded
+    std::shared_ptr<AsyncLoadCore> Async;               // 在途请求/完成队列(见 cpp)
 };
 
 } // namespace infra::asset

@@ -23,20 +23,19 @@
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/translators/ITranslator.hpp>
 
-namespace infra::texture {
-
+namespace infra::texture{
 /** @brief 纹理资产类别常量(类别→含义的映射归本模块所有)。 */
 inline constexpr infra::asset::EAssetType TextureAssetType{infra::asset::EAssetType::Texture};
 
 /** @brief 容器纹理资产类别常量(KTX1/KTX2/DDS)。 */
 inline constexpr infra::asset::EAssetType TextureContainerAssetType{
-    infra::asset::EAssetType::TextureContainer};
+    infra::asset::EAssetType::TextureContainer
+};
 
 /**
  * @brief 显式注册纹理资产集成(两个 codec + 两个源翻译器)。
  * @note 重复调用幂等(codec 注册表拒绝同类别二次注册; 翻译器注册表按 id 去重)。
  */
-void registerAssetIntegration(infra::asset::TranslatorRegistry& Translators,
-                              infra::asset::AssetCodecRegistry& Codecs);
-
+void registerAssetIntegration(infra::asset::TranslatorRegistry &Translators,
+                              infra::asset::AssetCodecRegistry &Codecs);
 } // namespace infra::texture

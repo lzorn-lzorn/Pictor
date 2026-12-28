@@ -26,7 +26,7 @@ namespace infra::asset {
 
 class PICTOR_CORE_API MtlTranslator final : public ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "mtl.builtin";
     }

@@ -12,8 +12,8 @@
 #   wasm       — WebAssembly 宿主桥接(infra/wasm, header-only + WAMR vmlib),
 #                optional via PICTOR_WITH_WASM.
 #   tracer     — tracing/benchmarking, depends on common + containers.
-#   event      — event system: SingleThread/ThreadSafe buses + EventSystem registry,
-#                depends on common + containers + memory.
+#   eventbus   — 解耦角色化事件总线: EventHub 注册中心 + 角色表 + 每事件事件池,
+#                能力句柄保证单向性; depends on common + containers + memory + logger.
 #   logger     — 异步多线程日志系统: Logger 单例 + MPSC 环形队列 + 后台线程 /
 #                手动帧泵两种消费模式, 输出屏幕/编辑器控制台/程序控制台/文件.
 #   string     — string library, depends on common + math; Unicode heavy tables
@@ -35,7 +35,7 @@ add_subdirectory(memory)
 add_subdirectory(task)
 add_subdirectory(serde)
 add_subdirectory(tracer)
-add_subdirectory(event)
+add_subdirectory(eventbus)
 add_subdirectory(logger)
 add_subdirectory(string)
 add_subdirectory(asset)
@@ -53,7 +53,7 @@ endif()
 # target; include directories and compile features flow through the modules.
 #
 # Infra 是聚合归档: OBJECT 库(InfraCommonUrl / InfraMemory / InfraTask /
-# InfraFunctions / InfraEvent / InfraSerde / InfraStringUnicode)经 INTERFACE
+# InfraFunctions / InfraEventBus / InfraSerde / InfraStringUnicode)经 INTERFACE
 # 库链接时对象文件不会传播到最终链接行(CMake 限制), 因此以 $<TARGET_OBJECTS>
 # 聚合为单个静态归档; INTERFACE 模块(头文件库)经 PUBLIC 链接传播用法要求.
 add_library(Infra STATIC
@@ -63,11 +63,11 @@ add_library(Infra STATIC
     $<TARGET_OBJECTS:InfraAsset>
     $<TARGET_OBJECTS:InfraMemory>
     $<TARGET_OBJECTS:InfraTask>
-    $<TARGET_OBJECTS:InfraEvent>
+    $<TARGET_OBJECTS:InfraEventBus>
     $<TARGET_OBJECTS:InfraSerde>
     $<TARGET_OBJECTS:InfraStringUnicode>
 )
-target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraAsset InfraMemory InfraTask InfraSerde InfraTracer InfraEvent InfraLogger InfraString)
+target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraAsset InfraMemory InfraTask InfraSerde InfraTracer InfraEventBus InfraLogger InfraString)
 # 资产内容身份哈希(BLAKE3-256): 符号只被 InfraAsset 对象引用, 归档内解析;
 # PRIVATE(LINK_ONLY 传播)保证消费方链接行自动带上 Blake3 而不暴露其头.
 target_link_libraries(Infra PRIVATE Blake3)

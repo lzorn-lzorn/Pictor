@@ -31,7 +31,7 @@ namespace infra::audio {
 /** @brief WAV 源翻译器: 解析校验 + AudioData 负载产出。 */
 class PICTOR_CORE_API WavTranslator final : public infra::asset::ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override;
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override;
 
     [[nodiscard]] uint32_t version() const noexcept override;
 

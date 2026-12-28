@@ -51,24 +51,18 @@ std::expected<void, ImportError>
 ValidateMeshStep::run(Asset& AssetValue, PipelineContext const& Context)
 {
     if (AssetValue.type() != EAssetType::Mesh && AssetValue.type() != EAssetType::Scene) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::StepFailed, EImportStage::Pipeline,
-            std::string("mesh.validate: 类别 ") + std::string(assetTypeName(AssetValue.type()))
-                + " 不适用(仅 Mesh/Scene)"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = std::string("mesh.validate: 类别 ") + std::string(assetTypeName(AssetValue.type()))
+                + " 不适用(仅 Mesh/Scene)" });
     }
 
     if (AssetValue.type() == EAssetType::Mesh) {
         MeshData const* Mesh = AssetValue.as<MeshData>();
         if (!Mesh) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::StepFailed, EImportStage::Pipeline,
-                "mesh.validate: 解码失败: " + AssetValue.error()));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = "mesh.validate: 解码失败: " + AssetValue.error() });
         }
         std::string const Error = validateMesh(*Mesh, Context.Limits);
         if (!Error.empty()) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::StepFailed, EImportStage::Pipeline,
-                "mesh.validate: " + Error));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = "mesh.validate: " + Error });
         }
         Context.Diagnostics.push_back(
             "mesh.validate: 顶点 " + std::to_string(Mesh->Vertices.size())
@@ -78,21 +72,15 @@ ValidateMeshStep::run(Asset& AssetValue, PipelineContext const& Context)
 
     SceneData const* Scene = AssetValue.as<SceneData>();
     if (!Scene) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::StepFailed, EImportStage::Pipeline,
-            "mesh.validate: 场景解码失败: " + AssetValue.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = "mesh.validate: 场景解码失败: " + AssetValue.error() });
     }
     if (Scene->Objects.empty()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::StepFailed, EImportStage::Pipeline,
-            "mesh.validate: 场景无对象"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = "mesh.validate: 场景无对象" });
     }
     for (SceneObject const& Object : Scene->Objects) {
         std::string const Error = validateMesh(Object.Mesh, Context.Limits);
         if (!Error.empty()) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::StepFailed, EImportStage::Pipeline,
-                "mesh.validate: 对象 '" + Object.Name + "': " + Error));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = "mesh.validate: 对象 '" + Object.Name + "': " + Error });
         }
     }
     Context.Diagnostics.push_back(

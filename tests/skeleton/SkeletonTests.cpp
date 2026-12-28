@@ -571,7 +571,7 @@ TEST_CASE(GltfTranslatorHandlesExtensionAndMagic)
     std::byte const Magic[4] = {std::byte{0x67}, std::byte{0x6C}, std::byte{0x54},
                                 std::byte{0x46}};
     CHECK(Translator.handles(infra::Url::fromFile("noext"), Magic));
-    CHECK_EQ(Translator.translatorId(), "gltf.character");
+    CHECK_EQ(Translator.getTranslatorId(), "gltf.character");
     CHECK_EQ(Translator.version(), uint32_t{1});
 }
 

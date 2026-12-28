@@ -45,7 +45,7 @@ struct AssetRecord {
  */
 class PICTOR_CORE_API AssetDatabase {
 public:
-    /** @brief 数据库文件路径(缺省 "assets.db.json"; 首次 load/save 前可改)。 */
+    /** @brief 数据库文件路径(缺省 "intermediate/assets.db.json"; 首次 load/save 前可改)。 */
     void setPath(std::string Path) { PathValue = std::move(Path); }
     [[nodiscard]] std::string const& path() const noexcept { return PathValue; }
 
@@ -53,7 +53,7 @@ public:
     std::expected<void, ImportError> load();
 
     /** @brief 保存到 PathValue(原子写); 空路径 = 内存态不落盘。 */
-    std::expected<void, ImportError> save() const;
+    [[nodiscard]] std::expected<void, ImportError> save() const;
 
     /** @brief 插入/覆盖记录(同 Id 或同 (来源, 缓存键) 命中即覆盖)。 */
     void put(AssetRecord Record);
@@ -72,7 +72,7 @@ public:
     void clear() noexcept { Records.clear(); }
 
 private:
-    std::string PathValue{"assets.db.json"};
+    std::string PathValue{"intermediate/assets.db.json"};
     std::vector<AssetRecord> Records;
 };
 

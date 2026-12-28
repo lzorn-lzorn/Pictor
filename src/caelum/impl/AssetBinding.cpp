@@ -21,6 +21,8 @@
 
 namespace caelum::ui {
 
+using infra::asset::ImportError;
+
 namespace {
 
 inline constexpr std::string_view UISchema = "pictor.ui/1";
@@ -68,7 +70,7 @@ public:
  */
 class UIDescTranslator final : public infra::asset::ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "ui.caellum";
     }
@@ -116,10 +118,7 @@ public:
               infra::asset::TranslateContext const& Context) override
     {
         if (Bytes.size() > Context.Limits.MaxTextBytes) {
-            return std::unexpected(infra::asset::makeImportError(
-                infra::asset::EImportErrorCode::LimitExceeded,
-                infra::asset::EImportStage::Translate,
-                "ui: source exceeds MaxTextBytes"));
+            return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::LimitExceeded, .Stage = infra::asset::EImportStage::Translate, .Message = "ui: source exceeds MaxTextBytes" });
         }
         std::string_view const Text(
             reinterpret_cast<char const*>(Bytes.data()), Bytes.size());
@@ -129,23 +128,14 @@ public:
             infra::SerdeJsonEngine Engine;
             Adt = Engine.parse(Text);
         } catch (std::exception const& E) {
-            return std::unexpected(infra::asset::makeImportError(
-                infra::asset::EImportErrorCode::TranslateFailed,
-                infra::asset::EImportStage::Translate,
-                std::string("ui: JSON 解析失败: ") + E.what()));
+            return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::TranslateFailed, .Stage = infra::asset::EImportStage::Translate, .Message = std::string("ui: JSON 解析失败: ") + E.what() });
         }
         if (!Adt.isObject()) {
-            return std::unexpected(infra::asset::makeImportError(
-                infra::asset::EImportErrorCode::TranslateFailed,
-                infra::asset::EImportStage::Translate,
-                "ui: 顶层必须为对象"));
+            return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::TranslateFailed, .Stage = infra::asset::EImportStage::Translate, .Message = "ui: 顶层必须为对象" });
         }
         infra::SerdeADT const* Schema = Adt.find("schema");
         if (!Schema || !Schema->isString()) {
-            return std::unexpected(infra::asset::makeImportError(
-                infra::asset::EImportErrorCode::TranslateFailed,
-                infra::asset::EImportStage::Translate,
-                "ui: 缺少 \"schema\" 自描述"));
+            return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::TranslateFailed, .Stage = infra::asset::EImportStage::Translate, .Message = "ui: 缺少 \"schema\" 自描述" });
         }
         if (Schema->asString() != UISchema) {
             Context.Diagnostics.push_back(
@@ -192,9 +182,7 @@ public:
     run(infra::asset::Asset& AssetValue, infra::asset::PipelineContext const& Context) override
     {
         if (AssetValue.type() != UIDescAssetType) {
-            return std::unexpected(infra::asset::makeImportError(
-                infra::asset::EImportErrorCode::StepFailed, infra::asset::EImportStage::Pipeline,
-                "ui.extract_dependencies: 类别不适用"));
+            return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::StepFailed, .Stage = infra::asset::EImportStage::Pipeline, .Message = "ui.extract_dependencies: 类别不适用" });
         }
         std::string_view const Text(
             reinterpret_cast<char const*>(AssetValue.bytes().data()), AssetValue.bytes().size());
@@ -203,9 +191,7 @@ public:
             infra::SerdeJsonEngine Engine;
             Adt = Engine.parse(Text);
         } catch (std::exception const& E) {
-            return std::unexpected(infra::asset::makeImportError(
-                infra::asset::EImportErrorCode::StepFailed, infra::asset::EImportStage::Pipeline,
-                std::string("ui.extract_dependencies: JSON 解析失败: ") + E.what()));
+            return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::StepFailed, .Stage = infra::asset::EImportStage::Pipeline, .Message = std::string("ui.extract_dependencies: JSON 解析失败: ") + E.what() });
         }
 
         size_t Extracted = 0;

@@ -213,8 +213,8 @@ EAssetType Asset::inferTypeFromUrl(infra::Url const& InUrl) noexcept
 
 Asset::Asset(infra::Url InUrl, EAssetType InType)
 {
-    Impl_->SourceUrl = std::move(InUrl);
-    Impl_->Type = (InType == EAssetType::Unknown) ? inferTypeFromUrl(Impl_->SourceUrl) : InType;
+    ImplPtr->SourceUrl = std::move(InUrl);
+    ImplPtr->Type = (InType == EAssetType::Unknown) ? inferTypeFromUrl(ImplPtr->SourceUrl) : InType;
 }
 
 Asset Asset::fromUrl(infra::Url InUrl, EAssetType InType)
@@ -236,7 +236,7 @@ Asset Asset::fromBytes(infra::Url InUrl, EAssetType InType, std::span<std::byte 
 std::expected<void, std::string>
 Asset::finishLoad(std::vector<std::byte> Bytes, std::vector<AssetDependency> Dependencies)
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     if (Impl.State == EAssetState::Loaded || Impl.State == EAssetState::Ready) {
         return std::unexpected(
             "finishLoad: asset already has bytes (" + std::string(Impl.SourceUrl.toString()) + ")");
@@ -252,9 +252,17 @@ Asset::finishLoad(std::vector<std::byte> Bytes, std::vector<AssetDependency> Dep
     return {};
 }
 
+void Asset::markLoading()
+{
+    auto& Impl = *ImplPtr;
+    if (Impl.State == EAssetState::Empty) {
+        Impl.State = EAssetState::Loading;
+    }
+}
+
 void Asset::fail(std::string Reason)
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     Impl.Error = std::move(Reason);
     Impl.State = EAssetState::Failed;
 }
@@ -263,7 +271,7 @@ std::expected<void, std::string> Asset::addDependency(infra::Url Dependency,
                                                       EAssetDependencyRole Role,
                                                       uint64_t ContentHash)
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     if (Impl.State != EAssetState::Loaded && Impl.State != EAssetState::Ready) {
         return std::unexpected("addDependency: asset is not loaded");
     }
@@ -284,7 +292,7 @@ std::expected<void, std::string> Asset::addDependency(infra::Url Dependency,
 
 std::expected<void, std::string> Asset::removeDependency(infra::Url const& Dependency)
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     if (Impl.State != EAssetState::Loaded && Impl.State != EAssetState::Ready) {
         return std::unexpected("removeDependency: asset is not loaded");
     }
@@ -301,7 +309,7 @@ std::expected<void, std::string> Asset::removeDependency(infra::Url const& Depen
 
 bool Asset::decodeCached() const
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     IAssetCodec* Codec = AssetCodecRegistry::instance().find(Impl.Type);
     if (!Codec) {
         Impl.Error = "no codec registered for asset type '"
@@ -324,7 +332,7 @@ bool Asset::decodeCached() const
 
 Asset Asset::clone(infra::Url NewUrl) const
 {
-    auto const& Impl = *Impl_;
+    auto const& Impl = *ImplPtr;
     Asset Result(std::move(NewUrl), Impl.Type);
     if (Impl.State == EAssetState::Loaded || Impl.State == EAssetState::Ready) {
         // finishLoad 补发新身份(不携带 Impl.Id); 依赖与负载深拷贝
@@ -335,7 +343,7 @@ Asset Asset::clone(infra::Url NewUrl) const
 
 void Asset::unloadPayload()
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     if (Impl.State == EAssetState::Empty) {
         return;
     }
@@ -349,7 +357,7 @@ void Asset::unloadPayload()
 
 void Asset::unloadDecoded()
 {
-    auto& Impl = *Impl_;
+    auto& Impl = *ImplPtr;
     if (Impl.State == EAssetState::Ready) {
         Impl.Decoded = infra::Any{};
         Impl.State = EAssetState::Loaded;
@@ -360,9 +368,12 @@ void Asset::unloadDecoded()
 
 std::expected<std::vector<std::byte>, std::string> Asset::pack() const
 {
-    auto const& Impl = *Impl_;
+    auto const& Impl = *ImplPtr;
     if (Impl.State == EAssetState::Empty) {
         return std::unexpected("pack: asset has no bytes");
+    }
+    if (Impl.State == EAssetState::Loading) {
+        return std::unexpected("pack: asset still loading");
     }
     if (Impl.State == EAssetState::Failed) {
         return std::unexpected("pack: asset failed: " + Impl.Error);
@@ -560,7 +571,7 @@ Asset::unpack(std::span<std::byte const> Blob, infra::Url Origin) noexcept
         return std::unexpected(std::move(Load.error()));
     }
     if (HeaderId.isValid()) {
-        Result.Impl_->Id = HeaderId;
+        Result.ImplPtr->Id = HeaderId;
     }
     return Result;
 }

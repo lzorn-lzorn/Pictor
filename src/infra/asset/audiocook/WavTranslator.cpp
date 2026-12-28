@@ -22,7 +22,7 @@
 
 namespace infra::audio {
 
-std::string_view WavTranslator::translatorId() const noexcept
+std::string_view WavTranslator::getTranslatorId() const noexcept
 {
     return "wav.audio";
 }
@@ -72,36 +72,26 @@ WavTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                          infra::asset::TranslateContext const& Context)
 {
     if (Context.Stop.stop_requested()) {
-        return std::unexpected(infra::asset::makeImportError(
-            infra::asset::EImportErrorCode::Cancelled, infra::asset::EImportStage::Translate,
-            "wav.audio: cancelled"));
+        return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::Cancelled, .Stage = infra::asset::EImportStage::Translate, .Message = "wav.audio: cancelled" });
     }
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {
-        return std::unexpected(infra::asset::makeImportError(
-            infra::asset::EImportErrorCode::LimitExceeded, infra::asset::EImportStage::Translate,
-            "wav.audio: source exceeds MaxSourceBytes"));
+        return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::LimitExceeded, .Stage = infra::asset::EImportStage::Translate, .Message = "wav.audio: source exceeds MaxSourceBytes" });
     }
 
     std::expected<AudioData, std::string> Parsed = parseWav(Bytes);
     if (!Parsed) {
-        return std::unexpected(infra::asset::makeImportError(
-            infra::asset::EImportErrorCode::TranslateFailed, infra::asset::EImportStage::Translate,
-            "wav.audio: " + std::move(Parsed.error())));
+        return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::TranslateFailed, .Stage = infra::asset::EImportStage::Translate, .Message = "wav.audio: " + std::move(Parsed.error()) });
     }
 
     std::expected<std::vector<std::byte>, std::string> Blob = Parsed->serialize();
     if (!Blob) {
-        return std::unexpected(infra::asset::makeImportError(
-            infra::asset::EImportErrorCode::TranslateFailed, infra::asset::EImportStage::Translate,
-            "wav.audio: AudioData 序列化失败: " + std::move(Blob.error())));
+        return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::TranslateFailed, .Stage = infra::asset::EImportStage::Translate, .Message = "wav.audio: AudioData 序列化失败: " + std::move(Blob.error()) });
     }
 
     infra::asset::Asset Result(std::move(Source), infra::asset::EAssetType::Audio);
     std::expected<void, std::string> Finished = Result.finishLoad(std::move(*Blob));
     if (!Finished) {
-        return std::unexpected(infra::asset::makeImportError(
-            infra::asset::EImportErrorCode::TranslateFailed, infra::asset::EImportStage::Translate,
-            "wav.audio: 资产封装失败: " + std::move(Finished.error())));
+        return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::TranslateFailed, .Stage = infra::asset::EImportStage::Translate, .Message = "wav.audio: 资产封装失败: " + std::move(Finished.error()) });
     }
 
     Context.Diagnostics.push_back("wav.audio: " + std::string(audioFormatName(Parsed->Format))

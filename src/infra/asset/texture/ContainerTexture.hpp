@@ -25,29 +25,28 @@
 #include <string_view>
 #include <vector>
 
-namespace infra::texture {
-
+namespace infra::texture{
 /** @brief 容器类别。 */
 enum class EContainerKind : uint8_t {
     Unknown = 0,
-    Ktx1,   // «KTX 11» 旧版容器
-    Ktx2,   // 新版容器(支持 basis 超压缩)
-    Dds,    // DirectDraw Surface 容器
+    Ktx1, // «KTX 11» 旧版容器
+    Ktx2, // 新版容器(支持 basis 超压缩)
+    Dds,  // DirectDraw Surface 容器
 };
 
 /** @brief 校验后的容器纹理视图(元数据 + 原始字节, 透传负载)。 */
 struct PICTOR_CORE_API ContainerTexture {
-    EContainerKind Kind{EContainerKind::Unknown};
-    uint32_t Width{0};
-    uint32_t Height{0};
-    uint32_t Depth{0};
-    uint32_t MipLevels{0};
-    uint32_t FaceCount{0};
-    uint32_t LayerCount{0};
-    uint32_t PixelFormat{0};      // KTX2: VkFormat; KTX1: glInternalFormat; DDS: DXGI/FourCC
-    bool Supercompressed{false};  // basis 超压缩(仅 KTX2)
-    std::string FormatName;       // 诊断文本
-    std::vector<uint8_t> Bytes;   // 原始容器字节(与输入一致)
+    EContainerKind       Kind{EContainerKind::Unknown};
+    uint32_t             Width{0};
+    uint32_t             Height{0};
+    uint32_t             Depth{0};
+    uint32_t             MipLevels{0};
+    uint32_t             FaceCount{0};
+    uint32_t             LayerCount{0};
+    uint32_t             PixelFormat{0};         // KTX2: VkFormat; KTX1: glInternalFormat; DDS: DXGI/FourCC
+    bool                 Supercompressed{false}; // basis 超压缩(仅 KTX2)
+    std::string          FormatName;             // 诊断文本
+    std::vector<uint8_t> Bytes;                  // 原始容器字节(与输入一致)
 };
 
 /**
@@ -75,15 +74,17 @@ transcodeKtxToRgba8(std::span<std::byte const> Bytes, size_t MaxPixels) noexcept
 readKtxRgba8Pixels(std::span<std::byte const> Bytes, size_t MaxPixels) noexcept;
 
 /** @brief 容器类别诊断文本。 */
-[[nodiscard]] constexpr std::string_view containerKindName(EContainerKind Kind) noexcept
-{
+[[nodiscard]] constexpr std::string_view containerKindName(EContainerKind Kind) noexcept {
     using namespace std::string_view_literals;
     switch (Kind) {
-    case EContainerKind::Ktx1: return "ktx1"sv;
-    case EContainerKind::Ktx2: return "ktx2"sv;
-    case EContainerKind::Dds:  return "dds"sv;
-    default:                   return "unknown"sv;
+        case EContainerKind::Ktx1:
+            return "ktx1"sv;
+        case EContainerKind::Ktx2:
+            return "ktx2"sv;
+        case EContainerKind::Dds:
+            return "dds"sv;
+        default:
+            return "unknown"sv;
     }
 }
-
 } // namespace infra::texture

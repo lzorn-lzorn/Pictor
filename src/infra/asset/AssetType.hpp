@@ -44,10 +44,11 @@ enum class EAssetType : uint32_t {
 
 /** @brief 资产生命周期状态。 */
 enum class EAssetState : uint8_t {
-    Empty,   // 只有元数据(Url/类型), 字节尚未注入 —— "待加载壳"
-    Loaded,  // 字节已注入并通过哈希校验, 尚未解码
-    Ready,   // 已解码, 原生对象缓存, as<T>() 可用
-    Failed,  // 加载或解码失败, error() 记录原因(可重试)
+    Empty,    // 只有元数据(Url/类型), 字节尚未注入 —— "待加载壳"
+    Loading,  // 异步加载在途: 请求已发出, 字节尚未到达(句柄已可用)
+    Loaded,   // 字节已注入并通过哈希校验, 尚未解码
+    Ready,    // 已解码, 原生对象缓存, as<T>() 可用
+    Failed,   // 加载或解码失败, error() 记录原因(可重试)
 };
 
 /** @brief PAS1 封装头标志位。 */

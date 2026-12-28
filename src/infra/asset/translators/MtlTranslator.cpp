@@ -118,9 +118,7 @@ MtlTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                          TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::LimitExceeded, EImportStage::Translate,
-            "mtl: source exceeds MaxSourceBytes"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "mtl: source exceeds MaxSourceBytes" });
     }
 
     std::vector<MaterialBuilder> Materials;
@@ -138,8 +136,7 @@ MtlTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
         ++LineNumber;
 
         if (LineNumber % StopCheckInterval == 0 && Context.Stop.stop_requested()) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::Cancelled, EImportStage::Translate, "mtl: cancelled"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::Cancelled, .Stage = EImportStage::Translate, .Message = "mtl: cancelled" });
         }
         if (Line.size() > MaxLineBytes) {
             addDiagnostic(Context, Context.Diagnostics, LineNumber, "行过长, 已跳过",
@@ -193,9 +190,7 @@ MtlTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                 Current = Existing;
             } else {
                 if (Materials.size() >= MaxMaterials) {
-                    return std::unexpected(makeImportError(
-                        EImportErrorCode::LimitExceeded, EImportStage::Translate,
-                        "mtl: 材质数超过上限 " + std::to_string(MaxMaterials)));
+                    return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "mtl: 材质数超过上限 " + std::to_string(MaxMaterials) });
                 }
                 Materials.push_back(MaterialBuilder{});
                 Materials.back().Data.Name = std::string(Tokens[1]);
@@ -267,9 +262,7 @@ MtlTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
     }
 
     if (Materials.empty()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "mtl: 文件不含任何 newmtl 材质"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "mtl: 文件不含任何 newmtl 材质" });
     }
 
     MtlData Data;
@@ -288,17 +281,13 @@ MtlTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
 
     auto Blob = Data.serialize();
     if (!Blob) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "mtl: 材质库序列化失败: " + Blob.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "mtl: 材质库序列化失败: " + Blob.error() });
     }
 
     Asset Result(Source, EAssetType::MaterialLibrary);
     auto Finished = Result.finishLoad(std::move(*Blob), std::move(Dependencies));
     if (!Finished) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "mtl: 资产封装失败: " + Finished.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "mtl: 资产封装失败: " + Finished.error() });
     }
     return Result;
 }

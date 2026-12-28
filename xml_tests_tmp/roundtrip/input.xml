@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<root>
+    <player name="Knight" level="7">
+        <hp>42</hp>
+        <mp>12.5</mp>
+    </player>
+</root>

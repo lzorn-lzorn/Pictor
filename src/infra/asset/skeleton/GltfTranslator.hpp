@@ -45,7 +45,7 @@ namespace infra::skeleton {
  */
 class PICTOR_CORE_API GltfTranslator final : public infra::asset::ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "gltf.character";
     }

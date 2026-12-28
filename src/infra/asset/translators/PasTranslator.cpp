@@ -69,15 +69,11 @@ PasTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                          TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::LimitExceeded, EImportStage::Translate,
-            "pas: source exceeds MaxSourceBytes"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "pas: source exceeds MaxSourceBytes" });
     }
     auto Unpacked = Asset::unpack(Bytes, Source);
     if (!Unpacked) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "pas: " + Unpacked.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "pas: " + Unpacked.error() });
     }
     Asset Result = std::move(*Unpacked);
     Context.Diagnostics.push_back(

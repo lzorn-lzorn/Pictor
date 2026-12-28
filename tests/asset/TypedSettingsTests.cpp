@@ -44,7 +44,7 @@ namespace {
 /** @brief 直通翻译器: 认领 .rawtest, 负载 = 源字节。 */
 class RawTestTranslator final : public ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "raw.test";
     }
@@ -63,9 +63,7 @@ public:
               TranslateContext const& Context) override
     {
         if (Bytes.size() > Context.Limits.MaxSourceBytes) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::LimitExceeded, EImportStage::Translate,
-                "raw.test: 超限"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "raw.test: 超限" });
         }
         return Asset::fromBytes(std::move(Source), EAssetType::Unknown, Bytes);
     }
@@ -85,9 +83,7 @@ public:
                                          PipelineContext const& Context) override
     {
         if (!Context.Products) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::StepFailed, EImportStage::Pipeline,
-                "test.emit_byproducts: 无附加产物槽"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::StepFailed, .Stage = EImportStage::Pipeline, .Message = "test.emit_byproducts: 无附加产物槽" });
         }
         // 附带产物 1: 描述(依赖主产物)
         Asset Descriptor = Asset::fromBytes(

@@ -33,7 +33,7 @@ namespace infra::datatable {
 
 class PICTOR_CORE_API XlsxTableTranslator final : public infra::asset::ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "xlsx.datatable";
     }

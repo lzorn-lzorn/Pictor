@@ -71,8 +71,9 @@ AssetModule& AssetModule::self() noexcept
 void AssetModule::setRootDirectory(std::string_view Directory)
 {
     std::string const Root(Directory);
-    Cache.setDirectory(Root + "/cache/assets");
-    Database.setPath(Root + "/assets.db.json");
+    // 生成物(缓存/账本)统一归 intermediate/(devnote 约定, 且 .gitignore 已覆盖)
+    Cache.setDirectory(Root + "/intermediate/cache/assets");
+    Database.setPath(Root + "/intermediate/assets.db.json");
     // 新根目录下重新载入(文件不存在 = 空库; 旧内存记录已被 put 语义覆盖亦可)
     [[maybe_unused]] auto Loaded = Database.load();
 }
@@ -93,9 +94,7 @@ AssetModule::importAndRegister(std::string_view Path,
     if (std::optional<infra::asset::Asset> const Registered = Manager.asset(Handle)) {
         return *Registered;
     }
-    return std::unexpected(infra::asset::makeImportError(
-        infra::asset::EImportErrorCode::InvalidInput, infra::asset::EImportStage::Commit,
-        "importAndRegister: 资产注册后不可访问(内部错误)"));
+    return std::unexpected(infra::asset::ImportError{ .Code = infra::asset::EImportErrorCode::InvalidInput, .Stage = infra::asset::EImportStage::Commit, .Message = "importAndRegister: 资产注册后不可访问(内部错误)" });
 }
 
 } // namespace pictor

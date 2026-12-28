@@ -682,19 +682,13 @@ GltfTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                           TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::LimitExceeded, EImportStage::Translate,
-            "gltf.character: source exceeds MaxSourceBytes"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "gltf.character: source exceeds MaxSourceBytes" });
     }
     if (Bytes.empty()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::InvalidInput, EImportStage::Translate,
-            "gltf.character: empty source"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::InvalidInput, .Stage = EImportStage::Translate, .Message = "gltf.character: empty source" });
     }
     if (Context.Stop.stop_requested()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::Cancelled, EImportStage::Translate,
-            "gltf.character: cancelled"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::Cancelled, .Stage = EImportStage::Translate, .Message = "gltf.character: cancelled" });
     }
 
     tg3_parse_options Options;
@@ -710,14 +704,10 @@ GltfTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
         Model.get(), Errors.get(), reinterpret_cast<uint8_t const*>(Bytes.data()),
         Bytes.size(), "", 0, &Options);
     if (Code != TG3_OK || Errors.has_error()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "gltf.character: glTF 解析失败: " + firstParseError(*Errors.get())));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "gltf.character: glTF 解析失败: " + firstParseError(*Errors.get()) });
     }
     if (Context.Stop.stop_requested()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::Cancelled, EImportStage::Translate,
-            "gltf.character: cancelled"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::Cancelled, .Stage = EImportStage::Translate, .Message = "gltf.character: cancelled" });
     }
 
     tg3_model const* Parsed = Model.get();
@@ -725,16 +715,12 @@ GltfTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
 
     // —— 骨架: 第一个 skin ——
     if (Parsed->skins_count == 0) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "gltf.character: 源文件不含 skin"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "gltf.character: 源文件不含 skin" });
     }
     std::expected<SkeletonData, std::string> Skeleton =
         buildSkeleton(*Parsed, Parsed->skins[0], Context.Limits.MaxSceneObjects);
     if (!Skeleton) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "gltf.character: 骨架构建失败: " + Skeleton.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "gltf.character: 骨架构建失败: " + Skeleton.error() });
     }
 
     CharacterAsset Character;
@@ -743,9 +729,7 @@ GltfTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
     // —— 蒙皮网格: 第一个具备蒙皮属性的 primitive ——
     for (uint32_t MeshIndex = 0; MeshIndex < Parsed->meshes_count; ++MeshIndex) {
         if (Context.Stop.stop_requested()) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::Cancelled, EImportStage::Translate,
-                "gltf.character: cancelled"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::Cancelled, .Stage = EImportStage::Translate, .Message = "gltf.character: cancelled" });
         }
         tg3_mesh const& Mesh = Parsed->meshes[MeshIndex];
         bool Added = false;
@@ -760,9 +744,7 @@ GltfTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
             }
             if (Built.error().find("MaxMesh") != std::string::npos
                 || Built.error().find("resource limit") != std::string::npos) {
-                return std::unexpected(makeImportError(
-                    EImportErrorCode::LimitExceeded, EImportStage::Translate,
-                    "gltf.character: " + Built.error()));
+                return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "gltf.character: " + Built.error() });
             }
             Diag.push("网格 " + std::to_string(MeshIndex) + " primitive "
                       + std::to_string(PrimitiveIndex) + ": " + Built.error());
@@ -790,26 +772,20 @@ GltfTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
     for (uint32_t AnimationIndex = 0; AnimationIndex < Parsed->animations_count;
          ++AnimationIndex) {
         if (Context.Stop.stop_requested()) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::Cancelled, EImportStage::Translate,
-                "gltf.character: cancelled"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::Cancelled, .Stage = EImportStage::Translate, .Message = "gltf.character: cancelled" });
         }
         std::expected<AnimationClipData, std::string> Clip = buildClip(
             *Parsed, Parsed->animations[AnimationIndex], AnimationIndex, NodeToBone,
             Context.Limits, Diag);
         if (!Clip) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::TranslateFailed, EImportStage::Translate,
-                "gltf.character: 动画构建失败: " + Clip.error()));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "gltf.character: 动画构建失败: " + Clip.error() });
         }
         Character.Clips.push_back(std::move(*Clip));
     }
 
     std::expected<std::vector<std::byte>, std::string> Blob = Character.serialize();
     if (!Blob) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "gltf.character: 角色序列化失败: " + Blob.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "gltf.character: 角色序列化失败: " + Blob.error() });
     }
     return Asset::fromBytes(std::move(Source), EAssetType::Skeleton, *Blob);
 }

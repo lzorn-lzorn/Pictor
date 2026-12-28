@@ -17,8 +17,7 @@ namespace {
 
 [[nodiscard]] ImportError ioError(std::string Message)
 {
-    return makeImportError(EImportErrorCode::CacheIoFailed, EImportStage::Commit,
-                           std::move(Message));
+    return ImportError{ .Code = EImportErrorCode::CacheIoFailed, .Stage = EImportStage::Commit, .Message = std::move(Message) };
 }
 
 [[nodiscard]] std::string toHex(uint64_t Value) noexcept
@@ -33,7 +32,7 @@ namespace {
 
 } // namespace
 
-std::string AssetCache::fileNameFor(uint64_t Key) noexcept
+std::string AssetCache::getFileNameFor(uint64_t Key) noexcept
 {
     return toHex(Key) + ".asset";
 }
@@ -41,7 +40,7 @@ std::string AssetCache::fileNameFor(uint64_t Key) noexcept
 std::expected<std::vector<std::byte>, ImportError> AssetCache::load(uint64_t Key) const
 {
     std::filesystem::path const Path =
-        std::filesystem::path(DirectoryValue) / fileNameFor(Key);
+        std::filesystem::path(DirectoryValue) / getFileNameFor(Key);
     std::ifstream Stream(Path, std::ios::binary | std::ios::ate);
     if (!Stream) {
         return std::unexpected(ioError("cache load: cannot open " + Path.string()));
@@ -73,9 +72,9 @@ std::expected<void, ImportError> AssetCache::store(uint64_t Key,
                                        + ErrorCode.message()));
     }
 
-    std::filesystem::path const FinalPath = Directory / fileNameFor(Key);
+    std::filesystem::path const FinalPath = Directory / getFileNameFor(Key);
     std::filesystem::path const TempPath =
-        Directory / (fileNameFor(Key) + ".tmp");
+        Directory / (getFileNameFor(Key) + ".tmp");
     {
         std::ofstream Stream(TempPath, std::ios::binary | std::ios::trunc);
         if (!Stream) {

@@ -72,8 +72,7 @@ struct DatatableFixture {
         infra::Url const Source = infra::Url::parse(Name);
         infra::asset::ITranslator* const Translator = Translators.findFor(Source, Bytes.first(0));
         if (!Translator) {
-            return std::unexpected(infra::asset::makeImportError(
-                EImportErrorCode::NoTranslator, EImportStage::Probe, "no translator"));
+            return std::unexpected(infra::asset::ImportError{ .Code = EImportErrorCode::NoTranslator, .Stage = EImportStage::Probe, .Message = "no translator" });
         }
         TranslateContext Context{Settings, Limits, {}, Diagnostics};
         return Translator->translate(Source, Bytes, Context);

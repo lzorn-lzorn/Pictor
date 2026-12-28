@@ -28,6 +28,7 @@ enum class EAssetErrorCode : uint8_t {
     NoCodec,          // 类别无注册编解码器
     CodecFailed,      // 编解码执行失败(原因入 Message)
     IoFailed,         // 文件读写失败
+    Cancelled,        // 异步加载被取消
     InvalidArgument,  // 参数非法(空 Url/空路径等)
 };
 
@@ -39,10 +40,8 @@ struct AssetError {
     [[nodiscard]] explicit operator bool() const noexcept { return !isOk(); }
 };
 
-[[nodiscard]] inline AssetError makeAssetError(EAssetErrorCode Code, std::string Message)
-{
-    return AssetError{Code, std::move(Message)};
-}
+// 构造约定: 直接聚合初始化(优先 C++20 指定初始化), 例如
+//   AssetError{ .Code = EAssetErrorCode::NotFound, .Message = std::move(Message) }
 
 /** @brief 错误码诊断文本(未知取值返回 "unknown")。 */
 [[nodiscard]] constexpr std::string_view assetErrorCodeName(EAssetErrorCode Code) noexcept
@@ -57,6 +56,7 @@ struct AssetError {
     case EAssetErrorCode::NoCodec:         return "noCodec"sv;
     case EAssetErrorCode::CodecFailed:     return "codecFailed"sv;
     case EAssetErrorCode::IoFailed:        return "ioFailed"sv;
+    case EAssetErrorCode::Cancelled:       return "cancelled"sv;
     case EAssetErrorCode::InvalidArgument: return "invalidArgument"sv;
     default:                               return "unknown"sv;
     }

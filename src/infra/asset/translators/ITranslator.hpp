@@ -1,6 +1,5 @@
 #pragma once
 
-#include <infra/common/Export.hpp>
 // ============================================================================
 // ITranslator.hpp — 格式翻译层: 唯一认识源格式的扩展点(infra/asset 模块)
 // ============================================================================
@@ -19,6 +18,7 @@
 //   translate 通过 TranslateContext 获得 stop_token(协作检查点)与共享诊断
 //   容器(可恢复告警; 每条带行号/节点定位)。致命失败走返回值 ImportError。
 
+#include <infra/common/Export.hpp>
 #include <infra/asset/Asset.hpp>
 #include <infra/asset/ImportError.hpp>
 #include <infra/asset/ImportSettings.hpp>
@@ -45,28 +45,28 @@ struct TranslateContext {
 };
 
 /**
- * @brief 格式翻译器接口: 源字节 → 格式无关 Asset。
- * @note 翻译器必须: ① 入口自检输入大小; ② 全程遵守 Limits; ③ 定期检查
- *       Stop; ④ 实现为可重入(无静态可变状态, 多任务可并行翻译)。
+ * @brief 格式翻译器接口: 源字节 -> 格式无关 Asset。
+ * @note 翻译器必须: 
+ *      1 入口自检输入大小; 
+ *      2 全程遵守 Limits; 
+ *      3 定期检查 Stop;
+ *      4 实现为可重入(无静态可变状态, 多任务可并行翻译)
  */
 class PICTOR_CORE_API ITranslator {
 public:
     virtual ~ITranslator() = default;
 
     /** @brief 翻译器身份(缓存键分量; 保持稳定, 如 "obj.builtin")。 */
-    [[nodiscard]] virtual std::string_view translatorId() const noexcept = 0;
+    [[nodiscard]] virtual std::string_view getTranslatorId() const noexcept = 0;
 
     /** @brief 语义版本(算法/输出变化必须递增; 缓存键分量)。 */
     [[nodiscard]] virtual uint32_t version() const noexcept = 0;
 
     /** @brief 是否认领该源(扩展名 + 头字节嗅探; HeadBytes 最多 64 字节)。 */
-    [[nodiscard]] virtual bool handles(infra::Url const& Source,
-                                       std::span<std::byte const> HeadBytes) const noexcept = 0;
+    [[nodiscard]] virtual bool handles(infra::Url const& Source, std::span<std::byte const> HeadBytes) const noexcept = 0;
 
     /** @brief 执行翻译; 失败返回 ImportError(Stage=Translate)。 */
-    virtual std::expected<Asset, ImportError>
-    translate(infra::Url Source, std::span<std::byte const> Bytes,
-              TranslateContext const& Context) = 0;
+    virtual std::expected<Asset, ImportError> translate(infra::Url Source, std::span<std::byte const> Bytes, TranslateContext const& Context) = 0;
 };
 
 /** @brief 翻译器注册表(实例注入; 注册顺序即询问顺序; 单所有者, 不可拷贝)。 */
@@ -82,8 +82,7 @@ public:
     bool add(std::unique_ptr<ITranslator> Translator);
 
     /** @brief 按注册顺序询问 handles, 返回第一个认领者; 无认领者返回 nullptr。 */
-    [[nodiscard]] ITranslator* findFor(infra::Url const& Source,
-                                       std::span<std::byte const> HeadBytes) const noexcept;
+    [[nodiscard]] ITranslator* findFor(infra::Url const& Source, std::span<std::byte const> HeadBytes) const noexcept;
 
     [[nodiscard]] size_t size() const noexcept { return Translators.size(); }
 

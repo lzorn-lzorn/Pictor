@@ -37,8 +37,7 @@ struct TranslatorFixture {
             reinterpret_cast<std::byte const*>(Text.data()), Text.size());
         ITranslator* const Translator = Registry.findFor(Source, Bytes.first(0));
         if (!Translator) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::NoTranslator, EImportStage::Probe, "no translator"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::NoTranslator, .Stage = EImportStage::Probe, .Message = "no translator" });
         }
         TranslateContext Context{Settings, Limits, {}, Diagnostics};
         auto Result = Translator->translate(Source, Bytes, Context);

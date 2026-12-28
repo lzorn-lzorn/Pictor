@@ -87,11 +87,10 @@
 
 #include <infra/tracer/Benchmark.hpp>
 
-// ============================ event: 事件系统 ==============================
+// ========================== eventbus: 事件总线 =============================
 
-#include <infra/event/Event.hpp>
-#include <infra/event/EventBus.hpp>
-#include <infra/event/EventSystem.hpp>
+#include <infra/eventbus/Event.hpp>
+#include <infra/eventbus/EventHub.hpp>
 
 // ============================ string: 字符串 ===============================
 

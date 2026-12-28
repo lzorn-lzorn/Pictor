@@ -20,7 +20,7 @@ namespace infra::asset {
 
 class PICTOR_CORE_API PasTranslator final : public ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "pas.builtin";
     }

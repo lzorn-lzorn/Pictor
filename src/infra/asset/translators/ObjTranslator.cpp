@@ -374,9 +374,7 @@ void parseFace(ParseState& State, std::span<std::string_view const> Tokens)
         }
     }
     if (NonEmpty.empty()) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "obj: 没有可用的几何(全部面被跳过或文件无面)"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "obj: 没有可用的几何(全部面被跳过或文件无面)" });
     }
 
     if (NonEmpty.size() == 1) {
@@ -386,9 +384,7 @@ void parseFace(ParseState& State, std::span<std::string_view const> Tokens)
         Mesh.Bounds = NonEmpty[0]->Bounds;
         auto Blob = Mesh.serialize();
         if (!Blob) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::TranslateFailed, EImportStage::Translate,
-                "obj: 网格序列化失败: " + Blob.error()));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "obj: 网格序列化失败: " + Blob.error() });
         }
         return Asset::fromBytes(Source, EAssetType::Mesh, *Blob);
     }
@@ -405,9 +401,7 @@ void parseFace(ParseState& State, std::span<std::string_view const> Tokens)
     }
     auto Blob = Scene.serialize();
     if (!Blob) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::TranslateFailed, EImportStage::Translate,
-            "obj: 场景序列化失败: " + Blob.error()));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::TranslateFailed, .Stage = EImportStage::Translate, .Message = "obj: 场景序列化失败: " + Blob.error() });
     }
     return Asset::fromBytes(Source, EAssetType::Scene, *Blob);
 }
@@ -440,9 +434,7 @@ ObjTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
                          TranslateContext const& Context)
 {
     if (Bytes.size() > Context.Limits.MaxSourceBytes) {
-        return std::unexpected(makeImportError(
-            EImportErrorCode::LimitExceeded, EImportStage::Translate,
-            "obj: source exceeds MaxSourceBytes"));
+        return std::unexpected(ImportError{ .Code = EImportErrorCode::LimitExceeded, .Stage = EImportStage::Translate, .Message = "obj: source exceeds MaxSourceBytes" });
     }
 
     ParseState State{Context};
@@ -459,8 +451,7 @@ ObjTranslator::translate(infra::Url Source, std::span<std::byte const> Bytes,
         ++State.LineNumber;
 
         if (State.LineNumber % StopCheckInterval == 0 && Context.Stop.stop_requested()) {
-            return std::unexpected(makeImportError(
-                EImportErrorCode::Cancelled, EImportStage::Translate, "obj: cancelled"));
+            return std::unexpected(ImportError{ .Code = EImportErrorCode::Cancelled, .Stage = EImportStage::Translate, .Message = "obj: cancelled" });
         }
         if (Line.size() > MaxLineBytes) {
             addDiagnostic(State, "行过长, 已跳过");

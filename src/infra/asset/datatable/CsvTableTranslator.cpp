@@ -36,7 +36,7 @@ namespace {
 
 using infra::asset::EImportErrorCode;
 using infra::asset::EImportStage;
-using infra::asset::makeImportError;
+using infra::asset::ImportError;
 
 /** @brief CSV 列数上限(翻译器常量; 与 Xlsx 翻译器一致)。 */
 constexpr size_t GsMaxTableColumns = 256;
@@ -79,7 +79,7 @@ std::string doFileStem(std::string_view Path)
 /** @brief 失败快捷构造(Translate 阶段)。 */
 infra::asset::ImportError doFail(EImportErrorCode Code, std::string Message)
 {
-    return makeImportError(Code, EImportStage::Translate, std::move(Message));
+    return ImportError{ .Code = Code, .Stage = EImportStage::Translate, .Message = std::move(Message) };
 }
 
 } // namespace

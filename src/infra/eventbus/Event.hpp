@@ -1,18 +1,18 @@
 // Event.hpp — 事件类型系统:编译期约束、无 RTTI 类型注册表、128B 事件包。
 //
 // 时机模型(编译期 / 运行期分工):
-//   编译期 —— 事件身份(模板参数)、约束检查(event / interruptible_event concept)、
-//            内联 vs 池化、可中断回调签名适配;
+//   编译期 —— 事件身份(模板参数)、约束检查(Event / InterruptibleEvent concept)、
+//            内联 vs 池化、可消费回调签名适配;
 //   运行期 —— 稠密索引:首次接触时经函数局部静态分配【仅一次】,此后恒定,
 //            热路径只读数字,永不比较字符串。
 //
-// 多总线修正:事件类型获得全局稠密索引,每个总线用该索引寻址【自己的】表头数组,
+// 多总线修正:事件类型获得全局稠密索引,每个总线用该索引寻址【自己的】槽位表,
 // 支持任意数量的总线实例而互不串表。
 //
-// 无 RTTI:类型名来自编译器内建宏(infra/event/impl/TypeName.hpp),
+// 无 RTTI:类型名来自编译器内建宏(infra/eventbus/impl/TypeName.hpp),
 // 不使用 typeid / dynamic_cast(-fno-rtti 兼容)。
 //
-// Created by Lzorn on 2026/12/5.
+// Created by Lzorn on 2026/12/5.(目录重命名与角色化重构于 2026/12/28)
 
 #ifndef PICTOR_EVENT_HPP
 #define PICTOR_EVENT_HPP
@@ -29,33 +29,36 @@
 #include <utility>
 #include <vector>
 
-#include <infra/event/impl/TypeName.hpp>
+#include <infra/eventbus/impl/TypeName.hpp>
+#include <infra/memory/MemoryAllocator.hpp>
 
 namespace infra {
 
 // ---- 编译期约束 ----
 template <typename EventType>
-concept event = std::is_nothrow_move_constructible_v<EventType>
+concept Event = std::is_nothrow_move_constructible_v<EventType>
     && std::is_nothrow_move_assignable_v<EventType>  // inbox 队列: 认领后移动构造与移动赋值都会发生, 均须无抛
     && !std::is_polymorphic_v<EventType>   // 禁止使用虚函数
     && alignof(EventType) <= 16            // 内联缓冲 / 池槽位的对齐上限
     && (sizeof(EventType) >= 1 && sizeof(EventType) <= 1024);
 
 // 可中断事件(输入路由类):事件类型声明 static constexpr bool IsInterruptible = true;
-// 回调签名自动适配为 void(const E&, bool& Consumed),任一订阅者置位即停止后续扇出。
+// 具备发布资格的订阅者回调适配为 void(const E&, bool& Consumed),置位即停止后续扇出;
+// 纯监听者回调恒为 void(const E&),不可消费、不可中止。
 template <class EventType>
-concept interruptible_event =
+concept InterruptibleEvent =
     requires { EventType::IsInterruptible; } && EventType::IsInterruptible;
 
 // ---- 布局常量 ----
-inline constexpr size_t   InlineSize    = 96;    // ≤96B 内联,零分配
-inline constexpr size_t   MaxPayloadSize = 1024; // 超大事件上限(池槽位大小)
-inline constexpr uint32_t InboxCapacity = 2048;  // 跨线程队列容量(编译期常量,须 2 的幂)
+inline constexpr size_t   InlineSize     = 96;    // ≤96B 内联,零分配
+inline constexpr size_t   MaxPayloadSize = 1024;  // 超大事件上限(池槽位大小)
+inline constexpr uint32_t InboxCapacity  = 2048;  // 跨线程队列容量(编译期常量,须 2 的幂)
 inline constexpr uint32_t EmptyNodeIndex = 0xFFFFFFFFu;
-inline constexpr uint8_t  ConsumedFlag = 0x1u;   // 可中断事件:已消费,停止扇出
-inline constexpr uint8_t  PooledFlag   = 0x2u;   // 负载在超大池中
+inline constexpr uint8_t  ConsumedFlag   = 0x1u;   // 可中断事件:已消费,停止扇出
+inline constexpr uint8_t  PooledFlag     = 0x2u;   // 负载在超大池中
 
 // ---- 类型注册表:名字与索引的双向映射 + 负载析构分派(全部冷路径) ----
+// 分配器: 名字表与钩子表经 EngineAllocator 走 infra 分配器管线。
 class EventTypeRegistry {
 public:
     static EventTypeRegistry& instance() {
@@ -66,7 +69,7 @@ public:
     // 注册事件类型,返回全局稠密索引。每类型仅调用一次(线程安全)。
     uint32_t acquire(std::string_view Name, void (*DestroyFn)(void*)) {
         std::lock_guard Lock(Mutex);
-        const uint32_t Idx = static_cast<uint32_t>(Names.size());
+        uint32_t const Idx = static_cast<uint32_t>(Names.size());
         Names.emplace_back(Name);
         DestroyFns.push_back(DestroyFn);
         return Idx;
@@ -104,8 +107,8 @@ public:
 
 private:
     mutable std::mutex Mutex;
-    std::vector<std::string> Names;
-    std::vector<void (*)(void*)> DestroyFns;
+    std::vector<std::string, EngineAllocator<std::string>> Names;
+    std::vector<void (*)(void*), EngineAllocator<void (*)(void*)>> DestroyFns;
 };
 
 // 每事件类型的负载析构(编译期生成;平凡类型退化为空操作)。
@@ -126,12 +129,12 @@ void moveConstructPayload(void* Dst, void* Src) noexcept {
 // 每个事件类型一份:编译期元数据 + 运行期一次性索引。
 template <class EventType>
 struct EventMetaInfo {
-    static constexpr bool IsInterruptible = interruptible_event<EventType>;
+    static constexpr bool IsInterruptible = InterruptibleEvent<EventType>;
     static constexpr bool IsInlineSize    = sizeof(EventType) <= InlineSize;
 
     // 运行期确定、但只确定一次;之后每次调用返回同一常量值。
     [[nodiscard]] static uint32_t index() noexcept {
-        static const uint32_t Idx = EventTypeRegistry::instance().acquire(
+        static uint32_t const Idx = EventTypeRegistry::instance().acquire(
             impl::stripTypeName(impl::typeName<EventType>()), &destroyPayload<EventType>);
         return Idx;
     }
@@ -145,8 +148,8 @@ struct EventMetaInfo {
 //                 构造; 源保留已移动对象(其析构仍有效, 由源自身 Dtor 负责);
 //   * 池化负载 —— 对象驻留池槽位(地址稳定), 移动即所有权整体转移(对象原地
 //                 不动), 源被置空 —— 不再持有池槽, 杜绝双释放。
-// 析构仅销毁负载; 池槽归还由 EventBus::release 在销毁后另行完成(总线析构时
-// 先排空队列再销毁池, 兜底路径不归还槽位亦安全 —— 池随总线整体消亡)。
+// 析构仅销毁负载; 池槽归还由 EventBus 的 release 在销毁后另行完成(总线析构时
+// 先排空队列再销毁槽位, 兜底路径不归还槽位亦安全 —— 池随槽位整体消亡)。
 struct alignas(16) EventPacket {
     uint32_t  TypeIndex   = 0;    // 全局稠密事件索引
     uint16_t  PayloadSize = 0;    // sizeof(E),调试/断言用
@@ -175,7 +178,7 @@ struct alignas(16) EventPacket {
     }
     ~EventPacket() { destroySelf(); }
 
-    // 销毁自身负载并清空生命周期钩子(不归还池槽: 归还需访问池实例, 由
+    // 销毁自身负载并清空生命周期钩子(不归还池槽: 归还需访问槽位池, 由
     // EventBus::release 完成; 此处保证负载被正确析构、包可安全复用/析构)。
     void destroySelf() noexcept {
         if (Dtor != nullptr) {
@@ -225,26 +228,6 @@ static_assert(sizeof(EventPacket) == 128,
               "EventPacket 布局:16B 头 + 96B 内联 + 16B 生命周期钩子,alignas(16)");
 static_assert(std::is_nothrow_move_constructible_v<EventPacket>);
 static_assert(std::is_nothrow_move_assignable_v<EventPacket>);
-
-// ---- 订阅节点(驻留 ObjectPool;链表链接用池下标,重分配零失效) ----
-// 注:代数(防令牌 ABA)不放在节点内 —— 槽位被 ObjectPool 复用重建时字段会重置,
-//     必须由总线侧并行维护 Generations 数组,见 EventBus.hpp。
-struct SubscriptNode {
-    uint32_t Next      = EmptyNodeIndex;
-    uint32_t Prev      = EmptyNodeIndex;
-    uint32_t TypeIndex = 0;
-    void (*Fn)(EventPacket&, void*) = nullptr;  // 派发热路径:一次间接调用
-    void* Userdata    = nullptr;
-    void (*DeleteUser)(void*) = nullptr;        // thunk 用户数据析构(自由函数为 nullptr)
-    uint32_t TimesRemaining = 0;                // 限次订阅剩余次数(0 = 无限;
-                                                // subscribeOnce = 1,subscribeFor = N)
-    bool   IsTombstone = false;                 // 派发中退订:只打标,flush 末尾清扫
-};
-
-struct TypeSlot {
-    uint32_t Head = EmptyNodeIndex;
-    uint32_t Tail = EmptyNodeIndex;
-};
 
 } // namespace infra
 

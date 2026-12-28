@@ -7,6 +7,7 @@ add_executable(AssetTests
     TestMain.cpp
     AssetEnvelopeTests.cpp
     AssetManagerTests.cpp
+    AsyncLoadTests.cpp
     TypedSettingsTests.cpp
     MeshDataTests.cpp
     ObjTranslatorTests.cpp

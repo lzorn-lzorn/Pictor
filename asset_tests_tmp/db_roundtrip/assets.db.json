@@ -2,7 +2,7 @@
 	"schema": "pictor.assetdb/1",
 	"records": [
 		{
-			"id": "65E77210-52AD-415E-EE83-0000A5BE",
+			"id": "40DEC89B-3A9A-46BD-906D-000005BE",
 			"source": "content/a.obj",
 			"source_hash": 100,
 			"cache_key": 43945,

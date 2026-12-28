@@ -1,6 +1,5 @@
 #pragma once
 
-#include <infra/common/Export.hpp>
 // ============================================================================
 // AssetCache.hpp — 内容寻址产物缓存(infra/asset 模块)
 // ============================================================================
@@ -14,6 +13,7 @@
 //
 // [目录布局] <Directory>/<16 位小写 hex>.asset(统一 .asset 后缀)
 
+#include <infra/common/Export.hpp>
 #include <infra/asset/ImportError.hpp>
 
 #include <cstdint>
@@ -34,7 +34,7 @@ struct CachePruneStats {
 
 class PICTOR_CORE_API AssetCache {
 public:
-    /** @brief 产物目录(缺省 "cache/assets"; 首次 store 前可改)。 */
+    /** @brief 产物目录(缺省 "intermediate/cache/assets"; 首次 store 前可改)。 */
     void setDirectory(std::string Directory) { DirectoryValue = std::move(Directory); }
     [[nodiscard]] std::string const& directory() const noexcept { return DirectoryValue; }
 
@@ -42,8 +42,7 @@ public:
     [[nodiscard]] std::expected<std::vector<std::byte>, ImportError> load(uint64_t Key) const;
 
     /** @brief 原子写条目; 超 MaxEntryBytes 或 IO 失败返回 CacheIoFailed。 */
-    std::expected<void, ImportError> store(uint64_t Key, std::span<std::byte const> Blob,
-                                           size_t MaxEntryBytes);
+    std::expected<void, ImportError> store(uint64_t Key, std::span<std::byte const> Blob, size_t MaxEntryBytes);
 
     /**
      * @brief 清理: 数据库无记录的缓存条目 + 残留临时文件(原子写中断产物)。
@@ -52,10 +51,10 @@ public:
     [[nodiscard]] CachePruneStats pruneUnreferenced(AssetDatabase const& Database) const;
 
     /** @brief 键 → 文件名(小写 16 位 hex + ".asset")。 */
-    [[nodiscard]] static std::string fileNameFor(uint64_t Key) noexcept;
+    [[nodiscard]] static std::string getFileNameFor(uint64_t Key) noexcept;
 
 private:
-    std::string DirectoryValue{"cache/assets"};
+    std::string DirectoryValue{"intermediate/cache/assets"};
 };
 
 } // namespace infra::asset

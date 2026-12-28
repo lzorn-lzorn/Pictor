@@ -1,6 +1,5 @@
 #pragma once
 
-#include <infra/common/Export.hpp>
 // ============================================================================
 // Asset.hpp — 全引擎统一资产容器(infra/asset 模块)
 // ============================================================================
@@ -43,10 +42,11 @@
 //   不触碰构建缓存 —— 与构建期 ImportService 是两个明确的域。
 //
 // [线程契约]
-//   值语义: 内部 std::shared_ptr<Impl>, 拷贝 O(1) 共享同一负载。解码
+//   值语义: 内部 std::shared_ptr<Core>, 拷贝 O(1) 共享同一负载。解码
 //   (as<T>() 的首次填充)与字节注入(finishLoad)由 AssetManager 串行化;
 //   Ready 后只读, 任意线程可并发读。Asset 自身不持有锁。
 
+#include <infra/common/Export.hpp>
 #include <infra/asset/AssetCodec.hpp>
 #include <infra/asset/AssetType.hpp>
 #include <infra/asset/DependencyRole.hpp>
@@ -64,26 +64,25 @@
 #include <utility>
 #include <vector>
 
-namespace infra::asset {
-
+namespace infra::asset{
 class PICTOR_CORE_API Asset {
 private:
     /** @brief 共享实现: 元数据 + 负载字节 + 解码缓存。 */
-    struct Impl {
-        infra::Url SourceUrl;
-        EAssetType Type{EAssetType::Unknown};
-        GId Id;                               // 全零 = 未分配, finishLoad 时补发
-        std::vector<std::byte> Bytes;         // 负载(解压后)
+    struct Core {
+        EAssetType                   Type{EAssetType::Unknown};
+        ContentId                    PayloadContentId{}; // BLAKE3-256(内容身份 + 完整性)
+        infra::Url                   SourceUrl;
+        GId                          Id;    // 全零 = 未分配, finishLoad 时补发
+        std::vector<std::byte>       Bytes; // 负载(解压后)
         std::vector<AssetDependency> Dependencies;
-        ContentId PayloadContentId{};         // BLAKE3-256(内容身份 + 完整性)
-        EAssetState State{EAssetState::Empty};
-        std::string Error;
-        mutable infra::Any Decoded;           // Ready 后缓存原生对象
+        EAssetState                  State{EAssetState::Empty};
+        std::string                  Error;
+        mutable infra::Any           Decoded; // Ready 后缓存原生对象
     };
 
 public:
     // ---- 构造 ----
-    Asset();   // 定义于 Asset.cpp(NSDMI 的 make_shared 需 Impl 完整)
+    Asset(); // 定义于 Asset.cpp(NSDMI 的 make_shared 需 Impl 完整)
     /**
      * @brief 由 Url 构造"待加载壳"(Empty 态): 元数据齐, 字节由 AssetManager
      *        经 Provider 注入(finishLoad)。类型缺省时按扩展名推断。
@@ -94,7 +93,8 @@ public:
     [[nodiscard]] static Asset fromUrl(infra::Url InUrl, EAssetType InType = EAssetType::Unknown);
 
     /** @brief 已持有字节时直接构造(Loaded 态, 立即计算内容身份、补发 Id)。 */
-    [[nodiscard]] static Asset fromBytes(infra::Url InUrl, EAssetType InType,
+    [[nodiscard]] static Asset fromBytes(infra::Url                 InUrl,
+                                         EAssetType                 InType,
                                          std::span<std::byte const> Bytes);
 
     /**
@@ -105,10 +105,9 @@ public:
      * @param InType 资产类别(须已注册 codec)
      * @return 编码成功 = Loaded 资产; 无 codec / 编码失败 = 诊断信息
      */
-    template <typename T>
+    template<typename T>
     [[nodiscard]] static std::expected<Asset, std::string>
-    fromNative(infra::Url InUrl, EAssetType InType, T const& Native)
-    {
+    fromNative(infra::Url InUrl, EAssetType InType, T const &Native) {
         IAssetCodec* Codec = AssetCodecRegistry::instance().find(InType);
         if (!Codec) {
             return std::unexpected("fromNative: no codec registered for asset type '"
@@ -127,26 +126,48 @@ public:
     unpack(std::span<std::byte const> Blob, infra::Url Origin = {}) noexcept;
 
     /** @brief 按 Url 扩展名推断类别(失败返回 Unknown; 大小写不敏感)。 */
-    [[nodiscard]] static EAssetType inferTypeFromUrl(infra::Url const& InUrl) noexcept;
+    [[nodiscard]] static EAssetType inferTypeFromUrl(infra::Url const &InUrl) noexcept;
 
     // ---- 元数据 ----
-    [[nodiscard]] infra::Url const& url() const noexcept { return Impl_->SourceUrl; }
-    [[nodiscard]] EAssetType type() const noexcept { return Impl_->Type; }
-    [[nodiscard]] EAssetState state() const noexcept { return Impl_->State; }
-    [[nodiscard]] GId id() const noexcept { return Impl_->Id; }
-    [[nodiscard]] std::string const& error() const noexcept { return Impl_->Error; }
+    [[nodiscard]] infra::Url const &url() const noexcept {
+        return ImplPtr->SourceUrl;
+    }
+
+    [[nodiscard]] EAssetType type() const noexcept {
+        return ImplPtr->Type;
+    }
+
+    [[nodiscard]] EAssetState state() const noexcept {
+        return ImplPtr->State;
+    }
+
+    [[nodiscard]] GId id() const noexcept {
+        return ImplPtr->Id;
+    }
+
+    [[nodiscard]] std::string const &error() const noexcept {
+        return ImplPtr->Error;
+    }
 
     // ---- 数据 ----
     /** @brief 负载字节(解压后; Empty/Failed 为空)。 */
-    [[nodiscard]] std::span<std::byte const> bytes() const noexcept { return Impl_->Bytes; }
+    [[nodiscard]] std::span<std::byte const> bytes() const noexcept {
+        return ImplPtr->Bytes;
+    }
+
     /** @brief 负载解压后大小。 */
-    [[nodiscard]] size_t size() const noexcept { return Impl_->Bytes.size(); }
+    [[nodiscard]] size_t size() const noexcept {
+        return ImplPtr->Bytes.size();
+    }
+
     /** @brief 负载 BLAKE3-256 内容身份(内容指纹)。 */
-    [[nodiscard]] ContentId contentId() const noexcept { return Impl_->PayloadContentId; }
+    [[nodiscard]] ContentId contentId() const noexcept {
+        return ImplPtr->PayloadContentId;
+    }
+
     /** @brief 类型化依赖边列表(带角色与内容指纹)。 */
-    [[nodiscard]] std::span<AssetDependency const> dependencies() const noexcept
-    {
-        return Impl_->Dependencies;
+    [[nodiscard]] std::span<AssetDependency const> dependencies() const noexcept {
+        return ImplPtr->Dependencies;
     }
 
     // ---- 解码 ----
@@ -155,39 +176,44 @@ public:
      *        (Loaded→Ready); 类别无注册解码器或解码失败返回 nullptr,
      *        原因见 error()(状态落 Failed)。
      */
-    template <typename T>
-    [[nodiscard]] T const* as() const
-    {
-        auto& Impl = *Impl_;   // shared_ptr 指向物可经 const Asset 修改(语义: 填充缓存)
+    template<typename T>
+    [[nodiscard]] T const *as() const {
+        auto &Impl = *ImplPtr; // shared_ptr 指向物可经 const Asset 修改(语义: 填充缓存)
         if (Impl.State == EAssetState::Ready) {
             return Impl.Decoded.castPtr<T>();
         }
         if (Impl.State != EAssetState::Loaded) {
-            return nullptr;    // Empty/Failed 直接拒绝
+            return nullptr; // Empty/Failed 直接拒绝
         }
-        if (!decodeCached()) { // 非模板辅助: 状态迁移 + 缓存填充(Asset.cpp)
+        if (!decodeCached()) {
+            // 非模板辅助: 状态迁移 + 缓存填充(Asset.cpp)
             return nullptr;
         }
         return Impl.Decoded.castPtr<T>();
     }
 
     // ---- 生命周期(由 AssetManager 驱动) ----
+    /** @brief 标记异步加载在途: Empty→Loading(请求已发出, 字节在途)。 */
+    void markLoading();
     /**
-     * @brief 注入负载字节: Empty→Loaded, 计算内容身份(BLAKE3-256), 记录依赖。
+     * @brief 注入负载字节: Empty/Loading→Loaded, 计算内容身份(BLAKE3-256), 记录依赖。
      * @param Dependencies 类型化依赖边(可空)
      */
-    std::expected<void, std::string> finishLoad(std::vector<std::byte> Bytes,
+    std::expected<void, std::string> finishLoad(std::vector<std::byte>       Bytes,
                                                 std::vector<AssetDependency> Dependencies = {});
+
     /**
      * @brief 追加类型化依赖(仅 Loaded/Ready 态; Empty/Failed 拒绝; 同
      *       (Url, Role) 幂等)。
      */
-    std::expected<void, std::string> addDependency(infra::Url Dependency,
+    std::expected<void, std::string> addDependency(infra::Url           Dependency,
                                                    EAssetDependencyRole Role =
                                                        EAssetDependencyRole::Generic,
                                                    uint64_t ContentHash = 0);
+
     /** @brief 移除依赖(仅 Loaded/Ready 态; 无此依赖报错)。 */
-    std::expected<void, std::string> removeDependency(infra::Url const& Dependency);
+    std::expected<void, std::string> removeDependency(infra::Url const &Dependency);
+
     /** @brief 置为失败(记录诊断信息, 允许后续重试)。 */
     void fail(std::string Reason);
 
@@ -199,10 +225,9 @@ public:
      * @tparam Fn 修改回调(T& 参数; 返回类型忽略)
      * @return 失败诊断(状态未变)
      */
-    template <typename T, typename Fn>
-    std::expected<void, std::string> mutate(Fn&& Mutator)
-    {
-        auto& Impl = *Impl_;
+    template<typename T, typename Fn>
+    std::expected<void, std::string> mutate(Fn &&Mutator) {
+        auto &Impl = *ImplPtr;
         if (Impl.State == EAssetState::Empty) {
             return std::unexpected("mutate: asset has no bytes");
         }
@@ -213,7 +238,7 @@ public:
         if (!Current) {
             return std::unexpected("mutate: decode failed: " + Impl.Error);
         }
-        Mutator(*const_cast<T*>(Current));   // 修改缓存的唯一原生对象
+        Mutator(*const_cast<T *>(Current)); // 修改缓存的唯一原生对象
         IAssetCodec* Codec = AssetCodecRegistry::instance().find(Impl.Type);
         if (!Codec) {
             return std::unexpected("mutate: no codec registered for asset type '"
@@ -224,7 +249,7 @@ public:
         if (!Encoded) {
             return std::unexpected("mutate: encode failed: " + Encoded.error());
         }
-        Impl.Bytes = std::move(*Encoded);
+        Impl.Bytes            = std::move(*Encoded);
         Impl.PayloadContentId = ContentId::compute(Impl.Bytes);
         return {};
     }
@@ -236,10 +261,13 @@ public:
     [[nodiscard]] Asset clone(infra::Url NewUrl) const;
 
     /** @brief 改定位符(仅元数据; 注册表索引由 AssetManager::rename 负责重键)。 */
-    void setUrl(infra::Url InUrl) { Impl_->SourceUrl = std::move(InUrl); }
+    void setUrl(infra::Url InUrl) {
+        ImplPtr->SourceUrl = std::move(InUrl);
+    }
 
     /** @brief 卸负载: 清字节/依赖/解码缓存, 回 Empty(身份/Url/类型保留)。 */
     void unloadPayload();
+
     /** @brief 卸解码缓存: Ready→Loaded(负载字节保留, 可再次 as<T>() 解码)。 */
     void unloadDecoded();
 
@@ -247,8 +275,7 @@ public:
     /** @brief 打包为 PAS2 二进制(元数据 + 类型化依赖表 + 节表 + 负载)。 */
     [[nodiscard]] std::expected<std::vector<std::byte>, std::string> pack() const;
 
-    [[nodiscard]] explicit operator bool() const noexcept
-    {
+    [[nodiscard]] explicit operator bool() const noexcept {
         return state() != EAssetState::Failed;
     }
 
@@ -256,7 +283,6 @@ private:
     /** @brief Loaded → Ready 的状态迁移与解码缓存; 失败落 Failed 返回 false。 */
     [[nodiscard]] bool decodeCached() const;
 
-    std::shared_ptr<Impl> Impl_ = std::make_shared<Impl>();
+    std::shared_ptr<Core> ImplPtr = std::make_shared<Core>();
 };
-
 } // namespace infra::asset

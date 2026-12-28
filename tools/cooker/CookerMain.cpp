@@ -90,9 +90,9 @@ int main(int Argc, char** Argv)
         Translators, infra::asset::AssetCodecRegistry::instance());
 
     infra::asset::AssetCache Cache;
-    Cache.setDirectory("cache/assets");
+    Cache.setDirectory("intermediate/cache/assets");
     infra::asset::AssetDatabase Database;
-    Database.setPath("assets.db.json");
+    Database.setPath("intermediate/assets.db.json");
     // 载入既有数据库(跨进程增量: 未变源文件直接缓存命中, 跳过翻译)
     [[maybe_unused]] auto Loaded = Database.load();
     infra::asset::ImportServiceConfig Config;

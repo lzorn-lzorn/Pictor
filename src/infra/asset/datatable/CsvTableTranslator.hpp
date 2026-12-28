@@ -29,7 +29,7 @@ namespace infra::datatable {
 
 class PICTOR_CORE_API CsvTableTranslator final : public infra::asset::ITranslator {
 public:
-    [[nodiscard]] std::string_view translatorId() const noexcept override
+    [[nodiscard]] std::string_view getTranslatorId() const noexcept override
     {
         return "csv.datatable";
     }

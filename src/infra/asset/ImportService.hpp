@@ -1,27 +1,26 @@
 #pragma once
-
-#include <infra/common/Export.hpp>
 // ============================================================================
-// ImportService.hpp — 导入编排: 限额→哈希→探测→缓存→翻译→管线→落盘(infra/asset)
+// ImportService.hpp — 导入编排: 限额->哈希->探测->缓存->翻译->管线->落盘(infra/asset)
 // ============================================================================
 //
 // [数据流]
 //   importBytes:
-//     ① 输入限额校验 + 源内容哈希(FNV-1a64)
-//     ② TranslatorRegistry 探测(头字节嗅探, 按注册序)
-//     ③ 增量命中: 数据库记录(源哈希/设置哈希/翻译器版本一致) → 缓存读 PAS1
-//     ④ 未命中: 翻译 → 按类别选管线 → 步骤执行 → pack → 缓存写 → 数据库记
+//     1 输入限额校验 + 源内容哈希(FNV-1a64)
+//     2 TranslatorRegistry 探测(头字节嗅探, 按注册序)
+//     3 增量命中: 数据库记录(源哈希/设置哈希/翻译器版本一致) -> 缓存读 PAS1
+//     4 未命中: 翻译 -> 按类别选管线 -> 步骤执行 -> pack -> 缓存写 -> 数据库记
 //   任何阶段的致命错误以 ImportError(阶段定位)返回; 可恢复告警进
 //   ImportResult::Diagnostics。
 //
 // [缓存键]
 //   CacheKey = H(源哈希 ‖ 翻译器 id ‖ 翻译器版本 ‖ 设置哈希 ‖ 管线哈希)
-//   任一输入(源内容/导入器/设置/策略)变化 → 键变化 → 产物隔离。键为 64 位
+//   任一输入(源内容/导入器/设置/策略)变化 -> 键变化 -> 产物隔离。键为 64 位
 //   进程内寻址值, 命中时以记录类型回查防御碰撞(见实现)。
 //
 // [依赖注入] 全部协作者(翻译器/缓存/数据库/管线/限额)经 ImportServiceConfig
 //   显式注入; 本类不接触任何全局单例。
 
+#include <infra/common/Export.hpp>
 #include <infra/asset/AssetCache.hpp>
 #include <infra/asset/AssetDatabase.hpp>
 #include <infra/asset/ImportError.hpp>
@@ -104,7 +103,7 @@ public:
     [[nodiscard]] std::expected<ImportResult, ImportError>
     importBytes(ImportRequest const& Request, std::span<std::byte const> Bytes);
 
-    /** @brief 读文件后导入(文件不可读 → InvalidInput)。 */
+    /** @brief 读文件后导入(文件不可读 -> InvalidInput)。 */
     [[nodiscard]] std::expected<ImportResult, ImportError>
     importFile(ImportRequest const& Request);
 

@@ -26,8 +26,7 @@ inline constexpr std::string_view SchemaName = "pictor.assetdb/1";
 
 [[nodiscard]] ImportError dbError(std::string Message)
 {
-    return makeImportError(EImportErrorCode::DatabaseIoFailed, EImportStage::Commit,
-                           std::move(Message));
+    return ImportError{ .Code = EImportErrorCode::DatabaseIoFailed, .Stage = EImportStage::Commit, .Message = std::move(Message) };
 }
 
 [[nodiscard]] std::expected<AssetRecord, ImportError> jsonToRecord(infra::SerdeADT const& Adt)
@@ -194,6 +193,15 @@ std::expected<void, ImportError> AssetDatabase::save() const
 
     std::error_code ErrorCode;
     std::filesystem::path const FinalPath(PathValue);
+    // 父目录自建(缺省 intermediate/ 层级可能不存在)
+    if (std::filesystem::path const Parent = FinalPath.parent_path(); !Parent.empty()) {
+        std::filesystem::create_directories(Parent, ErrorCode);
+        if (ErrorCode) {
+            return std::unexpected(dbError("save: cannot create directory "
+                                           + Parent.string() + ": " + ErrorCode.message()));
+        }
+        ErrorCode.clear();
+    }
     std::filesystem::path const TempPath = FinalPath.string() + ".tmp";
     {
         std::ofstream Stream(TempPath, std::ios::binary | std::ios::trunc);
