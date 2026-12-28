@@ -16,6 +16,7 @@
 
 #include <infra/platform/GenericApplication.hpp>
 #include <infra/platform/IGenericWindow.hpp>
+#include <infra/platform/PlatformEventBus.hpp>
 #include <infra/platform/font/IFontManager.hpp>
 #include <infra/platform/impl/EventQueue.hpp>
 #include <infra/platform/impl/HandleTable.hpp>
@@ -381,6 +382,11 @@ public:
     [[nodiscard]] FontManagerImpl &fontManager() noexcept { return *FontManager; }
     [[nodiscard]] EventQueue &queue() noexcept { return Queue; }
 
+    /**
+     * @brief 平台事件总线接入(init 接线 / shutdown 拆除; 未初始化时 nullptr).
+     */
+    [[nodiscard]] PlatformEventBus *eventBus() noexcept { return EventBus.get(); }
+
     /// @brief 分配新窗口 token(从 1 起, 0 保留为无效).
     [[nodiscard]] uint64_t allocateWindowToken() noexcept { return NextWindowToken++; }
 
@@ -423,6 +429,7 @@ private:
     std::unique_ptr<SurfaceManagerImpl> SurfaceManager;
     std::unique_ptr<ServicesImpl>       Services;
     std::unique_ptr<FontManagerImpl>    FontManager;
+    std::unique_ptr<PlatformEventBus>   EventBus;   // 总线接线(init 创建, shutdown 拆除)
 
     mutable PlatformError LastError;
 };

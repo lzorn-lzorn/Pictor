@@ -1,7 +1,7 @@
 // Event.hpp — 事件类型系统:编译期约束、无 RTTI 类型注册表、128B 事件包。
 //
 // 时机模型(编译期 / 运行期分工):
-//   编译期 —— 事件身份(模板参数)、约束检查(Event / InterruptibleEvent concept)、
+//   编译期 —— 事件身份(模板参数)、约束检查(event / InterruptibleEvent concept)、
 //            内联 vs 池化、可消费回调签名适配;
 //   运行期 —— 稠密索引:首次接触时经函数局部静态分配【仅一次】,此后恒定,
 //            热路径只读数字,永不比较字符串。
@@ -36,7 +36,7 @@ namespace infra {
 
 // ---- 编译期约束 ----
 template <typename EventType>
-concept Event = std::is_nothrow_move_constructible_v<EventType>
+concept event = std::is_nothrow_move_constructible_v<EventType>
     && std::is_nothrow_move_assignable_v<EventType>  // inbox 队列: 认领后移动构造与移动赋值都会发生, 均须无抛
     && !std::is_polymorphic_v<EventType>   // 禁止使用虚函数
     && alignof(EventType) <= 16            // 内联缓冲 / 池槽位的对齐上限
@@ -46,11 +46,10 @@ concept Event = std::is_nothrow_move_constructible_v<EventType>
 // 具备发布资格的订阅者回调适配为 void(const E&, bool& Consumed),置位即停止后续扇出;
 // 纯监听者回调恒为 void(const E&),不可消费、不可中止。
 template <class EventType>
-concept InterruptibleEvent =
-    requires { EventType::IsInterruptible; } && EventType::IsInterruptible;
+concept interruptible_event = requires { EventType::IsInterruptible; } && EventType::IsInterruptible;
 
 // ---- 布局常量 ----
-inline constexpr size_t   InlineSize     = 96;    // ≤96B 内联,零分配
+inline constexpr size_t   InlineSize     = 96;    // 96B 内联,零分配
 inline constexpr size_t   MaxPayloadSize = 1024;  // 超大事件上限(池槽位大小)
 inline constexpr uint32_t InboxCapacity  = 2048;  // 跨线程队列容量(编译期常量,须 2 的幂)
 inline constexpr uint32_t EmptyNodeIndex = 0xFFFFFFFFu;
@@ -61,7 +60,7 @@ inline constexpr uint8_t  PooledFlag     = 0x2u;   // 负载在超大池中
 // 分配器: 名字表与钩子表经 EngineAllocator 走 infra 分配器管线。
 class EventTypeRegistry {
 public:
-    static EventTypeRegistry& instance() {
+    static EventTypeRegistry& self() {
         static EventTypeRegistry Registry;
         return Registry;
     }
@@ -69,15 +68,15 @@ public:
     // 注册事件类型,返回全局稠密索引。每类型仅调用一次(线程安全)。
     uint32_t acquire(std::string_view Name, void (*DestroyFn)(void*)) {
         std::lock_guard Lock(Mutex);
-        uint32_t const Idx = static_cast<uint32_t>(Names.size());
+        auto const Idx = static_cast<uint32_t>(Names.size());
         Names.emplace_back(Name);
         DestroyFns.push_back(DestroyFn);
         return Idx;
     }
 
-    // 调试显示 / 日志:idx → 名字(拷贝返回: 与并发首次注册的 vector 扩容互斥,
+    // 调试显示 / 日志:idx -> 名字(拷贝返回: 与并发首次注册的 vector 扩容互斥,
     // 调用方拿到的是稳定副本, 不再持有指向注册表内部的悬空视图)。
-    [[nodiscard]] std::string nameOf(uint32_t Idx) const {
+    [[nodiscard]] std::string getNameOf(uint32_t Idx) const {
         std::lock_guard Lock(Mutex);
         return Idx < Names.size() ? Names[Idx] : std::string("?");
     }
@@ -89,7 +88,7 @@ public:
         DestroyFns[Idx](Payload);
     }
 
-    [[nodiscard]] size_t typeCount() const noexcept {
+    [[nodiscard]] size_t getTypeCount() const noexcept {
         std::lock_guard Lock(Mutex);
         return Names.size();
     }
@@ -129,12 +128,12 @@ void moveConstructPayload(void* Dst, void* Src) noexcept {
 // 每个事件类型一份:编译期元数据 + 运行期一次性索引。
 template <class EventType>
 struct EventMetaInfo {
-    static constexpr bool IsInterruptible = InterruptibleEvent<EventType>;
+    static constexpr bool IsInterruptible = interruptible_event<EventType>;
     static constexpr bool IsInlineSize    = sizeof(EventType) <= InlineSize;
 
     // 运行期确定、但只确定一次;之后每次调用返回同一常量值。
     [[nodiscard]] static uint32_t index() noexcept {
-        static uint32_t const Idx = EventTypeRegistry::instance().acquire(
+        static uint32_t const Idx = EventTypeRegistry::self().acquire(
             impl::stripTypeName(impl::typeName<EventType>()), &destroyPayload<EventType>);
         return Idx;
     }

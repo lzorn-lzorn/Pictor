@@ -7,7 +7,10 @@ Pictor 是一个游戏引擎框架, 其设计的基础高度模块化, 即不强
 
 ## 代码命名
 ### 类型, TypeTrait, Concept
-类型, TypeTrait, Concept 表示类型语义使用大驼峰.
+类型, TypeTrait 表示类型语义使用大驼峰. 
+对于 Concept 使用 蛇形命名法, 并且有两种语义: 
+1. 纯名词或者名词性短语 用于表示一种分类.
+2. 形容词表示 xxx化, 具有xxx能力的 -able, -ible, -ile 后缀.
 除非与标准库兼容的 `using value_type = xxx;` 使用与标准库兼容的名称
 ```Cpp
 template <typename Ty>
@@ -128,6 +131,18 @@ infra 基础模块经 2026-12-12 重构提升为与 engine / game 平级的独�
 `infra::impl::`(存放于 `infra/memory/detail/` 目录); Unicode 重表数据位于 `infra::unicode::impl`
 (存放于 `infra/string/impl/tables/` 目录).
 如果有更合理的语义也可以不使用 impl 作为目录名, 对外的 API 放在外层目录中, 内部实现放在内部即可.
+
+## 代码风格
+优先使用 C++20 之后提供的特性:
+
+- 优先使用 ranges 算法
+- 优先使用 指定初始化器(designated initializer)
+
+- 优先使用 `{}`(直接列表初始化) 或者 `= {}`(拷贝列表初始化), 两者同时可以预防窄化转换, 同时后者还可以阻止自动调用 `explicit` 构造函数. 
+> [note]: 但是 `= {}` 在配合 `auto` 往往会被推导为 `std::initializer_list`
+
+关于异常和错误码: 
+简单来说, 两者的使用取决于该错误的触发频率, 在小于万分之一触发的错误使用 exception, 反之则使用 `std::excepted`.
 
 ## 目录
 目录统一使用全小写的下划线来命名, 因为有的文件系统是不区别大小写的, 统一使用小写来防止不必要的问题

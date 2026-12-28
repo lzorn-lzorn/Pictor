@@ -34,14 +34,14 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
     (void)argc;
     (void)argv;
 
-    // —— ① infra 初始化: 内存分配器/日志/watchdog/线程池/底层UI/RHI ——
+    // —— 1. infra 初始化: 内存分配器/日志/watchdog/线程池/底层UI/RHI ——
     infra::InfraDriver Driver;
     if (auto Boot = Driver.boot({}); !Boot) {
         std::fprintf(stderr, "[pictor] infra 初始化失败: %s\n", Boot.error().Message.c_str());
         return 1;
     }
 
-    // —— ② 拉起引擎: 引擎初始化器(启动引擎系统, 末段拉起 Game 模块) ——
+    // —— 2. 拉起引擎: 引擎初始化器(启动引擎系统, 末段拉起 Game 模块) ——
     pictor::EngineConfig Config;   // 默认: GameModule = "game.dll"
     if (auto Init = pictor::Engine::self().initialize(Config, Driver); !Init) {
         std::fprintf(stderr, "[pictor] 引擎初始化失败: %s\n", Init.error().Message.c_str());
@@ -49,7 +49,7 @@ extern "C" PICTOR_ROOT_ENTRY_API int PictorRootEntry(int argc, char** argv) {
         return 1;
     }
 
-    // —— ③ 主循环 → 引擎关闭 → infra 逆序关闭 ——
+    // —— 3. 主循环 → 引擎关闭 → infra 逆序关闭 ——
     auto Loop = pictor::Engine::self().loop();
     pictor::Engine::self().shutdown();
     Driver.shutdown();

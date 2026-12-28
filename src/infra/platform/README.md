@@ -27,9 +27,23 @@ SDL3Backend(当前 Win/mac/Linux) · NullBackend(headless CI) · MockBackend(测
 * **前端/后端分离**: 前端负责句柄表(代际防 ABA)、事件队列、参数校验、
   显示器对账、能力缓存; 后端只做原生调用 + 原生事件翻译, 平台头被关在
   `backends/*/`.cpp 中。
-* **事件流**: 后端翻译 → EventPoster 投递(线程安全) → 主循环 pump + drain。
-  drain 按优先级带输出, 系统事件(生命周期/退出)绝不排在输入之后;
-  时间戳为单调时钟微秒, 序号全局递增。
+* **事件流(双段模型)**: 段一 —— 后端翻译 → EventPoster 投递(线程安全)
+  → 主循环 pump + drain;drain 按优先级带输出, 系统事件(生命周期/退出)
+  绝不排在输入之后; 时间戳为单调时钟微秒, 序号全局递增。段二 —— drain
+  视图经 `PlatformEventBus::fanout` 转投(emitDeferred)到 "Platform" 总线,
+  `InfraDriver::pollFrameInput` 帧末 `flushAll` 统一放出(唯一释放点):
+  * **输入类(12 种)为类型化事件**(KeyDownEvent / PointerMovedEvent / …,
+    `IsInterruptible = true`)—— 按类型订阅; 具备发布资格的订阅者(UI 路由层
+    经 `getEventBus()->grantPublisher<E>()` 显式取得)可消费
+    (`void(const E&, bool& Consumed)`, 置位即截断后续扇出);
+  * **应用/窗口/显示器/设备类为 `PlatformEvent` 整包广播**(非中断, 不重复
+    出现在输入类型中);
+  * 引擎/UI 经 `EventHub::acquireBusView("Platform")` 订阅(只读, 无发布/
+    声明入口); 过滤掩码在队列 drain 生效, 总线订阅者只见未被过滤的事件;
+  * 合成事件(模拟输入/测试注入)仍走 `IEventSource::post`, 不经总线发布;
+  * 接线/拆除随 GenericApplication 生命周期(init 接线, shutdown 拆除),
+    全部声明在初始化期、owner 线程完成; 引擎关闭须先于平台关闭(外部
+    订阅句柄先析构, 再 removeBus)。
 * **坐标约定**: 引擎统一使用逻辑点(DIP); 窗口事件用窗口本地坐标, 显示器
   用虚拟桌面坐标; 物理像素换算由后端在 dpiScale 处完成。
 * **原生句柄**: `NativeWindowHandle` 按后端标签解释, RHI 据此创建 surface:
@@ -137,8 +151,10 @@ Windows.endInteractiveMove();
 ## 测试
 
 `tests/infra/PlatformWindowTests` 覆盖窗口属性往返 / 策略执行 / 交互式拖动 /
-子窗口布局与级联销毁 / 窗口级事件 / 命中测试过滤 / 层级推导 —— 全部基于
-Mock 后端(链 PlatformCore), 不依赖 SDL(headless CI 可用):
+子窗口布局与级联销毁 / 窗口级事件 / 命中测试过滤 / 层级推导, 以及平台事件
+总线接入(接线 / 类型化输入扇出 / 非输入整包广播 / consumed 截断 / 过滤掩码
+/ 延迟释放点 / 批次顺序 / 拆除与重建)—— 全部基于 Mock 后端(链
+PlatformCore), 不依赖 SDL(headless CI 可用):
 
 ```bash
 cmake -S . -B build -DPICTOR_BUILD_TESTS=ON

@@ -430,14 +430,14 @@ public:
         requires (std::is_member_function_pointer_v<M> && compatible<R, N, M, T*, A...>())
     void bindRaw(T* instance, M method)
     {
-        if (!instance) throw std::invalid_argument("bindRaw: null instance");
+        if (!instance) throw std::invalid_argument("bindRaw: null self");
         if (!method) { reset(); return; }
         bind(RuntimeMemberBinding<T, M>{instance, method});
     }
     template <auto M, typename T> requires (acceptsMethod<M, T>())
     void bindRaw(T* instance)
     {
-        if (!instance) throw std::invalid_argument("bindRaw: null instance");
+        if (!instance) throw std::invalid_argument("bindRaw: null self");
         bindRaw<M>(*instance);
     }
     template <auto M, typename T> requires (acceptsMethod<M, T>())
@@ -450,7 +450,7 @@ public:
     template <auto M, typename T> requires (acceptsMethod<M, T>())
     void bindShared(std::shared_ptr<T> instance)
     {
-        if (!instance) throw std::invalid_argument("bindShared: null instance");
+        if (!instance) throw std::invalid_argument("bindShared: null self");
         bind([p = std::move(instance)](A&&... args) noexcept(N) -> R {
             return invokeAs<R>(M, p.get(), std::forward<A>(args)...);
         });

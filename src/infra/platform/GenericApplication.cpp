@@ -74,6 +74,12 @@ IFontManager& GenericApplication::getFontManager() noexcept {
     return Impl->fontManager();
 }
 
+PlatformEventBus* GenericApplication::getEventBus() noexcept {
+    // 未初始化返回 nullptr(区别于子模块的惰性空实现: 总线接线依赖后端
+    // 就绪, 无"空总线"语义).
+    return Impl ? Impl->eventBus() : nullptr;
+}
+
 void GenericApplication::ensureImpl() noexcept {
     // 未初始化时惰性创建空实现: 管理器可用但全部操作返回 NotInitialized,
     // 避免"未初始化访问"退化为空指针解引用(错误码语义贯穿始终).

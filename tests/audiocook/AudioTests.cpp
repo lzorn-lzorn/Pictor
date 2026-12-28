@@ -321,7 +321,7 @@ TEST_CASE(WavTranslatorHandlesSniffing)
     // 注册表查询路径(集成注册后)
     ITranslator* Found = Fixture.Translators.findFor(infra::Url::parse("sfx.wav"), {});
     REQUIRE(Found != nullptr);
-    CHECK_EQ(Found->translatorId(), std::string_view{"wav.audio"});
+    CHECK_EQ(Found->getTranslatorId(), std::string_view{"wav.audio"});
     CHECK_EQ(Found->version(), 1u);
     CHECK(Fixture.Translators.findFor(infra::Url::parse("bgm.ogg"), {}) == nullptr);
 }

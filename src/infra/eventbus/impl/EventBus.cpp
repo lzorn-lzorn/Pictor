@@ -123,7 +123,7 @@ void Bus::doCollectDebugEntries(std::vector<RawEventEntry, EngineAllocator<RawEv
             continue;
         }
         RawEventEntry Entry;
-        Entry.EventName = EventTypeRegistry::instance().nameOf(I);
+        Entry.EventName = EventTypeRegistry::self().getNameOf(I);
         RoleSet const& Publishers = Slots[I]->Publishers;
         RoleSet const& Listeners  = Slots[I]->Listeners;
         for (uint32_t K = 0; K < Publishers.size(); ++K) {

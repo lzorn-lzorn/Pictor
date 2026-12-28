@@ -155,7 +155,12 @@ int main(int Argc, char** Argv)
                 continue;
             }
             FILE* File = nullptr;
+#ifdef _MSC_VER
             if (fopen_s(&File, OutFile.string().c_str(), "wb") != 0 || !File) {
+#else
+            File = std::fopen(OutFile.string().c_str(), "wb");
+            if (!File) {
+#endif
                 ++Failed;
                 std::printf("[FAIL] %s: 无法写出 %s\n", Source.string().c_str(),
                             OutFile.string().c_str());

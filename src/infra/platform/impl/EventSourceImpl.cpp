@@ -27,7 +27,13 @@ void EventSourceImpl::setWaitTimeout(uint64_t Microseconds) noexcept {
 }
 
 std::span<PlatformEvent const> EventSourceImpl::drain() noexcept {
-    return Owner.queue().drain(FilterMask);
+    auto Events = Owner.queue().drain(FilterMask);
+    // 转投总线(方案 B 双段模型): 过滤与优先级分带已在队列侧完成, 订阅者
+    // 只见未被过滤的事件; emitDeferred 不调用任何人, flushAll 才放出.
+    if (PlatformEventBus *Bus = Owner.eventBus(); Bus != nullptr) {
+        Bus->fanout(Events);
+    }
+    return Events;
 }
 
 bool EventSourceImpl::post(PlatformEvent Event) noexcept {

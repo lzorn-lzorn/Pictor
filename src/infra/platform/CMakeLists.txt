@@ -126,6 +126,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(PlatformCore STATIC
     GenericApplication.cpp
+    PlatformEventBus.cpp
     impl/ApplicationImpl.cpp
     impl/EventQueue.cpp
     impl/EventSourceImpl.cpp

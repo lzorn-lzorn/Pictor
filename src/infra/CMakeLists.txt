@@ -70,7 +70,7 @@ add_library(Infra STATIC
 target_link_libraries(Infra PUBLIC InfraCommon InfraMath InfraContainers InfraFunctions InfraAsset InfraMemory InfraTask InfraSerde InfraTracer InfraEventBus InfraLogger InfraString)
 # 资产内容身份哈希(BLAKE3-256): 符号只被 InfraAsset 对象引用, 归档内解析;
 # PRIVATE(LINK_ONLY 传播)保证消费方链接行自动带上 Blake3 而不暴露其头.
-target_link_libraries(Infra PRIVATE Blake3)
+target_link_libraries(Infra PRIVATE BLAKE3::blake3)
 
 # platform / rhi depend on the Infra umbrella target (and rhi also on
 # GenericPlatform), so they are added after it exists.

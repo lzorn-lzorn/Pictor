@@ -3,6 +3,7 @@
 #include <infra/platform/IApplicationBackend.hpp>
 #include <infra/platform/IEventSource.hpp>
 #include <infra/platform/IMonitorManager.hpp>
+#include <infra/platform/PlatformEventBus.hpp>
 #include <infra/platform/IServices.hpp>
 #include <infra/platform/ISurfaceManager.hpp>
 #include <infra/platform/IWindowManager.hpp>
@@ -64,6 +65,15 @@ public:
     [[nodiscard]] virtual ISurfaceManager& getSurfaceManager() noexcept = 0;
     [[nodiscard]] virtual IServices& getServices() noexcept = 0;
     [[nodiscard]] virtual IFontManager& getFontManager() noexcept = 0;
+
+    /**
+     * @brief 平台事件总线接入(总线接线/转投桥/发布资格授予; 初始化后有效).
+     * @return 总线接入实例; 未初始化时为 nullptr.
+     * @note 订阅经 EventHub::acquireBusView("Platform") 取得只读视图;
+     *       可消费形态(void(const E&, bool&))需先 grantPublisher(消费权随
+     *       发布资格); 合成事件注入仍走 IEventSource::post, 不经总线发布.
+     */
+    [[nodiscard]] virtual PlatformEventBus* getEventBus() noexcept = 0;
 
     /**
      * @brief 当前后端实例(诊断/测试用; 业务代码不应持有).

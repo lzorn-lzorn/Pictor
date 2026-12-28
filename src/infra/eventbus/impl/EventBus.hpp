@@ -72,11 +72,11 @@ struct TypeSlot {
 class RoleSet {
 public:
     [[nodiscard]] bool contains(uint32_t ModuleIndex) const noexcept {
-        return std::binary_search(Indices.begin(), Indices.end(), ModuleIndex);
+        return std::ranges::binary_search(Indices, ModuleIndex);
     }
     // 插入;已存在返回 false(幂等)。
     bool add(uint32_t ModuleIndex) {
-        auto const Pos = std::lower_bound(Indices.begin(), Indices.end(), ModuleIndex);
+        auto const Pos = std::ranges::lower_bound(Indices, ModuleIndex);
         if (Pos != Indices.end() && *Pos == ModuleIndex) {
             return false;
         }
@@ -85,7 +85,7 @@ public:
     }
     // 移除;不存在返回 false。
     bool remove(uint32_t ModuleIndex) noexcept {
-        auto const Pos = std::lower_bound(Indices.begin(), Indices.end(), ModuleIndex);
+        auto const Pos = std::ranges::lower_bound(Indices, ModuleIndex);
         if (Pos == Indices.end() || *Pos != ModuleIndex) {
             return false;
         }
@@ -101,7 +101,7 @@ private:
 };
 
 // ---- 经 infra 分配器管线构造/析构的 unique_ptr 辅助 ----
-template <class T>
+template <typename T>
 struct AllocatedDeleter {
     void operator()(T* Ptr) const noexcept {
         if (Ptr == nullptr) {
@@ -176,7 +176,7 @@ public:
                 }
                 continue;
             }
-            Chunk* const C = chunkOf(Head);
+            Chunk* const C = getChunkOf(Head);
             uint32_t const Next = linkOf(C, Head % SlotsPerChunk);
             if (FreeHead.compare_exchange_weak(Head, Next, std::memory_order_acq_rel,
                                                std::memory_order_acquire)) {
@@ -189,12 +189,12 @@ public:
     // 归还槽(任意线程): 无锁 CAS 压栈
     void free(uint32_t Slot) noexcept {
         Allocated.fetch_sub(1, std::memory_order_relaxed);
-        pushSlotRaw(chunkOf(Slot), Slot % SlotsPerChunk, Slot);
+        pushSlotRaw(getChunkOf(Slot), Slot % SlotsPerChunk, Slot);
     }
 
     // 槽位 → 负载地址(任意线程; 槽位在占用期内地址稳定)
     [[nodiscard]] void* data(uint32_t Slot) const {
-        return chunkOf(Slot)->Data + (Slot % SlotsPerChunk) * MaxPayloadSize;
+        return getChunkOf(Slot)->Data + (Slot % SlotsPerChunk) * MaxPayloadSize;
     }
 
 private:
@@ -202,7 +202,7 @@ private:
     uint32_t growChunkLocked() {
         void* Raw = AllocatorFacade::allocatePersistent(sizeof(Chunk), alignof(Chunk));
         Chunks.emplace_back(static_cast<Chunk*>(Raw));
-        uint32_t const Base = static_cast<uint32_t>((Chunks.size() - 1) * SlotsPerChunk);
+        auto const Base = static_cast<uint32_t>((Chunks.size() - 1) * SlotsPerChunk);
         Chunk* const NewChunk = Chunks.back().get();
         // 新块槽 1..N-1 以与 free 相同的 CAS 协议压栈(锁内直接用裸块指针)
         for (uint32_t I = 1; I < SlotsPerChunk; ++I) {
@@ -212,7 +212,7 @@ private:
     }
 
     // 定位槽位所属块(与扩容互斥; 返回的块指针长期有效)
-    [[nodiscard]] Chunk* chunkOf(uint32_t Slot) const {
+    [[nodiscard]] Chunk* getChunkOf(uint32_t Slot) const {
         std::lock_guard Lock(Mutex);
         return Chunks[Slot / SlotsPerChunk].get();
     }
@@ -237,8 +237,7 @@ private:
         }
     }
 
-    std::vector<std::unique_ptr<Chunk, ChunkDeleter>,
-                EngineAllocator<std::unique_ptr<Chunk, ChunkDeleter>>> Chunks;
+    std::vector<std::unique_ptr<Chunk, ChunkDeleter>, EngineAllocator<std::unique_ptr<Chunk, ChunkDeleter>>> Chunks;
     std::atomic<uint32_t> FreeHead{EmptyNodeIndex};
     std::atomic<uint32_t> Allocated{0};
     mutable std::mutex Mutex;   // 保护 Chunks 块表与扩容(冷路径)
@@ -332,7 +331,7 @@ public:
     Bus& operator=(Bus&&)      = delete;
 
     // ---- 声明 / 资格(仅经 BusOwner;owner 线程,冷路径) ----
-    template <Event E>
+    template <event E>
     PublishHandle<E> doRegisterEvent(ModuleId Declarer, PoolOptions const& PoolOpts) {
         checkOwnerThread();
         uint32_t const TypeIndex = EventMetaInfo<E>::index();
@@ -349,7 +348,7 @@ public:
         return PublishHandle<E>(this, Declarer);
     }
 
-    template <Event E>
+    template <event E>
     PublishHandle<E> doGrantPublisher(ModuleId M) {
         checkOwnerThread();
         EventSlot* Slot = requireDeclared(EventMetaInfo<E>::index());
@@ -362,7 +361,7 @@ public:
         return PublishHandle<E>(this, M);
     }
 
-    template <Event E>
+    template <event E>
     void doRevokePublisher(ModuleId M) {
         checkOwnerThread();
         EventSlot* Slot = requireDeclared(EventMetaInfo<E>::index());
@@ -374,7 +373,7 @@ public:
         }
     }
 
-    template <Event E>
+    template <event E>
     void doRevokeListener(ModuleId M) {
         checkOwnerThread();
         EventSlot* Slot = requireDeclared(EventMetaInfo<E>::index());
@@ -384,7 +383,7 @@ public:
         Slot->Listeners.remove(M.Index);
     }
 
-    template <Event E>
+    template <event E>
     void doUnregisterEvent() {
         checkOwnerThread();
         uint32_t const TypeIndex = EventMetaInfo<E>::index();
@@ -398,7 +397,7 @@ public:
 
     // ---- 订阅(仅经 BusView;owner 线程) ----
     // 纯观察回调(任意事件;可中断事件上观察者不可消费)。
-    template <Event E>
+    template <event E>
     SubscriptionHandle doSubscribeFree(ModuleId M, void (*Fn)(const E&), uint32_t TimesLimit) {
         checkOwnerThread();
         EventSlot* Slot = requireDeclared(EventMetaInfo<E>::index());
@@ -410,7 +409,7 @@ public:
     }
 
     // 可消费回调(仅可中断事件;要求发布资格 —— 消费权随发布资格)。
-    template <Event E>
+    template <event E>
     SubscriptionHandle doSubscribeFreeInterruptible(ModuleId M, void (*Fn)(const E&, bool&),
                                                     uint32_t TimesLimit) {
         checkOwnerThread();
@@ -424,7 +423,7 @@ public:
                                   userdataOf(Fn), nullptr, Slot);
     }
 
-    template <Event E, class Callable>
+    template <event E, class Callable>
     SubscriptionHandle doSubscribeCallable(ModuleId M, uint32_t TimesLimit, Callable&& Cb) {
         checkOwnerThread();
         EventSlot* Slot = requireDeclared(EventMetaInfo<E>::index());
@@ -435,7 +434,7 @@ public:
                                                                    : EEventRole::Listener;
         using Decayed = std::decay_t<Callable>;
         void (*Fn)(EventPacket&, void*) = nullptr;
-        if constexpr (InterruptibleEvent<E>) {
+        if constexpr (interruptible_event<E>) {
             constexpr bool HasConsumerForm = std::is_invocable_v<Decayed&, const E&, bool&>;
             constexpr bool HasObserverForm = std::is_invocable_v<Decayed&, const E&>;
             // 桥形态选择必须 if constexpr 分层: 运行时 if 的两个分支都会实例化,
@@ -475,7 +474,7 @@ public:
     }
 
     // ---- 发布(仅经 PublishHandle;emit/emitDeferred 限 owner 线程) ----
-    template <Event E, class... A>
+    template <event E, class... A>
     void doEmit(ModuleId M, A&&... Args) {
         checkOwnerThread();
         uint32_t const TypeIndex = EventMetaInfo<E>::index();
@@ -495,7 +494,7 @@ public:
         dispatchNow(*Slot, Pkt);
     }
 
-    template <Event E, class... A>
+    template <event E, class... A>
     void doEmitDeferred(ModuleId M, A&&... Args) {
         checkOwnerThread();
         uint32_t const TypeIndex = EventMetaInfo<E>::index();
@@ -522,7 +521,7 @@ public:
     // 注意: 本入口不校验发布资格(跨线程不触角色表);契约 = PublishHandle
     // 仅经 grantPublisher/registerEvent 发放。事件声明与槽位表结构须在
     // 初始化期完成(运行期不增删槽位), 否则与 owner 线程存在结构竞争。
-    template <Event E, class... A>
+    template <event E, class... A>
     void doPushInbox(ModuleId, A&&... Args) {
         assert(ThreadSafe && InboxStore != nullptr && "EventBus::pushInbox: 仅限 ThreadSafe 总线");
         if (InboxStore == nullptr) [[unlikely]] {
@@ -595,7 +594,7 @@ private:
     }
 
     // ---- 负载构造 / 归还 ----
-    template <Event E, class... A>
+    template <event E, class... A>
     void constructPayload(EventPacket& Pkt, uint32_t TypeIndex, EventSlot& Slot, A&&... Args) {
         // 槽位复用(延迟环移出后的残留 / 复用包): 先析构残留负载; 池化残留
         // (防御性: 正常移动已转移所有权, 不应出现)归还槽位。
@@ -654,7 +653,7 @@ private:
     void unlinkAndFree(uint32_t Node, SubscriptNode& NodeRef);
     void appendToList(TypeSlot& Slot, uint32_t Node);
 
-    template <Event E>
+    template <event E>
     void onOverflow(bool FromInbox) {
         if (FromInbox) {
             Stats.DroppedInbox.fetch_add(1, std::memory_order_relaxed);
@@ -663,13 +662,13 @@ private:
         }
         if (!OverflowLogged.exchange(true, std::memory_order_relaxed)) {
             LOG_WARNING(LogEventBus, "EventBus[{}]: 队列溢出, 事件 {} 被丢弃(后续丢弃仅计数)",
-                        Tag, EventTypeRegistry::instance().nameOf(EventMetaInfo<E>::index()));
+                        Tag, EventTypeRegistry::self().getNameOf(EventMetaInfo<E>::index()));
         }
         assert(false && "EventBus 队列溢出(Debug 策略: 断言; Release 策略: 丢弃 + 计数)");
     }
 
     // ---- 挂接核心 ----
-    template <Event E>
+    template <event E>
     SubscriptionHandle doSubscribeImpl(ModuleId M, uint32_t TimesLimit,
                                        void (*Fn)(EventPacket&, void*), void* Userdata,
                                        void (*DeleteUser)(void*), EventSlot* Slot) {
@@ -687,8 +686,8 @@ private:
         Node.DeleteUser     = DeleteUser;
         Node.TimesRemaining = TimesLimit;   // 0 = 无限;1 = once;N = 前 N 次
         Node.IsTombstone    = false;
-        auto It = NodePool.append(std::move(Node));
-        uint32_t const SlotIndex = static_cast<uint32_t>(NodePool.getSlotIndex(It));
+        auto It = NodePool.append(Node);
+        auto const SlotIndex = static_cast<uint32_t>(NodePool.getSlotIndex(It));
         if (Generations.size() <= SlotIndex) {
             Generations.resize(SlotIndex + 1, 0);
         }
@@ -727,7 +726,7 @@ private:
     template <class E, class Callable>
     static void invokeThunkInterruptible(EventPacket& Pkt, void* Userdata) {
         auto* Self = static_cast<CallbackThunk<E, Callable>*>(Userdata);
-        const E& Ev = *std::launder(reinterpret_cast<const E*>(Pkt.payload()));
+        const E& Ev = *std::launder(static_cast<const E*>(Pkt.payload()));
         bool Consumed = false;
         Self->Cb(Ev, Consumed);
         if (Consumed) {
@@ -738,8 +737,7 @@ private:
     static void deleteThunk(void* Userdata) {
         auto* Self = static_cast<CallbackThunk<E, Callable>*>(Userdata);
         std::destroy_at(Self);
-        AllocatorFacade::deallocate(Self, sizeof(CallbackThunk<E, Callable>),
-                                    alignof(CallbackThunk<E, Callable>));
+        AllocatorFacade::deallocate(Self, sizeof(CallbackThunk<E, Callable>), alignof(CallbackThunk<E, Callable>));
     }
 
     template <class FnPtr>
@@ -783,19 +781,19 @@ namespace infra {
 inline SubscriptionHandle::SubscriptionHandle(void* BusPtr,
                                               void (*UnsubscribeFn)(void*, uint32_t, uint32_t),
                                               uint32_t Node, uint32_t Generation)
-    : Control_(std::make_shared<Control>(BusPtr, UnsubscribeFn, Node, Generation)) {
+    : ControlPtr(std::make_shared<Control>(BusPtr, UnsubscribeFn, Node, Generation)) {
 }
 
 inline void SubscriptionHandle::reset() noexcept {
-    if (Control_ && Control_->Active && Control_->BusPtr) {
-        Control_->UnsubscribeFn(Control_->BusPtr, Control_->Node, Control_->Generation);
-        Control_->Active = false;
+    if (ControlPtr && ControlPtr->Active && ControlPtr->BusPtr) {
+        ControlPtr->UnsubscribeFn(ControlPtr->BusPtr, ControlPtr->Node, ControlPtr->Generation);
+        ControlPtr->Active = false;
     }
-    Control_.reset();
+    ControlPtr.reset();
 }
 
 inline bool SubscriptionHandle::isActive() const noexcept {
-    return Control_ && Control_->Active;
+    return ControlPtr && ControlPtr->Active;
 }
 
 inline SubscriptionHandle::Control::~Control() {
@@ -805,21 +803,21 @@ inline SubscriptionHandle::Control::~Control() {
 }
 
 // ---- PublishHandle ----
-template <Event E>
+template <event E>
 template <class... A>
 void PublishHandle<E>::emit(A&&... Args) {
     assert(B != nullptr && "PublishHandle::emit: 空句柄(未获得发布资格)");
     B->template doEmit<E>(M, std::forward<A>(Args)...);
 }
 
-template <Event E>
+template <event E>
 template <class... A>
 void PublishHandle<E>::emitDeferred(A&&... Args) {
     assert(B != nullptr && "PublishHandle::emitDeferred: 空句柄(未获得发布资格)");
     B->template doEmitDeferred<E>(M, std::forward<A>(Args)...);
 }
 
-template <Event E>
+template <event E>
 template <class... A>
 void PublishHandle<E>::pushInbox(A&&... Args) {
     assert(B != nullptr && "PublishHandle::pushInbox: 空句柄(未获得发布资格)");
@@ -827,7 +825,7 @@ void PublishHandle<E>::pushInbox(A&&... Args) {
 }
 
 // ---- BusOwner ----
-template <Event E>
+template <event E>
 PublishHandle<E> BusOwner::registerEvent(ModuleId Declarer, PoolOptions const& Pool) {
     assert(B != nullptr && "BusOwner::registerEvent: 空句柄");
     assertModuleRegistered(Declarer);
@@ -838,7 +836,7 @@ PublishHandle<E> BusOwner::registerEvent(ModuleId Declarer, PoolOptions const& P
     return Handle;
 }
 
-template <Event E>
+template <event E>
 PublishHandle<E> BusOwner::grantPublisher(ModuleId M) {
     assert(B != nullptr && "BusOwner::grantPublisher: 空句柄");
     assertModuleRegistered(M);
@@ -849,7 +847,7 @@ PublishHandle<E> BusOwner::grantPublisher(ModuleId M) {
     return Handle;
 }
 
-template <Event E>
+template <event E>
 void BusOwner::revokePublisher(ModuleId M) {
     assert(B != nullptr && "BusOwner::revokePublisher: 空句柄");
     B->template doRevokePublisher<E>(M);
@@ -858,7 +856,7 @@ void BusOwner::revokePublisher(ModuleId M) {
               impl::stripTypeName(impl::typeName<E>()));
 }
 
-template <Event E>
+template <event E>
 void BusOwner::revokeListener(ModuleId M) {
     assert(B != nullptr && "BusOwner::revokeListener: 空句柄");
     B->template doRevokeListener<E>(M);
@@ -867,7 +865,7 @@ void BusOwner::revokeListener(ModuleId M) {
               impl::stripTypeName(impl::typeName<E>()));
 }
 
-template <Event E>
+template <event E>
 void BusOwner::unregisterEvent() {
     assert(B != nullptr && "BusOwner::unregisterEvent: 空句柄");
     B->template doUnregisterEvent<E>();
@@ -894,27 +892,27 @@ inline std::string_view BusView::name() const noexcept {
 }
 
 // ---- BusView::subscribe(订阅即注册监听资格) ----
-template <Event E>
+template <event E>
 SubscriptionHandle BusView::subscribe(ModuleId M, void (*Fn)(const E&)) {
     assert(B != nullptr && "BusView::subscribe: 空视图");
     assertModuleRegistered(M);
     return B->template doSubscribeFree<E>(M, Fn, 0);
 }
 
-template <Event E>
-    requires InterruptibleEvent<E>
+template <event E>
+    requires interruptible_event<E>
 SubscriptionHandle BusView::subscribe(ModuleId M, void (*Fn)(const E&, bool&)) {
     assert(B != nullptr && "BusView::subscribe: 空视图");
     assertModuleRegistered(M);
     return B->template doSubscribeFreeInterruptible<E>(M, Fn, 0);
 }
 
-template <Event E, class C, class R, class... A>
+template <event E, class C, class R, class... A>
     requires EventMemberSignature<E, A...>
 SubscriptionHandle BusView::subscribe(ModuleId M, R (C::*Pm)(A...), C* Obj) {
     assert(B != nullptr && "BusView::subscribe: 空视图");
     assertModuleRegistered(M);
-    if constexpr (InterruptibleEvent<E> &&
+    if constexpr (interruptible_event<E> &&
                   std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>) {
         return B->template doSubscribeCallable<E>(
             M, 0, [Pm, Obj](const E& Ev, bool& Consumed) { (Obj->*Pm)(Ev, Consumed); });
@@ -924,12 +922,12 @@ SubscriptionHandle BusView::subscribe(ModuleId M, R (C::*Pm)(A...), C* Obj) {
     }
 }
 
-template <Event E, class C, class R, class... A>
+template <event E, class C, class R, class... A>
     requires EventMemberSignature<E, A...>
 SubscriptionHandle BusView::subscribe(ModuleId M, R (C::*Pm)(A...) const, const C* Obj) {
     assert(B != nullptr && "BusView::subscribe: 空视图");
     assertModuleRegistered(M);
-    if constexpr (InterruptibleEvent<E> &&
+    if constexpr (interruptible_event<E> &&
                   std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>) {
         return B->template doSubscribeCallable<E>(
             M, 0, [Pm, Obj](const E& Ev, bool& Consumed) { (Obj->*Pm)(Ev, Consumed); });
@@ -939,7 +937,7 @@ SubscriptionHandle BusView::subscribe(ModuleId M, R (C::*Pm)(A...) const, const 
     }
 }
 
-template <Event E, class Callable>
+template <event E, class Callable>
     requires (!std::is_pointer_v<std::decay_t<Callable>> && EventCallableMatches<E, Callable>)
 SubscriptionHandle BusView::subscribe(ModuleId M, Callable&& Cb) {
     assert(B != nullptr && "BusView::subscribe: 空视图");
@@ -948,27 +946,27 @@ SubscriptionHandle BusView::subscribe(ModuleId M, Callable&& Cb) {
 }
 
 // ---- BusView::subscribeOnce ----
-template <Event E>
+template <event E>
 SubscriptionHandle BusView::subscribeOnce(ModuleId M, void (*Fn)(const E&)) {
     assert(B != nullptr && "BusView::subscribeOnce: 空视图");
     assertModuleRegistered(M);
     return B->template doSubscribeFree<E>(M, Fn, 1);
 }
 
-template <Event E>
-    requires InterruptibleEvent<E>
+template <event E>
+    requires interruptible_event<E>
 SubscriptionHandle BusView::subscribeOnce(ModuleId M, void (*Fn)(const E&, bool&)) {
     assert(B != nullptr && "BusView::subscribeOnce: 空视图");
     assertModuleRegistered(M);
     return B->template doSubscribeFreeInterruptible<E>(M, Fn, 1);
 }
 
-template <Event E, class C, class R, class... A>
+template <event E, class C, class R, class... A>
     requires EventMemberSignature<E, A...>
 SubscriptionHandle BusView::subscribeOnce(ModuleId M, R (C::*Pm)(A...), C* Obj) {
     assert(B != nullptr && "BusView::subscribeOnce: 空视图");
     assertModuleRegistered(M);
-    if constexpr (InterruptibleEvent<E> &&
+    if constexpr (interruptible_event<E> &&
                   std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>) {
         return B->template doSubscribeCallable<E>(
             M, 1, [Pm, Obj](const E& Ev, bool& Consumed) { (Obj->*Pm)(Ev, Consumed); });
@@ -978,12 +976,12 @@ SubscriptionHandle BusView::subscribeOnce(ModuleId M, R (C::*Pm)(A...), C* Obj) 
     }
 }
 
-template <Event E, class C, class R, class... A>
+template <event E, class C, class R, class... A>
     requires EventMemberSignature<E, A...>
 SubscriptionHandle BusView::subscribeOnce(ModuleId M, R (C::*Pm)(A...) const, const C* Obj) {
     assert(B != nullptr && "BusView::subscribeOnce: 空视图");
     assertModuleRegistered(M);
-    if constexpr (InterruptibleEvent<E> &&
+    if constexpr (interruptible_event<E> &&
                   std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>) {
         return B->template doSubscribeCallable<E>(
             M, 1, [Pm, Obj](const E& Ev, bool& Consumed) { (Obj->*Pm)(Ev, Consumed); });
@@ -993,7 +991,7 @@ SubscriptionHandle BusView::subscribeOnce(ModuleId M, R (C::*Pm)(A...) const, co
     }
 }
 
-template <Event E, class Callable>
+template <event E, class Callable>
     requires (!std::is_pointer_v<std::decay_t<Callable>> && EventCallableMatches<E, Callable>)
 SubscriptionHandle BusView::subscribeOnce(ModuleId M, Callable&& Cb) {
     assert(B != nullptr && "BusView::subscribeOnce: 空视图");
@@ -1002,7 +1000,7 @@ SubscriptionHandle BusView::subscribeOnce(ModuleId M, Callable&& Cb) {
 }
 
 // ---- BusView::subscribeFor ----
-template <Event E>
+template <event E>
 SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, void (*Fn)(const E&)) {
     assert(B != nullptr && "BusView::subscribeFor: 空视图");
     assertModuleRegistered(M);
@@ -1010,8 +1008,8 @@ SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, void (*Fn)(
     return B->template doSubscribeFree<E>(M, Fn, Times);
 }
 
-template <Event E>
-    requires InterruptibleEvent<E>
+template <event E>
+    requires interruptible_event<E>
 SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, void (*Fn)(const E&, bool&)) {
     assert(B != nullptr && "BusView::subscribeFor: 空视图");
     assertModuleRegistered(M);
@@ -1019,13 +1017,13 @@ SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, void (*Fn)(
     return B->template doSubscribeFreeInterruptible<E>(M, Fn, Times);
 }
 
-template <Event E, class C, class R, class... A>
+template <event E, class C, class R, class... A>
     requires EventMemberSignature<E, A...>
 SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, R (C::*Pm)(A...), C* Obj) {
     assert(B != nullptr && "BusView::subscribeFor: 空视图");
     assertModuleRegistered(M);
     assert(Times >= 1 && "BusView::subscribeFor: Times 必须 ≥ 1");
-    if constexpr (InterruptibleEvent<E> &&
+    if constexpr (interruptible_event<E> &&
                   std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>) {
         return B->template doSubscribeCallable<E>(
             M, Times, [Pm, Obj](const E& Ev, bool& Consumed) { (Obj->*Pm)(Ev, Consumed); });
@@ -1035,13 +1033,13 @@ SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, R (C::*Pm)(
     }
 }
 
-template <Event E, class C, class R, class... A>
+template <event E, class C, class R, class... A>
     requires EventMemberSignature<E, A...>
 SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, R (C::*Pm)(A...) const, const C* Obj) {
     assert(B != nullptr && "BusView::subscribeFor: 空视图");
     assertModuleRegistered(M);
     assert(Times >= 1 && "BusView::subscribeFor: Times 必须 ≥ 1");
-    if constexpr (InterruptibleEvent<E> &&
+    if constexpr (interruptible_event<E> &&
                   std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>) {
         return B->template doSubscribeCallable<E>(
             M, Times, [Pm, Obj](const E& Ev, bool& Consumed) { (Obj->*Pm)(Ev, Consumed); });
@@ -1051,7 +1049,7 @@ SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, R (C::*Pm)(
     }
 }
 
-template <Event E, class Callable>
+template <event E, class Callable>
     requires (!std::is_pointer_v<std::decay_t<Callable>> && EventCallableMatches<E, Callable>)
 SubscriptionHandle BusView::subscribeFor(ModuleId M, uint32_t Times, Callable&& Cb) {
     assert(B != nullptr && "BusView::subscribeFor: 空视图");

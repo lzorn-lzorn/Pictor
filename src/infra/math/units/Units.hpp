@@ -60,6 +60,8 @@ using Momentum        = Dim<1, 1, -1>; // 冲量同维度
 using MomentOfInertia = Dim<2, 1, 0>;
 
 // ── 单位 = 维度 + 相对 SI 基准单位(m / kg / s / rad)的分数 Num/Den ──────
+// 注: clang(≥16)对浮点 NTTP 要求实参与形参类型精确一致(C++23 P1907R1),
+//     因此 Num/Den 一律写作 long double 字面量(后缀 L), 整数形式会被拒。
 template <typename DimT, long double NumV, long double DenV>
 struct Unit {
     using Dim = DimT;
@@ -68,50 +70,50 @@ struct Unit {
 };
 
 // 长度(SI 基准: m) —— 世界存量单位是 Centimeter(1 世界单位 = 1 cm)
-using Meter         = Unit<Length, 1, 1>;
-using Centimeter    = Unit<Length, 1, 100>;
-using Millimeter    = Unit<Length, 1, 1000>;
-using Kilometer     = Unit<Length, 1000, 1>;
-using SquareMeter   = Unit<Area, 1, 1>;
-using CubicMeter    = Unit<Volume, 1, 1>;
+using Meter         = Unit<Length, 1.0L, 1.0L>;
+using Centimeter    = Unit<Length, 1.0L, 100.0L>;
+using Millimeter    = Unit<Length, 1.0L, 1000.0L>;
+using Kilometer     = Unit<Length, 1000.0L, 1.0L>;
+using SquareMeter   = Unit<Area, 1.0L, 1.0L>;
+using CubicMeter    = Unit<Volume, 1.0L, 1.0L>;
 // 英制(资产导入/作者工具常用; 精确分数, 换算无累积误差; 以米为基准:
 //  1 inch = 0.0254 m, 1 foot = 0.3048 m, 1 yard = 0.9144 m, 1 mile = 1609.344 m)
-using Inch          = Unit<Length, 254, 10'000>;
-using Foot          = Unit<Length, 3'048, 10'000>;
-using Yard          = Unit<Length, 9'144, 10'000>;
-using Mile          = Unit<Length, 1'609'344, 1'000>;
+using Inch          = Unit<Length, 254.0L, 10'000.0L>;
+using Foot          = Unit<Length, 3'048.0L, 10'000.0L>;
+using Yard          = Unit<Length, 9'144.0L, 10'000.0L>;
+using Mile          = Unit<Length, 1'609'344.0L, 1'000.0L>;
 
 // 质量(SI: kg)/ 时间(SI: s)/ 角度(SI: rad) —— 世界存量与 SI 相同
-using Kilogram     = Unit<Mass, 1, 1>;
-using Gram         = Unit<Mass, 1, 1000>;
-using Second       = Unit<Time, 1, 1>;
-using Millisecond  = Unit<Time, 1, 1000>;
-using Radian       = Unit<Angle, 1, 1>;
-using Degree       = Unit<Angle, 3.14159265358979323846L, 180>;
+using Kilogram     = Unit<Mass, 1.0L, 1.0L>;
+using Gram         = Unit<Mass, 1.0L, 1000.0L>;
+using Second       = Unit<Time, 1.0L, 1.0L>;
+using Millisecond  = Unit<Time, 1.0L, 1000.0L>;
+using Radian       = Unit<Angle, 1.0L, 1.0L>;
+using Degree       = Unit<Angle, 3.14159265358979323846L, 180.0L>;
 
 // 派生(SI 表达)
-using MeterPerSec        = Unit<Velocity, 1, 1>;
-using MeterPerSec2       = Unit<Acceleration, 1, 1>;
-using Newton             = Unit<Force, 1, 1>;      // N = kg·m/s²
-using NewtonMeter        = Unit<Torque, 1, 1>;
-using Joule              = Unit<Energy, 1, 1>;
-using Watt               = Unit<Power, 1, 1>;
-using Pascal             = Unit<Pressure, 1, 1>;
-using KgPerCubicMeter    = Unit<Density, 1, 1>;
-using KgSquareMeter      = Unit<MomentOfInertia, 1, 1>;
-using Hertz              = Unit<Frequency, 1, 1>;
-using RadPerSec          = Unit<AngularVelocity, 1, 1>;
-using NewtonSecond       = Unit<Momentum, 1, 1>;   // N·s = kg·m/s
+using MeterPerSec        = Unit<Velocity, 1.0L, 1.0L>;
+using MeterPerSec2       = Unit<Acceleration, 1.0L, 1.0L>;
+using Newton             = Unit<Force, 1.0L, 1.0L>;      // N = kg·m/s²
+using NewtonMeter        = Unit<Torque, 1.0L, 1.0L>;
+using Joule              = Unit<Energy, 1.0L, 1.0L>;
+using Watt               = Unit<Power, 1.0L, 1.0L>;
+using Pascal             = Unit<Pressure, 1.0L, 1.0L>;
+using KgPerCubicMeter    = Unit<Density, 1.0L, 1.0L>;
+using KgSquareMeter      = Unit<MomentOfInertia, 1.0L, 1.0L>;
+using Hertz              = Unit<Frequency, 1.0L, 1.0L>;
+using RadPerSec          = Unit<AngularVelocity, 1.0L, 1.0L>;
+using NewtonSecond       = Unit<Momentum, 1.0L, 1.0L>;   // N·s = kg·m/s
 
 // 派生(世界存量表达, 由 {cm, kg, s, rad} 一致推出; 与 SI 的换算见 PhysicsBridge.hpp)
-using CentimeterPerSec      = Unit<Velocity, 1, 100>;         // cm/s
-using CentimeterPerSec2     = Unit<Acceleration, 1, 100>;     // cm/s²
-using Centinewton           = Unit<Force, 1, 100>;            // cN = kg·cm/s²
-using CentinewtonCentimeter = Unit<Torque, 1, 10'000>;        // cN·cm = 1e-4 N·m(亦为世界能量单位)
-using Hectopascal           = Unit<Pressure, 100, 1>;         // hPa = cN/cm² = 100 Pa
-using KgPerCubicCm          = Unit<Density, 1'000'000, 1>;    // kg/cm³ = 1e6 kg/m³(水 = 0.001)
-using KgSquareCm            = Unit<MomentOfInertia, 1, 10'000>; // kg·cm²
-using CentinewtonSecond     = Unit<Momentum, 1, 100>;         // cN·s
+using CentimeterPerSec      = Unit<Velocity, 1.0L, 100.0L>;         // cm/s
+using CentimeterPerSec2     = Unit<Acceleration, 1.0L, 100.0L>;     // cm/s²
+using Centinewton           = Unit<Force, 1.0L, 100.0L>;            // cN = kg·cm/s²
+using CentinewtonCentimeter = Unit<Torque, 1.0L, 10'000.0L>;        // cN·cm = 1e-4 N·m(亦为世界能量单位)
+using Hectopascal           = Unit<Pressure, 100.0L, 1.0L>;         // hPa = cN/cm² = 100 Pa
+using KgPerCubicCm          = Unit<Density, 1'000'000.0L, 1.0L>;    // kg/cm³ = 1e6 kg/m³(水 = 0.001)
+using KgSquareCm            = Unit<MomentOfInertia, 1.0L, 10'000.0L>; // kg·cm²
+using CentinewtonSecond     = Unit<Momentum, 1.0L, 100.0L>;         // cN·s
 
 // ── 编译期量纲运算 ────────────────────────────────────────────────────────
 template <typename A, typename B>

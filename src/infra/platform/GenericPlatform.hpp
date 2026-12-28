@@ -22,6 +22,7 @@
 // ---- 平台公共词汇与事件 ----
 #include <infra/platform/PlatformTypes.hpp>
 #include <infra/platform/PlatformEvent.hpp>
+#include <infra/platform/PlatformEventBus.hpp>  // 事件总线接入(类型化输入事件 + 转投桥)
 
 // ---- 六子模块接口 ----
 #include <infra/platform/IWindowManager.hpp>

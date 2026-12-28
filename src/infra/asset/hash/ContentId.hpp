@@ -9,8 +9,8 @@
 //   (持久随机身份, 引用稳定)与 Url(定位符): ContentId 只回答"内容是什么"。
 //
 // [实现]
-//   基于 external/blake3 的官方 C 实现(公开领域, CC0/Apache-2.0 双许可)。
-//   C API 不出公共头 —— 本头是唯一的 blake3 入口封装; 符号经 Blake3
+//   基于 external/BLAKE3/c 的官方 C 实现(公开领域, CC0/Apache-2.0 双许可)。
+//   C API 不出公共头 —— 本头是唯一的 blake3 入口封装; 符号经 BLAKE3::blake3
 //   静态库在最终链接时解析(Infra 伞形目标 PRIVATE 链接, 消费者无感)。
 //
 // [线程契约] 纯函数, 任意线程可并发调用。

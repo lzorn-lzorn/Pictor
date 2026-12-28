@@ -31,15 +31,17 @@ add_library(InfraAsset OBJECT
 
 # BLAKE3 — 内容身份哈希的 C 实现(官方上游, 公开领域). Blake3 静态库经
 # Infra 伞形目标 PRIVATE 链接(对象文件的符号解析发生在最终归档);
-# 本处 add_subdirectory 只保证目标在聚合前存在.
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../external/blake3
+# 本处 add_subdirectory 只保证目标在聚合前存在. 上游子模块根目录不含
+# CMakeLists.txt, C 实现的构建入口在 c/ 子目录(目标 blake3, 别名
+# BLAKE3::blake3), 与官方 x86/NEON/汇编分派配置一致.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../../external/BLAKE3/c
                  ${CMAKE_CURRENT_BINARY_DIR}/blake3
                  EXCLUDE_FROM_ALL)
 
 # 暴露 src/ 作为 include 根, 使 <infra/asset/...> 前缀可用.
 target_include_directories(InfraAsset PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 # blake3.h 仅 ContentId.cpp 编译需要(PRIVATE, 不出公共头)
-target_include_directories(InfraAsset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../external/blake3)
+target_include_directories(InfraAsset PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../external/BLAKE3/c)
 target_compile_features(InfraAsset PUBLIC cxx_std_23)
 
 # 依赖: Url 在 InfraCommon(对象经伞形 Infra 聚合), 负载哈希复用

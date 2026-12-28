@@ -1,10 +1,14 @@
-# tests/infra — 平台窗口基础能力测试(EXCLUDE_FROM_ALL, 开关 PICTOR_BUILD_TESTS=ON):
-# GenericWindow 属性往返 / 策略执行 / 交互式拖动 / 子窗口布局与关系 /
-# 窗口级事件 / 命中测试过滤 / 层级推导. headless(Mock 后端), 无 SDL 依赖.
+# tests/infra — 平台层基础能力测试(EXCLUDE_FROM_ALL, 开关 PICTOR_BUILD_TESTS=ON):
+# PlatformWindowTests: 窗口属性往返 / 策略执行 / 交互式拖动 / 子窗口布局与
+# 关系 / 窗口级事件 / 命中测试过滤 / 层级推导;
+# PlatformEventBusTests: 平台事件总线接入(方案 B)—— 接线/类型化输入扇出/
+# 非输入整包广播 / consumed 截断 / 过滤掩码 / 延迟释放点 / 拆除与重建.
+# headless(Mock 后端), 无 SDL 依赖.
 
 add_executable(PlatformWindowTests EXCLUDE_FROM_ALL
     TestMain.cpp
     PlatformWindowTests.cpp
+    PlatformEventBusTests.cpp
 )
 target_include_directories(PlatformWindowTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
 # 只链 PlatformCore(平台无关前端 + Null/Mock 后端): 不拉 SDL, headless CI 可用.

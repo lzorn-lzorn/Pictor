@@ -61,6 +61,18 @@ bool ApplicationImpl::init() {
     BackendActive = true;
     Capabilities  = Desc.Backend->getCapabilities();
 
+    // 事件总线接线(owner 线程 = init 调用线程; 初始化期一次性完成).
+    // 失败回滚后端并报告(错误模型: 跨后端边界不抛异常).
+    PICTOR_TRY {
+        EventBus = std::make_unique<PlatformEventBus>();
+    }
+    PICTOR_CATCH_ALL {
+        Desc.Backend->shutdown();
+        BackendActive = false;
+        setError(EStatus::Error, "平台事件总线接线失败");
+        return false;
+    }
+
     // RHI 呈现面提供者挂接(可空, 引擎可在创建呈现面前再注册)
     SurfaceManager->setSurfaceProvider(Desc.SurfaceProvider);
 
@@ -78,11 +90,14 @@ void ApplicationImpl::shutdown() noexcept {
     if (!BackendActive) {
         return;
     }
-    // 逆序关闭: 呈现面 → 窗口 → 后端 → 事件队列
+    // 逆序关闭: 呈现面 → 窗口 → 后端 → 事件队列 → 总线接线
     SurfaceManager->destroyAllForShutdown();
     WindowManager->destroyAllForShutdown();
     Desc.Backend->shutdown();
     Queue.clear();
+    // 总线拆除: 句柄先析构 → removeBus(契约: 外部订阅句柄已先析构,
+    // 即引擎关闭先于平台关闭).
+    EventBus.reset();
     // 放弃未执行的延迟任务(此时再执行可能触碰已销毁对象; 投递侧在
     // Lifecycle != Active 时同样拒绝, 两侧配合不留尾巴).
     {

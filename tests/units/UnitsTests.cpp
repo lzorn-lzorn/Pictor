@@ -25,15 +25,15 @@ bool Near(T A, T B, T Eps)
 
 TEST_CASE(LengthLiteralsConvertToWorldCentimeters)
 {
-    CHECK(2.5_m.to<Centimeter>().Value == 250.0);
-    CHECK(1.0_km.to<Centimeter>().Value == 100'000.0);
-    CHECK(250.0_cm.to<Meter>().Value == 2.5);
-    CHECK(2.5_m.to<Centimeter>().to<Meter>().Value == 2.5); // 往返
+    CHECK((2.5_m).to<Centimeter>().Value == 250.0);
+    CHECK((1.0_km).to<Centimeter>().Value == 100'000.0);
+    CHECK((250.0_cm).to<Meter>().Value == 2.5);
+    CHECK((2.5_m).to<Centimeter>().to<Meter>().Value == 2.5); // 往返
 }
 
 TEST_CASE(ImperialUnitsConvertExactly)
 {
-    CHECK(3.0_ft.to<Inch>().Value == 36.0);
+    CHECK((3.0_ft).to<Inch>().Value == 36.0);
     CHECK((Quantity<Inch, double>{12.0}.to<Foot>().Value == 1.0));
     CHECK((Quantity<Yard, double>{1.0}.to<Foot>().Value == 3.0));
     CHECK((Quantity<Mile, double>{1.0}.to<Kilometer>().Value == 1.609344));
@@ -41,8 +41,8 @@ TEST_CASE(ImperialUnitsConvertExactly)
 
 TEST_CASE(DegreeRadianConversions)
 {
-    CHECK(Near(180.0_deg.to<Radian>().Value, Pi, 1e-12));
-    CHECK(Near(60.0_deg.to<Radian>().Value, 1.0471975511965977461542, 1e-12));
+    CHECK(Near((180.0_deg).to<Radian>().Value, Pi, 1e-12));
+    CHECK(Near((60.0_deg).to<Radian>().Value, 1.0471975511965977461542, 1e-12));
     CHECK((Near(Quantity<Radian, double>{Pi / 2.0}.to<Degree>().Value, 90.0, 1e-12)));
 }
 

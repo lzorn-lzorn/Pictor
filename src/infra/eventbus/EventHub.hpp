@@ -112,14 +112,14 @@ struct BusDebugInfo {
 template <class E, class... A>
 concept EventMemberSignature =
     std::is_same_v<std::tuple<A...>, std::tuple<const E&>> ||
-    (InterruptibleEvent<E> && std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>);
+    (interruptible_event<E> && std::is_same_v<std::tuple<A...>, std::tuple<const E&, bool&>>);
 
 // 泛型回调: 不可中断事件须可调用 (const E&);
 //           可中断事件须可调用 (const E&) 或 (const E&, bool&)(后者为可消费形态)。
 template <class E, class Callable>
 concept EventCallableMatches =
     std::is_invocable_v<Callable&, const E&> ||
-    (InterruptibleEvent<E> && std::is_invocable_v<Callable&, const E&, bool&>);
+    (interruptible_event<E> && std::is_invocable_v<Callable&, const E&, bool&>);
 
 // ---- 订阅句柄:RAII、可拷贝(副本共享同一订阅,任一 reset 生效) ----
 // 单一类型,所有总线共用:Control 把总线指针与退订操作类型擦除,
@@ -149,12 +149,12 @@ private:
             : BusPtr(InBusPtr), UnsubscribeFn(InFn), Node(InNode), Generation(InGeneration) {}
         ~Control();
     };
-    std::shared_ptr<Control> Control_;
+    std::shared_ptr<Control> ControlPtr;
 };
 
 // ---- 发布能力:grantPublisher / registerEvent 发放;可拷贝(副本共享同一能力) ----
 // 持有即具备 emit 入口;撤销资格后旧句柄在 Debug 构建被断言拦截。
-template <Event E>
+template <event E>
 class PublishHandle {
 public:
     PublishHandle() = default;
@@ -201,7 +201,7 @@ public:
      * @return 发布能力句柄
      * @note 仅总线 owner 线程; 重复声明 Debug 断言(Release 幂等返回)。
      */
-    template <Event E>
+    template <event E>
     PublishHandle<E> registerEvent(ModuleId Declarer, PoolOptions const& Pool = {});
 
     /**
@@ -211,7 +211,7 @@ public:
      * @return 发布能力句柄
      * @note 仅总线 owner 线程; 重复授予幂等(角色表去重)。
      */
-    template <Event E>
+    template <event E>
     PublishHandle<E> grantPublisher(ModuleId M);
 
     /**
@@ -220,7 +220,7 @@ public:
      * @param M 被撤销模块
      * @note 撤销后旧 PublishHandle 失效(Debug 断言;Release 为契约)。
      */
-    template <Event E>
+    template <event E>
     void revokePublisher(ModuleId M);
 
     /**
@@ -229,7 +229,7 @@ public:
      * @param M 被撤销模块
      * @note 已挂回调仍归 SubscriptionHandle 管理;资格变更对下一次挂接生效。
      */
-    template <Event E>
+    template <event E>
     void revokeListener(ModuleId M);
 
     /**
@@ -238,7 +238,7 @@ public:
      * @note 契约:该事件全部 SubscriptionHandle 与 PublishHandle 必须先析构
      *       (Debug 断言槽位无存活回调)。
      */
-    template <Event E>
+    template <event E>
     void unregisterEvent();
 
     /**
@@ -272,58 +272,58 @@ public:
     //           (可消费形态要求模块具备发布资格,Debug 断言)。
 
     // 自由函数(纯观察,任意事件)。
-    template <Event E>
+    template <event E>
     SubscriptionHandle subscribe(ModuleId M, void (*Fn)(const E&));
 
     // 自由函数(可中断事件的可消费形态)。
-    template <Event E>
-        requires InterruptibleEvent<E>
+    template <event E>
+        requires interruptible_event<E>
     SubscriptionHandle subscribe(ModuleId M, void (*Fn)(const E&, bool&));
 
     // 成员函数(非 const 对象)。
-    template <Event E, class C, class R, class... A>
+    template <event E, class C, class R, class... A>
         requires EventMemberSignature<E, A...>
     SubscriptionHandle subscribe(ModuleId M, R (C::*Pm)(A...), C* Obj);
 
     // 成员函数(const 对象)。
-    template <Event E, class C, class R, class... A>
+    template <event E, class C, class R, class... A>
         requires EventMemberSignature<E, A...>
     SubscriptionHandle subscribe(ModuleId M, R (C::*Pm)(A...) const, const C* Obj);
 
     // 捕获 lambda / 仿函数(订阅时分配一次 thunk,冷路径)。
-    template <Event E, class Callable>
+    template <event E, class Callable>
         requires (!std::is_pointer_v<std::decay_t<Callable>> && EventCallableMatches<E, Callable>)
     SubscriptionHandle subscribe(ModuleId M, Callable&& Cb);
 
     // ---- 一次性订阅:实际被调用一次后自动退订(subscribeFor 的 N=1) ----
-    template <Event E>
+    template <event E>
     SubscriptionHandle subscribeOnce(ModuleId M, void (*Fn)(const E&));
-    template <Event E>
-        requires InterruptibleEvent<E>
+    template <event E>
+        requires interruptible_event<E>
     SubscriptionHandle subscribeOnce(ModuleId M, void (*Fn)(const E&, bool&));
-    template <Event E, class C, class R, class... A>
+    template <event E, class C, class R, class... A>
         requires EventMemberSignature<E, A...>
     SubscriptionHandle subscribeOnce(ModuleId M, R (C::*Pm)(A...), C* Obj);
-    template <Event E, class C, class R, class... A>
+    template <event E, class C, class R, class... A>
         requires EventMemberSignature<E, A...>
     SubscriptionHandle subscribeOnce(ModuleId M, R (C::*Pm)(A...) const, const C* Obj);
-    template <Event E, class Callable>
+    template <event E, class Callable>
         requires (!std::is_pointer_v<std::decay_t<Callable>> && EventCallableMatches<E, Callable>)
     SubscriptionHandle subscribeOnce(ModuleId M, Callable&& Cb);
 
     // ---- 前 N 次订阅(subscribeOnce 的泛化;Times ≥ 1,Debug 断言) ----
-    template <Event E>
+    template <event E>
     SubscriptionHandle subscribeFor(ModuleId M, uint32_t Times, void (*Fn)(const E&));
-    template <Event E>
-        requires InterruptibleEvent<E>
+    template <event E>
+        requires interruptible_event<E>
     SubscriptionHandle subscribeFor(ModuleId M, uint32_t Times, void (*Fn)(const E&, bool&));
-    template <Event E, class C, class R, class... A>
+    template <event E, class C, class R, class... A>
         requires EventMemberSignature<E, A...>
     SubscriptionHandle subscribeFor(ModuleId M, uint32_t Times, R (C::*Pm)(A...), C* Obj);
-    template <Event E, class C, class R, class... A>
+    template <event E, class C, class R, class... A>
         requires EventMemberSignature<E, A...>
     SubscriptionHandle subscribeFor(ModuleId M, uint32_t Times, R (C::*Pm)(A...) const, const C* Obj);
-    template <Event E, class Callable>
+    template <event E, class Callable>
         requires (!std::is_pointer_v<std::decay_t<Callable>> && EventCallableMatches<E, Callable>)
     SubscriptionHandle subscribeFor(ModuleId M, uint32_t Times, Callable&& Cb);
 
@@ -429,8 +429,7 @@ private:
 
 // 句柄层公共校验:模块未注册即触发 Debug 断言。
 inline void assertModuleRegistered(ModuleId M) {
-    assert(EventHub::self().knowsModule(M) &&
-           "EventBus: 模块未注册(请先 EventHub::registerModule)");
+    assert(EventHub::self().knowsModule(M) && "EventBus: 模块未注册(请先 EventHub::registerModule)");
 }
 
 } // namespace infra

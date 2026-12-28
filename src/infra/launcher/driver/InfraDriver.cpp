@@ -7,6 +7,8 @@
 
 #include <infra/launcher/driver/InfraDriver.hpp>
 
+#include <infra/common/Exception.hpp>
+#include <infra/eventbus/EventHub.hpp>
 #include <infra/launcher/watchdog/WatchdogClient.hpp>
 #include <infra/logger/Logger.hpp>
 #include <infra/memory/MemoryAllocator.hpp>
@@ -33,7 +35,6 @@ std::expected<void, TaskError> InfraDriver::initializeMemory() {
         return {};   // 幂等; 分配器配置为进程级一次性操作
     }
 
-    // ① 内存分配器 —— 必须在首次分配前配置
     AllocatorFacade::configure(AllocatorConfig{});
     // TODO: 从 DriverConfig 解析分配器参数(分片数 / 页保留 / 观测器绑定).
     MemoryReady = true;
@@ -45,7 +46,6 @@ std::expected<void, TaskError> InfraDriver::initializeLogger(DriverConfig const&
         return {};   // 幂等
     }
 
-    // ② 日志系统 —— 必须先于一切输出; 启动失败则引导失败(无处报告错误)
     runtime::Logger::Config LogConfig = runtime::Logger::DefaultConfig;
     LogConfig.FilePath = Config.LogFile;
     LogConfig.MinimumLevel = runtime::levels::Trace;
@@ -69,7 +69,7 @@ std::expected<void, TaskError> InfraDriver::startWatchdog() {
     }
     WatchdogStarted = true;
 
-    // ②.5 watchdog —— 日志就绪后立即拉起(引擎/游戏初始化期间崩溃同样被监控).
+    // watchdog —— 日志就绪后立即拉起(引擎/游戏初始化期间崩溃同样被监控).
     // 失败不阻断启动: 监控是尽力而为服务, 引擎降级运行. 主进程日志经 sink
     // 转发进共享日志(游戏优先的双写协议, 见 infra/launcher/watchdog 模块).
     Watchdog = &pictor::watchdog::WatchdogClient::self();
@@ -97,7 +97,6 @@ std::expected<void, TaskError> InfraDriver::initializeTaskPool(DriverConfig cons
         return {};   // 幂等
     }
 
-    // ③ 任务线程池(之后 Task / TaskScope / Graph 才可用)
     TaskPool = std::make_unique<WorkerPool>(WorkerPoolConfig{
         .WorkerCount              = Config.WorkerCount,   // 0 = 硬件并发
         .EnablePrewarmThreadCache = true,
@@ -113,7 +112,7 @@ std::expected<void, TaskError> InfraDriver::initializePlatform(DriverConfig cons
         return {};   // 幂等
     }
 
-    // ④ 底层 UI: 平台后端 + 窗口 + 事件源
+    // 底层 UI: 平台后端 + 窗口 + 事件源
     if (auto Result = bootPlatform(Config); !Result) {
         shutdownPlatform();   // 撤销本阶段的半成品(幂等)
         return Result;
@@ -123,7 +122,7 @@ std::expected<void, TaskError> InfraDriver::initializePlatform(DriverConfig cons
 
 std::expected<void, TaskError> InfraDriver::initializeRhi() {
     if (RhiBooted) {
-        return {};   // 幂等
+        return {};
     }
     if (!Application) {
         // 前置依赖校验: RHI 表面来自主窗口的原生句柄
@@ -131,7 +130,7 @@ std::expected<void, TaskError> InfraDriver::initializeRhi() {
             "RHI 依赖底层 UI: 先调用 initializePlatform"));
     }
 
-    // ⑤ 渲染器: RHI 后端/设备/交换链/帧槽位 + RhiThread
+    // 渲染器: RHI 后端/设备/交换链/帧槽位 + RhiThread
     if (auto Result = bootRhi(); !Result) {
         shutdownRhi();   // 兜底自清理(幂等; RhiSystem::initialize 失败已自撤销)
         return Result;
@@ -146,9 +145,6 @@ std::expected<void, TaskError> InfraDriver::boot(DriverConfig const& Config) {
         return {};   // 幂等
     }
 
-    // infra 初始化(固定顺序; 任一阶段失败 → 全量逆序回滚):
-    //   ① 内存分配器 → ② 日志 → ②.5 watchdog → ③ 任务线程池 → ④ 底层 UI
-    //   → ⑤ RHI 渲染器.
     if (auto Result = initializeMemory(); !Result) {
         shutdown();   // 回滚已就绪部分(幂等)
         return Result;
@@ -317,6 +313,8 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
     FrameInput.HasResize = false;
     FrameInput.QuitRequested = false;
     if (!Application) {
+        // 无平台底座(headless 工具): 仍排空事件总线(引擎总线可能已创建).
+        flushEventBuses();
         return FrameInput;
     }
 
@@ -407,7 +405,21 @@ FrameInputState const& InfraDriver::pollFrameInput() noexcept {
     //      ② 统一析构延迟销毁窗口(事件回调栈内不析构, A 方案 §4).
     WindowManager.finalizeWindowMotion();
     WindowManager.flushDestroyedWindows();
+    // ③ 总线唯一释放点: 平台总线(先创建)先派发, 引擎总线随后(创建顺序).
+    flushEventBuses();
     return FrameInput;
+}
+
+void InfraDriver::flushEventBuses() noexcept {
+    // 订阅者回调异常: 吞掉并记录, 剩余延迟事件下一帧继续派发(与
+    // executeDeferred 的"单任务异常吞掉并记录"同策略). 无异常构建下
+    // catch 体为死代码.
+    PICTOR_TRY {
+        EventHub::self().flushAll();
+    }
+    PICTOR_CATCH_ALL {
+        LOG_ERROR(LogDriver, "EventBus flushAll 异常(已记录, 事件流继续)");
+    }
 }
 
 } // namespace infra

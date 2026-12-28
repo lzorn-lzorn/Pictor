@@ -35,6 +35,7 @@ public:
     [[nodiscard]] ISurfaceManager& getSurfaceManager() noexcept override;
     [[nodiscard]] IServices& getServices() noexcept override;
     [[nodiscard]] IFontManager& getFontManager() noexcept override;
+    [[nodiscard]] PlatformEventBus* getEventBus() noexcept override;
     [[nodiscard]] IApplicationBackend *getBackend() noexcept override;
 
     void postDeferred(std::function<void()> Task) noexcept override;

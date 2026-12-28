@@ -239,6 +239,10 @@ private:
     std::expected<void, TaskError> bootPlatform(DriverConfig const& Config);
     std::expected<void, TaskError> bootRhi();
 
+    /// @brief 总线唯一释放点(帧末): flushAll 经异常防护包裹(订阅者回调
+    ///        异常吞掉并记录, 剩余延迟事件下一帧继续派发).
+    void flushEventBuses() noexcept;
+
     // —— 成员(无尾下划线; 启动顺序即声明顺序, 关闭取逆序) ——
     bool                                MemoryReady{false};   // ① 分配器已配置(进程级一次)
     bool                                LoggerStarted{false}; // ② 日志已启动
